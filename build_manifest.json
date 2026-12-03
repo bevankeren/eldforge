@@ -9,7 +9,7 @@
   },
   "files": {
     "src\\01_core_state.lua": "5600cf0fb7d13752f3f118b9a2b153f3216373974854cc521afd3b991833515c",
-    "src\\02_combat_farm.lua": "bc28cb6802ea8fa47c67dfcd84030e532d72cdedbfb71190dbe71eb449efeed1",
+    "src\\02_combat_farm.lua": "d76001b98db3b6eea35a8f5eaf1a2ba8ac8af58d0b145638a3bca7ee784212dc",
     "src\\03_parry_anim_db.lua": "716b75c842b12d94efa83943a6af4d4e7d77f452cb0737d0bc42dc5333abe536",
     "src\\04_parry_runtime.lua": "88fdd7417010d7e33d05fd330323b97afcd854ca2d09472abe5889d13a458f38",
     "src\\05_lockon_progression.lua": "a3ff6cef3dff32e48beed3a232886f90ea21760022fde06213cf4fb2a3edb08b",
@@ -20,7 +20,7 @@
     "src\\09_logo_asset.lua": "0c7bb7a797be5304869ff20a8b756d34792e3fbb9641a8bc5a4ada221c2eaf2b",
     "src\\10_ui_builder.lua": "a7d99ad21b2099132f81dae2a87c29053bea5c1536496d7ee6d798ad33065031"
   },
-  "mainSHA256": "0c27ddb3d3724428cade32d871b88b50df1c7283237f125866aa58e1183672e4",
+  "mainSHA256": "f927ad1f71349d5a697bb936408081540b8e5d49e9c8c8fab222468c36061fc3",
   "checks": {
     "movement": {
       "passed": 31,
@@ -451,5 +451,34 @@
     },
     "movementBlockSHA256Unchanged": "996496bf88f52e06a7d2049b62c0232cc44d5cfefe315393e367087acfa27924",
     "combatMovementAndActionsTailUnchanged": true
+  },
+  "autoSkillPolicyRevision": {
+    "disabledAutomaticSkill": "Leap Slash",
+    "normalizedIdentity": "leapslash",
+    "matches": [
+      "skill UID",
+      "GameData UID",
+      "GameData Name",
+      "GameData DisplayName"
+    ],
+    "entryPoints": [
+      "fireCombatRotation: farm/quest/FastM1",
+      "burstAttackTarget: gather defense",
+      "automatic weapon-art UID gate"
+    ],
+    "manualInputUnchanged": true,
+    "otherSkillsIncludingLeapSmashPreserved": true,
+    "addedToggles": 0,
+    "baselineIsolatedEmissions": {
+      "normalLeapSlash": 1,
+      "burstLeapSlash": 1
+    },
+    "modifiedIsolatedEmissions": {
+      "normalLeapSlash": 0,
+      "burstLeapSlash": 0
+    },
+    "newPolicyTestsPassed": 12,
+    "totalTestsPassed": 212,
+    "liveTest": "NOT_RUN_NO_MCP_CLIENT"
   }
 }

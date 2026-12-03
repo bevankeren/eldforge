@@ -87,3 +87,5 @@ EXACT MOB FILTER FIX
 Observed pre-patch: Werebear_14293, MobType=Werebear, AddonBossName=Werebear [LVL 50]. Old selectors used substring bear. After patch: 16 identity/selector regressions passed; total suite=200. Real-instance selector evaluation used isolated local config and a no-op quest attack collector, not a live quest switch.
 [client=1957171a-e760-4645-aa16-97288fe44efa place=Eldforge job=1c2346d4-0f9e-418f-9e45-c07fc896ef2b]
 {{isolated=true,quest={name="Bear_14718",type="Bear"},guild={name="Bear_14718",type="Bear"},specific={name="Bear_14718",type="Bear"}},n=1}
+
+AUTO LEAP SLASH EXCLUSION: BASELINE_NORMAL emitted=1 action=leap_slash; BASELINE_BURST emitted=1 action=leap_slash. MODIFIED_NORMAL emitted=0; MODIFIED_BURST emitted=0. Commands exit 0. Policy tests=12 passed; total suite=212 passed. Build block check OK. MCP list: No Roblox clients are currently connected. No claim of a live animation test.

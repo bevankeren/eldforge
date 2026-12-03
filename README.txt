@@ -276,3 +276,14 @@ Friendly/tamed mobs are rejected; stale wrong quest hold targets are cleared.
 Bear_14718 for all three Bear modes in an isolated selection probe; no quest switch
 or remote attack was used by that probe. The user's Buffalo quest was restored.
 Core movement block and the complete combat movement/action tail are unchanged.
+
+AUTOMATIC SKILL EXCLUSION: LEAP SLASH
+canAutoCastSkill blocks Leap Slash by normalized UID or GameData UID/name/display
+name. Normal farm/quest/FastM1 rotation, gather burst and automatic weapon-art UID
+selection share the same predicate. The blocked skill does not consume a cooldown
+or prevent the next allowed skill. Other skills (including Leap Smash), M1 and
+manual hotbar/key input are unchanged. No UI toggle or key hook was added.
+Verbatim isolated baseline emitted leap_slash once in each rotation; patched normal
+and burst rotations emitted zero. 12 policy regressions, 212 total tests passed.
+No MCP client was connected; this was not a live animation test. Exec the loader
+again after the push to apply the new bundle.

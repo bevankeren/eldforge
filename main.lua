@@ -1407,6 +1407,36 @@ do
     end
     -- END WEAPON EQUIP HELPERS
 
+    -- AUTOMATIC SKILL POLICY
+    -- Applies only to hub casts, never to the game's manual hotbar/keybinds.
+    local AUTO_DISABLED_SKILLS = { leapslash = true }
+    local function autoSkillKey(value)
+        return type(value) == "string" and value:lower():gsub("[^%w]", "") or ""
+    end
+    local function canAutoCastSkill(skillId)
+        if type(skillId) ~= "string" or skillId == "" then return false end
+        if AUTO_DISABLED_SKILLS[autoSkillKey(skillId)] then return false end
+        if not _equipData then
+            local ok, data = pcall(function() return require(ReplicatedStorage.Modules.Shared.Data.GameData) end)
+            if ok and type(data) == "table" then _equipData = data end
+        end
+        local functions = _equipData and _equipData.func
+        if type(functions) == "table" then
+            for _, name in ipairs({ "getSkillData", "get" }) do
+                if type(functions[name]) == "function" then
+                    local ok, data = pcall(functions[name], skillId)
+                    if ok and type(data) == "table" then
+                        for _, field in ipairs({ "UID", "Name", "DisplayName" }) do
+                            if AUTO_DISABLED_SKILLS[autoSkillKey(data[field])] then return false end
+                        end
+                    end
+                end
+            end
+        end
+        return true
+    end
+    -- END AUTOMATIC SKILL POLICY
+
     -- Helper: check if mob belongs to selected zone via WorldZones.ZoneAt or bounding distance
     local _zoneMod = nil
     local function getMobZoneName(mob)
@@ -1918,7 +1948,7 @@ do
             local cdGap = math.clamp(tonumber(S.farm.skillInterval) or 0.45, 0.15, 5.0)
             for _, skId in ipairs(skills) do
                 local last = CombatState.lastSkillCastAt[skId] or 0
-                if (now - last) >= math.max(cdGap, 1.8) then
+                if canAutoCastSkill(skId) and (now - last) >= math.max(cdGap, 1.8) then
                     CombatState.lastSkillCastAt[skId] = now
                     pcall(function()
                         Events.Combat:Fire({ action = skId, content = uid, args = { mouseHit = aimCF } })
@@ -1933,7 +1963,7 @@ do
             local waUid = LocalPlayer:GetAttribute("WA_Uid")
             local waReady = tonumber(LocalPlayer:GetAttribute("WA_ReadyAt")) or 0
             local srvNow = Workspace:GetServerTimeNow()
-            if type(waUid) == "string" and waUid ~= "" and srvNow >= waReady then
+            if type(waUid) == "string" and waUid ~= "" and canAutoCastSkill(waUid) and srvNow >= waReady then
                 local waRem = getAddonRemote("WeaponArt")
                 if waRem then
                     pcall(function()
@@ -2379,7 +2409,7 @@ do
         end)
         local now = os.clock()
         for _, skId in ipairs(skills) do
-            if (FAST_BURST_SKILL_PRIORITY[skId] or 10) < 50 then
+            if canAutoCastSkill(skId) and (FAST_BURST_SKILL_PRIORITY[skId] or 10) < 50 then
                 local last = CombatState.lastSkillCastAt[skId] or 0
                 if (now - last) >= 0.45 then
                     CombatState.lastSkillCastAt[skId] = now
@@ -2392,6 +2422,7 @@ do
         return true
     end
 
+    EldforgeHub.canAutoCastSkill = canAutoCastSkill
     EldforgeHub.fireCombatRotation = fireCombatRotation
     EldforgeHub.tryInstaKill       = tryInstaKill
     EldforgeHub.clearIKHighlights  = clearIKHighlights

@@ -6,6 +6,7 @@ from lupa import LuaRuntime
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=(ROOT/'src/02_combat_farm.lua').read_text(encoding='utf-8')
 HELPER=SOURCE.split('    -- Equip the selected weapon slot',1)[1].split('\n',1)[1].split('    -- END WEAPON EQUIP HELPERS',1)[0]
+POLICY=SOURCE.split('    -- AUTOMATIC SKILL POLICY',1)[1].split('    -- END AUTOMATIC SKILL POLICY',1)[0] if '    -- AUTOMATIC SKILL POLICY' in SOURCE else ''
 MOCK=r'''
 world={time=0,selected='copper_sword',tools={},calls=0,auto=true}
 local function container(name)
@@ -138,12 +139,12 @@ class WeaponEquipTests(unittest.TestCase):
             self.assertIn('if not ready then return',text)
             self.assertNotIn('getEquippedToolInfo()',text)
 
-    def run_rotation(self,burst,ready):
+    def run_rotation(self,burst,ready,skill_ids=None,auto_skills=False,auto_attack=True):
         start='    local function '+('burstAttackTarget' if burst else 'fireCombatRotation')+'(target)'
         end='    EldforgeHub.fireCombatRotation =' if burst else '    -- Fast M1 standalone pulse'
         body=start+SOURCE.split(start,1)[1].split(end,1)[0]
         setup='''
-S={farm={autoAttack=true,fastM1=false,autoHeavy=false,autoSkills=false,autoWeaponArt=false,autoRaceSkill=false,autoSpirit=false,bowAutoAim=false,bowChargeSec=1.4}}
+S={farm={autoAttack=AUTO_ATTACK,fastM1=false,autoHeavy=false,autoSkills=AUTO_SKILLS,autoWeaponArt=false,autoRaceSkill=false,autoSpirit=false,bowAutoAim=false,bowChargeSec=1.4}}
 CombatState={movement={blocked=false},playerGuardPaused=false,lastFastM1At=0,lastSkillCastAt={}}
 math.clamp=function(v,a,b)return math.max(a,math.min(b,v))end
 sent={}
@@ -153,14 +154,14 @@ function isMobAlive()return true end
 function getEquippedToolInfo()error('must not use skill UID getter')end
 function getWeaponCategory()return 'Melee'end
 function getAimCFForTarget()return {Position={}}end
-function getEquippedClassSkillList()return {'cleave'}end
+function getEquippedClassSkillList()return SKILL_IDS end
 function stepCombatAgainst()end
 local function ensureWeaponEquipped()return READY,'iron_sword'end
 local FAST_BURST_SKILL_PRIORITY={cleave=1}
 local os={clock=function()return 10 end}
 EldforgeHub={}
-'''.replace('READY','true' if ready else 'false')
-        fn=self.lua.execute(setup+body+'\nreturn '+('burstAttackTarget' if burst else 'fireCombatRotation'))
+'''.replace('READY','true' if ready else 'false').replace('AUTO_SKILLS','true' if auto_skills else 'false').replace('AUTO_ATTACK','true' if auto_attack else 'false').replace('SKILL_IDS','{'+','.join(repr(x) for x in (skill_ids or ['cleave']))+'}')
+        fn=self.lua.execute(setup+POLICY+body+'\nreturn '+('burstAttackTarget' if burst else 'fireCombatRotation'))
         fn(self.lua.table_from({'Parent':True}))
         return self.lua.globals().sent
 
