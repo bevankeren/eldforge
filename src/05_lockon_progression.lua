@@ -268,8 +268,22 @@ do
 
                 -- Store dynamic callback used by singleton wrapper so re-executions never stack hooks
                 _G.__BeverlyMouseHitRedirect = function(origFn, ...)
-                    if isAliveEpoch() and S.lockon.enabled and S.lockon.skillAim and LockState.aimPos then
-                        return CFrame.new(LockState.aimPos)
+                    if isAliveEpoch() then
+                        if S.lockon.enabled and S.lockon.skillAim and LockState.aimPos then
+                            return CFrame.new(LockState.aimPos)
+                        end
+                        local uid = EldforgeHub.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+                        if S.farm.bowAutoAim and EldforgeHub.getWeaponCategory(uid) == "Bow" then
+                            local cs = EldforgeHub.Combat
+                            if cs and cs.combatAimPos and (S.farm.enabled or S.quests.autoStoryQuest or S.farm.fastM1) then
+                                return CFrame.new(cs.combatAimPos)
+                            elseif type(EldforgeHub.findManualBowAimPos) == "function" then
+                                local mPos = EldforgeHub.findManualBowAimPos()
+                                if mPos then
+                                    return CFrame.new(mPos)
+                                end
+                            end
+                        end
                     end
                     if type(origFn) == "function" then
                         return origFn(...)
@@ -340,6 +354,31 @@ do
                 end
             end
         end
+    end
+
+    -- Native PlayerAim streams every 0.05 s and otherwise overwrites the combat aim.
+    -- Redirect its source too, using the same dynamic callback as MouseHitUtil.
+    if type(filtergc) == "function" and type(hookfunction) == "function" then
+        _G.__BeverlyPlayerAimHooks = _G.__BeverlyPlayerAimHooks or {}
+        local okAimHook, aimHookErr = pcall(function()
+            for _, fn in ipairs(filtergc("function", { Name = "currentAim" }, false)) do
+                local src = debug.info(fn, "s")
+                if type(src) == "string" and src:find("RojoClient.PlayerAim", 1, true)
+                    and not _G.__BeverlyPlayerAimHooks[fn] then
+                    local original
+                    original = hookfunction(fn, function(...)
+                        local redirect = _G.__BeverlyMouseHitRedirect
+                        if type(redirect) == "function" then
+                            local hit = redirect(function() return nil end)
+                            if typeof(hit) == "CFrame" then return hit.Position end
+                        end
+                        return original(...)
+                    end)
+                    _G.__BeverlyPlayerAimHooks[fn] = true
+                end
+            end
+        end)
+        if not okAimHook then warn("[Eldforge PlayerAim] " .. tostring(aimHookErr)) end
     end
 
     -- Lock-On RenderStep

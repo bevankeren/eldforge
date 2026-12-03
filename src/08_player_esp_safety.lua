@@ -62,16 +62,29 @@ do
     EldforgeHub.ensureNamecallHook = ensureNamecallHook
 
     -- Hookless physical landing cushion for No Fall Damage (sets PlatformStand 1 tick near ground so FallDamageClient skips drop)
-    local _fallExemptActive = false
+    local fallExemptHum = nil
+    local function releaseFallExemption()
+        local hum = fallExemptHum
+        fallExemptHum = nil
+        if hum and hum.Parent then
+            hum.PlatformStand = false
+        end
+    end
+    EldforgeHub.releaseFallExemption = releaseFallExemption
+    regCleanup(releaseFallExemption)
     EldforgeHub.regConn(RunService.Heartbeat:Connect(function()
+        -- The landing cushion owns only one heartbeat, never a grounded-state latch.
+        if fallExemptHum then
+            releaseFallExemption()
+            return
+        end
         if not isAliveEpoch() or not S.player.noFallDmg or S.player.flyEnabled then
-            _fallExemptActive = false
             return
         end
         local char = getChar()
         local hrp = getHRP(char)
         local hum = getHum(char)
-        if not hrp or not hum or hum.Health <= 0 then return end
+        if not hrp or not hum or hum.Health <= 0 or hum.PlatformStand then return end
         local vy = hrp.AssemblyLinearVelocity.Y
         if vy < -42 and hum.FloorMaterial == Enum.Material.Air then
             local rp = RaycastParams.new()
@@ -79,13 +92,10 @@ do
             rp.FilterDescendantsInstances = { char }
             local hit = Workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), rp)
             if hit then
-                _fallExemptActive = true
+                fallExemptHum = hum
                 hum.PlatformStand = true
                 hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, -15, hrp.AssemblyLinearVelocity.Z)
             end
-        elseif _fallExemptActive and hum.FloorMaterial ~= Enum.Material.Air then
-            _fallExemptActive = false
-            if hum.PlatformStand then hum.PlatformStand = false end
         end
     end))
 
@@ -194,6 +204,7 @@ do
         -- AC-Safe CFrame Flight (Zero banned BodyVelocity/LinearVelocity movers!)
         if S.player.flyEnabled and hrp and hum and cam then
             prevFlyOn = true
+            releaseFallExemption()
             hum.PlatformStand = true
             setCharNoclip(true)
             hrp.AssemblyLinearVelocity = Vector3.zero

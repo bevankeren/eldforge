@@ -168,6 +168,8 @@ local S = {
         autoAttack     = true,
         fastM1         = false,
         fastM1Rate     = 0.14,
+        bowAutoAim     = true,
+        bowChargeSec   = 1.35,
         autoHeavy      = true,
         autoSkills     = true,
         skillInterval  = 0.45,
@@ -723,8 +725,14 @@ local function findGroundY(x, z, startY)
 end
 
 local _moveToken = 0
+local _moveHum, _movePlatformStand = nil, false
 local function cancelMove()
     _moveToken = _moveToken + 1
+    -- Release the old glide before a replacement samples its physics baseline.
+    if _moveHum and _moveHum.Parent then
+        _moveHum.PlatformStand = _movePlatformStand
+    end
+    _moveHum = nil
 end
 
 local function snapCFrame(cf)
@@ -739,20 +747,26 @@ end
 
 local function moveToCFrame(targetCF, forceInstant)
     if typeof(targetCF) ~= "CFrame" then return false end
+    if type(EldforgeHub.releaseFallExemption) == "function" then
+        EldforgeHub.releaseFallExemption()
+    end
     local char = getChar()
     local hrp = getHRP(char)
     local hum = getHum(char)
     if not hrp or not hum then return false end
 
+    -- Instant/snap requests must also revoke an in-flight glide.
+    cancelMove()
     local dist = (targetCF.Position - hrp.Position).Magnitude
     if forceInstant or (not S.ui.safeGlide) or dist <= 18 then
         return snapCFrame(targetCF)
     end
 
-    cancelMove()
     local tok = _moveToken
     local speed = math.clamp(tonumber(S.ui.glideSpeed) or 145, 45, 420)
     local prevPS = hum.PlatformStand
+    local moveHum = hum
+    _moveHum, _movePlatformStand = moveHum, prevPS
     hum.PlatformStand = true -- Cleanly exempts MoveWatchK2611h & FallDamageClient!
     local t0 = os.clock()
     local lastT = t0
@@ -761,7 +775,7 @@ local function moveToCFrame(targetCF, forceInstant)
         char = getChar()
         hrp = getHRP(char)
         hum = getHum(char)
-        if not hrp or not hum or hum.Health <= 0 then break end
+        if not hrp or not hum or hum ~= moveHum or hum.Health <= 0 then break end
         hum.PlatformStand = true
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
@@ -785,11 +799,15 @@ local function moveToCFrame(targetCF, forceInstant)
         RunService.Heartbeat:Wait()
     end
 
-    if hum and hum.Parent then
-        hum.PlatformStand = prevPS
-    end
-    if hrp and hrp.Parent then
-        hrp.AssemblyLinearVelocity = Vector3.zero
+    -- A cancelled coroutine must never restore over its replacement's state.
+    if tok == _moveToken then
+        if moveHum and moveHum.Parent then
+            moveHum.PlatformStand = prevPS
+        end
+        _moveHum = nil
+        if hrp and hrp.Parent then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
     end
     return tok == _moveToken
 end

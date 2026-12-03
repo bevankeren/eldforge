@@ -98,7 +98,13 @@ do
     local tgFarm = gbFarmMain:AddToggle("FarmEnabled", {
         Text = "Auto Farm", Default = S.farm.enabled,
         Tooltip = "Farms mobs or bosses using selected mode & position",
-        Callback = function(v) S.farm.enabled = v end,
+        Callback = function(v)
+            S.farm.enabled = v
+            if not v and not S.quests.autoStoryQuest then
+                EldforgeHub.cancelMove()
+                EldforgeHub.clearCombatHold()
+            end
+        end,
     })
     EldforgeHub.Toggles.FarmEnabled = tgFarm
 
@@ -178,6 +184,17 @@ do
     })
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
     gbFarmAction:AddSlider("FastM1Rate", { Text = "Rapid Interval", Default = S.farm.fastM1Rate, Min = 0.06, Max = 0.50, Rounding = 2, Suffix = " s", Callback = function(v) S.farm.fastM1Rate = v end })
+    gbFarmAction:AddToggle("BowAutoAim", {
+        Text = "Bow Auto Aim", Default = S.farm.bowAutoAim,
+        Tooltip = "Aims bow shots at combat targets, including when Lock-On is off",
+        Callback = function(v) S.farm.bowAutoAim = v end,
+    })
+    gbFarmAction:AddSlider("BowChargeSec", {
+        Text = "Bow Charge Duration", Default = S.farm.bowChargeSec,
+        Min = 0.45, Max = 1.50, Rounding = 2, Suffix = " s",
+        Tooltip = "Hold duration before firing; around 1.40 s reaches full charge",
+        Callback = function(v) S.farm.bowChargeSec = v end,
+    })
     gbFarmAction:AddToggle("AutoHeavy",     { Text = "Auto Heavy / Special", Default = S.farm.autoHeavy, Callback = function(v) S.farm.autoHeavy = v end })
     gbFarmAction:AddToggle("AutoSkills",    { Text = "Auto Class & Weapon Skills", Default = S.farm.autoSkills, Callback = function(v) S.farm.autoSkills = v end })
     gbFarmAction:AddToggle("AutoWeaponArt", { Text = "Auto Weapon Art", Default = S.farm.autoWeaponArt, Callback = function(v) S.farm.autoWeaponArt = v end })
@@ -299,7 +316,13 @@ do
     gbStory:AddToggle("AutoStoryQuest", {
         Text = "Auto Story / Side Quests", Default = S.quests.autoStoryQuest,
         Tooltip = "Otomatis jalankan Tutorial, 27 Side/Story Quests berurutan, Objective Spots, Kill & Turn-In",
-        Callback = function(v) S.quests.autoStoryQuest = v end,
+        Callback = function(v)
+            S.quests.autoStoryQuest = v
+            if not v and not S.farm.enabled then
+                EldforgeHub.cancelMove()
+                EldforgeHub.clearCombatHold()
+            end
+        end,
     })
     gbStory:AddDropdown("StoryMode", {
         Text = "Quest Flow Mode", Default = S.quests.storyMode,

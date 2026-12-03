@@ -129,6 +129,9 @@ do
 
     -- Move to NPC (live Interactive.NPCs first, fallback coordinate + terrain raycast)
     local function travelToNPC(npcName)
+        if type(EldforgeHub.clearCombatHold) == "function" then
+            EldforgeHub.clearCombatHold()
+        end
         local inter = Workspace:FindFirstChild("Interactive")
         local npcs = inter and inter:FindFirstChild("NPCs")
         local npc = npcs and npcs:FindFirstChild(npcName)
@@ -211,7 +214,7 @@ do
         QS.activeHuntText = "Idle"
         local bestHunt = nil
         for _, h in ipairs(hunts) do
-            if type(h) == "table" and (h.Status == "available" or h.Status == "ready" or h.Status == nil) then
+            if type(h) == "table" and (h.Status == "open" or h.Status == "available" or h.Status == "ready" or h.Status == nil) then
                 local pref = S.quests.preferHuntType
                 local allow = true
                 if pref == "Non-Boss Only" and h.Boss then allow = false end
@@ -342,6 +345,9 @@ do
         end
 
         if not bestMob then
+            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                EldforgeHub.clearCombatHold()
+            end
             -- If mob isn't spawned nearby, glide toward its matching zone center
             for _, z in ipairs(ELD.ZONES) do
                 if z.name == "Hearthvale" and (low == "slime" or low == "raccoon" or low == "calf") then
@@ -358,23 +364,9 @@ do
             return false
         end
 
-        local mPos = getModelPos(bestMob)
-        if not mPos then return false end
-        local dist = (mPos - hrp.Position).Magnitude
-        local wantDist = math.clamp(tonumber(S.farm.dist) or 7, 3, 18)
-        if dist > (wantDist + 10) then
-            local standCF = CFrame.lookAt(mPos + Vector3.new(0, 2, wantDist), mPos)
-            moveToCFrame(standCF, not S.ui.safeGlide)
-        elseif dist > wantDist + 3 or S.farm.enabled == false then
-            local mHrp = bestMob:FindFirstChild("HumanoidRootPart") or bestMob.PrimaryPart
-            local look = (mHrp and mHrp:IsA("BasePart")) and mHrp.CFrame.LookVector or Vector3.new(0, 0, -1)
-            local flat = Vector3.new(look.X, 0, look.Z)
-            flat = (flat.Magnitude > 0.05) and flat.Unit or Vector3.new(0, 0, -1)
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.CFrame = CFrame.lookAt(mPos - flat * wantDist, mPos)
-        end
-
-        if type(EldforgeHub.fireCombatRotation) == "function" then
+        if type(EldforgeHub.stepCombatAgainst) == "function" then
+            EldforgeHub.stepCombatAgainst(bestMob)
+        elseif type(EldforgeHub.fireCombatRotation) == "function" then
             EldforgeHub.fireCombatRotation(bestMob)
         end
         return true
@@ -398,6 +390,9 @@ do
         end
 
         if bestModel and bestPP then
+            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                EldforgeHub.clearCombatHold()
+            end
             local p = getModelPos(bestModel)
             moveToCFrame(CFrame.new(p + Vector3.new(0, 2, 3)), not S.ui.safeGlide)
             task.wait(0.15)
@@ -516,10 +511,19 @@ do
                 QS.storyQuestName = "Idle"
                 QS.storyObjText = "Off"
             end
+            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                EldforgeHub.clearCombatHold()
+            end
             task.wait(0.4)
             return
         end
-        if not isLocalAlive() then task.wait(0.3); return end
+        if not isLocalAlive() then
+            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                EldforgeHub.clearCombatHold()
+            end
+            task.wait(0.3)
+            return
+        end
 
         local mode = S.quests.storyMode
         local allowTutorial = (mode == "Auto All (Tutorial + Story + Guild)" or mode == "Tutorial Only")
@@ -543,6 +547,9 @@ do
                             task.wait(0.5)
                             return
                         elseif QS.tutorialStep == "toBoard" then
+                            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                                EldforgeHub.clearCombatHold()
+                            end
                             QS.storyObjText = "Accepting 1st Guild Board Hunt"
                             moveToCFrame(CFrame.new(1650, findGroundY(1650, 345, 300), 345), not S.ui.safeGlide)
                             pollGuildBoard(true)
@@ -614,6 +621,9 @@ do
                                 end
                             end
                             if bestNode and bestPP then
+                                if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                                    EldforgeHub.clearCombatHold()
+                                end
                                 local nPos = getModelPos(bestNode)
                                 moveToCFrame(CFrame.new(nPos + Vector3.new(0, 2.5, 3)), not S.ui.safeGlide)
                                 if src.kind == "Tree" then
@@ -674,11 +684,14 @@ do
                 QS.storyQuestName = "Guild Hunt"
                 QS.storyObjText   = QS.activeHuntText
                 fightMobType(EldforgeHub.Combat.activeHuntMob)
-                task.wait(0.18)
+                task.wait(0.12)
                 return
             end
         end
 
+        if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+            EldforgeHub.clearCombatHold()
+        end
         task.wait(0.35)
     end)
 
