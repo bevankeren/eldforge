@@ -12,6 +12,7 @@ do
     local getModelPos        = EldforgeHub.getModelPos
     local isMobAlive         = EldforgeHub.isMobAlive
     local getMobDisplayName  = EldforgeHub.getMobDisplayName
+    local matchesMobType     = EldforgeHub.matchesMobType
     local getAllMobs          = EldforgeHub.getAllMobs
     local isLocalAlive       = EldforgeHub.isLocalAlive
     local getAddonRemote     = EldforgeHub.getAddonRemote
@@ -589,7 +590,11 @@ do
     -- Find and fight a specific mob by MobType / Name / PlateName / SideBoss cleanly
     local function fightMobType(mobTypeName, fallbackPos, preferredZone)
         if not mobTypeName or mobTypeName == "" then return false end
-        local low = mobTypeName:lower()
+        local combat = EldforgeHub.Combat
+        if combat and combat.holdTarget and not matchesMobType(combat.holdTarget, mobTypeName) then
+            if type(EldforgeHub.clearCombatHold) == "function" then EldforgeHub.clearCombatHold() end
+            combat.currentTarget, combat.currentTargetName = nil, "Searching: " .. mobTypeName
+        end
         local hrp = getHRP()
         if not hrp then return false end
 
@@ -597,16 +602,7 @@ do
         for _, m in ipairs(getAllMobs(3000)) do
             local isFriendly = m:GetAttribute("PetOwner") ~= nil or m:GetAttribute("AddonHPFriendly") == true
             if not isFriendly then
-                local mt   = tostring(m:GetAttribute("MobType") or m.Name):lower()
-                local dn   = getMobDisplayName(m):lower()
-                local pn   = tostring(m:GetAttribute("PlateName") or ""):lower()
-                local sb   = tostring(m:GetAttribute("SideBoss") or ""):lower()
-                local abn  = tostring(m:GetAttribute("AddonBossName") or ""):lower()
-                local matched = (mt == low or dn == low or pn == low or sb == low)
-                    or mt:find(low, 1, true) ~= nil
-                    or dn:find(low, 1, true) ~= nil
-                    or pn:find(low, 1, true) ~= nil
-                    or abn:find(low, 1, true) ~= nil
+                local matched = matchesMobType(m, mobTypeName)
                 if matched then
                     local p = getModelPos(m)
                     if p then

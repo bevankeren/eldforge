@@ -82,3 +82,8 @@ Offline: test_weapon_equip.py 20 passed; total suite 161 passed. Build block che
 BRANDING: original PNG copied unchanged; SHA256=bdfc4474ae1a0367b00fec2e969ae5d9440b6f6babcfd6b89c630bd634b02e44; bytes=1218431. Header/menu bindings and cache/theme/fallback tests: 11 passed. Full suite: 172 passed. Build block check OK. No live Roblox client; visual test not run.
 
 LOGO V2 BASELINE: client /main/main.lua returned 396346 bytes without branding; /refs/heads/main/main.lua returned 400455 bytes with branding. Nested PNG publication failed even for the 49117-byte UI PNG; publishing the same bytes as a root filename succeeded. Header and minimized-menu images were inspected with IsLoaded=true and visually confirmed through native window screenshots. Original PNG unchanged. Unit branding suite=23; total suite=184.
+
+EXACT MOB FILTER FIX
+Observed pre-patch: Werebear_14293, MobType=Werebear, AddonBossName=Werebear [LVL 50]. Old selectors used substring bear. After patch: 16 identity/selector regressions passed; total suite=200. Real-instance selector evaluation used isolated local config and a no-op quest attack collector, not a live quest switch.
+[client=1957171a-e760-4645-aa16-97288fe44efa place=Eldforge job=1c2346d4-0f9e-418f-9e45-c07fc896ef2b]
+{{isolated=true,quest={name="Bear_14718",type="Bear"},guild={name="Bear_14718",type="Bear"},specific={name="Bear_14718",type="Bear"}},n=1}

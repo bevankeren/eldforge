@@ -264,3 +264,15 @@ and keep the pink colors. REGISTERED is distinct from READY; actual IsLoaded is
 checked, including a bounded delayed check. Header and minimized-menu logos were
 observed in game using the published custom URI. The complete cache-safe loader
 is verified after pushing the matching bundle.
+
+EXACT MOB IDENTITIES
+Farm Specific Mob, Guild Hunt/Bounty and Auto Quest now share matchesMobType.
+Bear no longer substring-matches Werebear or Mutant Bear; Spider also cannot match
+Elite Spider by substring. Boss level annotations are normalized without deleting
+variant words. Replicated species IDs and explicit boss names take precedence over
+cosmetic plates. Known boss display aliases (e.g. Stag King -> Deer) are retained.
+Friendly/tamed mobs are rejected; stale wrong quest hold targets are cleared.
+16 new regressions, 200 total passed. Exact real-instance selector evaluation picked
+Bear_14718 for all three Bear modes in an isolated selection probe; no quest switch
+or remote attack was used by that probe. The user's Buffalo quest was restored.
+Core movement block and the complete combat movement/action tail are unchanged.

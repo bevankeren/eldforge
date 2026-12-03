@@ -15,6 +15,7 @@ do
     local isMobAlive     = EldforgeHub.isMobAlive
     local isBossModel    = EldforgeHub.isBossModel
     local getMobDisplayName = EldforgeHub.getMobDisplayName
+    local matchesMobType = EldforgeHub.matchesMobType
     local getAllMobs      = EldforgeHub.getAllMobs
     local isLocalAlive   = EldforgeHub.isLocalAlive
     local getEvents      = EldforgeHub.getEvents
@@ -301,17 +302,13 @@ do
 
         local bestMob, bestScore = nil, math.huge
         for _, mob in ipairs(getAllMobs(maxRange)) do
-            local mt = tostring(mob:GetAttribute("MobType") or mob.Name)
-            local dn = getMobDisplayName(mob)
-            local mtLow, dnLow = mt:lower(), dn:lower()
-
             local allowed = true
             if mode == "Bosses Only" then
                 allowed = isBossModel(mob)
             elseif mode == "Selected Zone" then
                 allowed = (getMobZoneName(mob):lower() == tostring(S.farm.selectedZone or ""):lower())
             elseif desiredName and desiredName ~= "" then
-                allowed = (mtLow == desiredName) or (dnLow == desiredName) or (mtLow:find(desiredName, 1, true) ~= nil)
+                allowed = matchesMobType(mob, desiredName)
             end
 
             if allowed then

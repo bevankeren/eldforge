@@ -8,19 +8,19 @@
     "04_parry_runtime.lua": "2aaad5b17de53859e923419de4eab7f8cc5a52f4cf7b5e138cce3a7222e6077b"
   },
   "files": {
-    "src\\01_core_state.lua": "2f5791e59fd9593d8f5fac3f8acd4feed7ecd2e2edc1c4c8a72d2dda78de642d",
-    "src\\02_combat_farm.lua": "ae9809100be31d5ae98eb5b47abddfccf15944d82588a2890417e4c58eab640d",
+    "src\\01_core_state.lua": "5600cf0fb7d13752f3f118b9a2b153f3216373974854cc521afd3b991833515c",
+    "src\\02_combat_farm.lua": "bc28cb6802ea8fa47c67dfcd84030e532d72cdedbfb71190dbe71eb449efeed1",
     "src\\03_parry_anim_db.lua": "716b75c842b12d94efa83943a6af4d4e7d77f452cb0737d0bc42dc5333abe536",
     "src\\04_parry_runtime.lua": "88fdd7417010d7e33d05fd330323b97afcd854ca2d09472abe5889d13a458f38",
     "src\\05_lockon_progression.lua": "a3ff6cef3dff32e48beed3a232886f90ea21760022fde06213cf4fb2a3edb08b",
-    "src\\06_quests_activities.lua": "ae9bc193d4f613cdb9edae4d477a761ca5c07613089ed39fbebc3cf8c47a31d4",
+    "src\\06_quests_activities.lua": "8949a5d6c369f63a9e54d2e76d8beea23fda7653b312d708f3c881d2105928a6",
     "src\\07_world_fishing.lua": "9740a7bb380d425fe3a5cd0482665aefaec3bdcd755f034e16014bfefd76c0df",
     "src\\08_player_esp_safety.lua": "6b304a5d2024bbace39b6744bb47bbcef8a4c4de32d59f450bd8e1a8c177a39f",
     "src\\09_huds_unload.lua": "be00707a10d9fe186889f0ef52d464d6215457083409bd3b4cb392202fb41693",
     "src\\09_logo_asset.lua": "0c7bb7a797be5304869ff20a8b756d34792e3fbb9641a8bc5a4ada221c2eaf2b",
     "src\\10_ui_builder.lua": "a7d99ad21b2099132f81dae2a87c29053bea5c1536496d7ee6d798ad33065031"
   },
-  "mainSHA256": "a6219c72afcbca6540f34019824506ee180938f9e5957f426915036ac4e6a9cc",
+  "mainSHA256": "0c27ddb3d3724428cade32d871b88b50df1c7283237f125866aa58e1183672e4",
   "checks": {
     "movement": {
       "passed": 31,
@@ -420,5 +420,36 @@
       "minimized desktop menu ImageLabel IsLoaded=true"
     ],
     "loaderSHA256": "d5d2a93c19351eb19911f7d2cd1fd7f08c0db2f919c3564cc5ccbb85947a92fa"
+  },
+  "mobIdentityRevision": {
+    "sharedFunction": "matchesMobType",
+    "changedSelectors": [
+      "pickFarmTarget",
+      "fightMobType"
+    ],
+    "substringMatchingRemoved": true,
+    "normalBearDistinctFrom": [
+      "Werebear",
+      "Mutant Bear"
+    ],
+    "bossLevelAnnotationNormalized": true,
+    "bossNamesOverrideGenericFamily": true,
+    "replicatedMobTypeBeatsCosmeticNames": true,
+    "friendlyPetsExcluded": true,
+    "staleWrongQuestHoldReleased": true,
+    "testsPassed": 16,
+    "totalSuitePassed": 200,
+    "liveSelectorProof": {
+      "evaluation": "real instances with isolated selector config and no-op attack collector",
+      "specific": "Bear_14718",
+      "guild": "Bear_14718",
+      "quest": "Bear_14718"
+    },
+    "runtime": {
+      "epoch": 2,
+      "priorBuffaloQuestRestored": true
+    },
+    "movementBlockSHA256Unchanged": "996496bf88f52e06a7d2049b62c0232cc44d5cfefe315393e367087acfa27924",
+    "combatMovementAndActionsTailUnchanged": true
   }
 }

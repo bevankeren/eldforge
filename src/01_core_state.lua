@@ -612,6 +612,53 @@ local function getMobDisplayName(mob)
     return tostring(mob:GetAttribute("AddonBossName") or mob:GetAttribute("MobType") or mob.Name)
 end
 
+-- Exact species identity shared by farm and quest selectors. Never substring-match species.
+local function normalizeMobType(value, modelName)
+    if type(value) ~= "string" then return nil end
+    value = value:lower()
+    value = value:gsub("%s*%[%s*lvl?%.?%s*%d+%s*%]", "")
+        :gsub("%s*%(%s*lvl?%.?%s*%d+%s*%)", "")
+        :gsub("%s*%[%s*level%s*%d+%s*%]", "")
+    if modelName then value = value:gsub("_%d+$", "") end
+    value = value:gsub("[^%w]", "")
+    return value ~= "" and value or nil
+end
+local mobTypeAliases = {}
+for _, name in ipairs(ELD.MOB_NAMES or {}) do
+    local key = normalizeMobType(name)
+    if key then mobTypeAliases[key] = key end
+end
+for _, boss in ipairs(ELD.BOSSES or {}) do
+    local key, label = normalizeMobType(boss.id), normalizeMobType(boss.name)
+    if key then mobTypeAliases[key] = key; if label then mobTypeAliases[label] = key end end
+end
+local function matchesMobType(mob, wanted)
+    if not mob then return false end
+    if mob:GetAttribute("PetOwner") ~= nil or mob:GetAttribute("TameBy") ~= nil
+        or mob:GetAttribute("AddonHPFriendly") == true then return false end
+    local expected = normalizeMobType(wanted)
+    if not expected then return false end
+    expected = mobTypeAliases[expected] or expected
+    -- A named boss overrides a generic family/type or a misleading plate label.
+    for _, attribute in ipairs({ "AddonBossName", "SideBoss" }) do
+        local identity = normalizeMobType(mob:GetAttribute(attribute))
+        if identity then return (mobTypeAliases[identity] or identity) == expected end
+    end
+    -- Replicated species IDs win over decorative model/plate names.
+    for _, attribute in ipairs({ "MobType", "NPCType", "NPCFamily" }) do
+        local identity = normalizeMobType(mob:GetAttribute(attribute))
+        if identity then return (mobTypeAliases[identity] or identity) == expected end
+    end
+    local modelIdentity = normalizeMobType(mob.Name, true)
+    if modelIdentity and mobTypeAliases[modelIdentity] then
+        return mobTypeAliases[modelIdentity] == expected
+    end
+    local plateIdentity = normalizeMobType(mob:GetAttribute("PlateName"))
+    if plateIdentity then return (mobTypeAliases[plateIdentity] or plateIdentity) == expected end
+    return modelIdentity == expected
+end
+-- END EXACT MOB IDENTITY
+
 local function getAllMobs(maxDist)
     local out = {}
     local myPos = getHRP() and getHRP().Position
@@ -1124,6 +1171,7 @@ EldforgeHub.getMobHP       = getMobHP
 EldforgeHub.isMobAlive     = isMobAlive
 EldforgeHub.isBossModel    = isBossModel
 EldforgeHub.getMobDisplayName = getMobDisplayName
+EldforgeHub.matchesMobType    = matchesMobType
 EldforgeHub.getAllMobs      = getAllMobs
 EldforgeHub.isLocalAlive   = isLocalAlive
 EldforgeHub.getPingSec     = getPingSec
