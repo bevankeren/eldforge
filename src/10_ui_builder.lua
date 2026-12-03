@@ -60,6 +60,9 @@ do
     if type(EldforgeHub.styleBrandLogoImages) == "function" then
         EldforgeHub.styleBrandLogoImages(brandLogo)
     end
+    if not brandLogo and EldforgeHub.Branding then
+        notify("Logo", "Logo belum termuat: " .. tostring(EldforgeHub.Branding.state), 5)
+    end
 
     if Library.ScreenGui then
         pcall(function() Library.ScreenGui:SetAttribute("FluffyHubOwner", "Eldforge") end)

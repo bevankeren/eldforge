@@ -17,10 +17,10 @@
     "src\\07_world_fishing.lua": "9740a7bb380d425fe3a5cd0482665aefaec3bdcd755f034e16014bfefd76c0df",
     "src\\08_player_esp_safety.lua": "6b304a5d2024bbace39b6744bb47bbcef8a4c4de32d59f450bd8e1a8c177a39f",
     "src\\09_huds_unload.lua": "be00707a10d9fe186889f0ef52d464d6215457083409bd3b4cb392202fb41693",
-    "src\\09_logo_asset.lua": "d16b54d6ef96dffdef8e50407b862655f3e05647a9ddd15304c5f826a99140c5",
-    "src\\10_ui_builder.lua": "60eb011adc06d175baf393fb93b85f03043fedd0df1a7e14298bf494eec81142"
+    "src\\09_logo_asset.lua": "0c7bb7a797be5304869ff20a8b756d34792e3fbb9641a8bc5a4ada221c2eaf2b",
+    "src\\10_ui_builder.lua": "a7d99ad21b2099132f81dae2a87c29053bea5c1536496d7ee6d798ad33065031"
   },
-  "mainSHA256": "94d6767e3419e365ad5c47c78d4b946beef963a8337c888261def202b053126a",
+  "mainSHA256": "a6219c72afcbca6540f34019824506ee180938f9e5957f426915036ac4e6a9cc",
   "checks": {
     "movement": {
       "passed": 31,
@@ -385,24 +385,40 @@
     "internalGuardVersionUnchanged": 4
   },
   "branding": {
-    "asset": "assets/fluffy-logo.png",
-    "sha256": "bdfc4474ae1a0367b00fec2e969ae5d9440b6f6babcfd6b89c630bd634b02e44",
-    "bytes": 1218431,
+    "asset": "assets/fluffy-logo-ui.png",
+    "sha256": "a15c144f340eba24df14393d3f1140db87ff19bd993e118a5974f3134a3d6e6d",
+    "bytes": 49117,
     "dimensions": [
-      1254,
-      1254
+      256,
+      256
     ],
     "originalPreserved": true,
     "placements": [
       "Window header Icon",
       "ToggleButtonIcon"
     ],
-    "url": "https://raw.githubusercontent.com/bevankeren/eldforge/main/assets/fluffy-logo.png",
-    "cache": "BeverlyHub/Eldforge/assets/fluffy-logo-bdfc4474ae1a.png",
+    "url": "https://raw.githubusercontent.com/bevankeren/eldforge/refs/heads/main/assets/fluffy-logo-ui.png",
+    "cache": "FluffyHubLogo-a15c144f340e.png",
     "pinkThemeTintPreserved": true,
-    "testsPassed": 11,
-    "suitePassed": 172,
-    "liveVisualVerification": "NOT_RUN_NO_CONNECTED_ROBLOX_CLIENT",
-    "otherExistingModulesPreserved": 9
+    "testsPassed": 23,
+    "suitePassed": 184,
+    "liveVisualVerification": "HEADER_AND_MINIMIZED_MENU_OBSERVED_LOADED",
+    "otherExistingModulesPreserved": 9,
+    "originalAsset": "assets/fluffy-logo.png",
+    "originalSHA256": "bdfc4474ae1a0367b00fec2e969ae5d9440b6f6babcfd6b89c630bd634b02e44",
+    "userApprovedOrdinaryResize": true,
+    "revision": "native-logo-v2",
+    "loader": "loader.lua",
+    "observedFailures": [
+      "cached /main/main.lua lacked branding module",
+      "nested getcustomasset path: Failed to publish asset file"
+    ],
+    "verifiedRecovery": [
+      "cache-busted /refs/heads/main bundle contained branding",
+      "flat root asset path registered successfully",
+      "native header ImageLabel IsLoaded=true",
+      "minimized desktop menu ImageLabel IsLoaded=true"
+    ],
+    "loaderSHA256": "d5d2a93c19351eb19911f7d2cd1fd7f08c0db2f919c3564cc5ccbb85947a92fa"
   }
 }

@@ -248,3 +248,19 @@ is white and only the logo's theme color binding is removed, preserving pink acr
 themes without changing other UI elements. Images are loaded/cached once, not polled.
 11 branding tests and 172 total regressions passed; main.lua builds from 11 modules.
 Live in-game visual verification was unavailable: no MCP client connected.
+
+LOGO V2 / CACHE-SAFE EXECUTION
+Use this entry point for future updates:
+loadstring(game:HttpGet("https://raw.githubusercontent.com/bevankeren/eldforge/refs/heads/main/loader.lua"))()
+loader.lua creates a fresh bundle request on each execution. A connected-client
+probe confirmed /main/main.lua was cached without the logo module, while the
+/refs/heads/main path and a cache-busted request included the logo.
+The executor also rejected nested custom-asset paths with Failed to publish asset
+file. A flat root filename published successfully. The UI now uses a user-approved
+256x256 PNG (49,117 bytes), cached as FluffyHubLogo-a15c144f340e.png. The original
+1254x1254 PNG remains untouched at assets/fluffy-logo.png.
+Native ImageLabels bypass cached icon adapters, preserve header/pill behavior,
+and keep the pink colors. REGISTERED is distinct from READY; actual IsLoaded is
+checked, including a bounded delayed check. Header and minimized-menu logos were
+observed in game using the published custom URI. The complete cache-safe loader
+is verified after pushing the matching bundle.
