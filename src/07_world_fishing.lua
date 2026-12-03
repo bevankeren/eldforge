@@ -1,5 +1,5 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 07 AUTO FISHING & WORLD TELEPORTS
+-- FLUFFY HUB: ELDFORGE — 07 AUTO FISHING & WORLD TELEPORTS
 -- ============================================================================
 do
     local S              = EldforgeHub.S

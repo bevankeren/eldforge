@@ -1,5 +1,5 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 02 COMBAT, MOB/BOSS FARM, SKILLS & INSTAKILL
+-- FLUFFY HUB: ELDFORGE — 02 COMBAT, MOB/BOSS FARM, SKILLS & INSTAKILL
 -- ============================================================================
 do
     local S              = EldforgeHub.S
@@ -175,6 +175,47 @@ do
         return bestZ
     end
 
+    local hasNetOwner = type(isnetworkowner) == "function"
+    local hasSetHidden = type(sethiddenproperty) == "function"
+    local hasGetHidden = type(gethiddenproperty) == "function"
+    local hasSetSim = type(setsimulationradius) == "function"
+
+    local function getMobOwnerPart(mob)
+        if not mob or not mob.Parent then return nil end
+        return mob:FindFirstChild("HumanoidRootPart")
+            or mob.PrimaryPart
+            or mob:FindFirstChild("Torso")
+            or mob:FindFirstChild("UpperTorso")
+            or mob:FindFirstChild("Head")
+            or mob:FindFirstChildWhichIsA("BasePart")
+    end
+
+    local function isMobOwned(mob)
+        if not hasNetOwner then return false end
+        local part = getMobOwnerPart(mob)
+        if not (part and part:IsA("BasePart") and not part.Anchored) then
+            return false
+        end
+        local okOw, resOw = pcall(isnetworkowner, part)
+        return okOw and resOw == true
+    end
+
+    local function getOtherPlayerPositions()
+        local list = {}
+        local plrsSvc = game:GetService("Players")
+        if not plrsSvc or type(plrsSvc.GetPlayers) ~= "function" then return list end
+        for _, p in ipairs(plrsSvc:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local ch = p.Character
+                local phrp = ch and ch:FindFirstChild("HumanoidRootPart")
+                if phrp then
+                    table.insert(list, phrp.Position)
+                end
+            end
+        end
+        return list
+    end
+
     -- Target Scorer
     local function pickFarmTarget()
         local hrp = getHRP()
@@ -182,6 +223,8 @@ do
         local myPos = hrp.Position
         local maxRange = tonumber(S.farm.scanRange) or 900
         local mode = S.farm.mode
+        local preferOwnership = (S.farm.instaKill == true)
+        local otherPositions = preferOwnership and getOtherPlayerPositions() or nil
 
         local desiredName = nil
         if mode == "Specific Mob" then
@@ -215,6 +258,22 @@ do
                     local hp, maxHp = getMobHP(mob)
                     local hpBonus = (maxHp > 0) and ((hp / maxHp) * 15) or 0
                     local score = dist + hpBonus
+                    if preferOwnership then
+                        if isMobOwned(mob) then
+                            score = score - 180
+                        elseif otherPositions and #otherPositions > 0 then
+                            local minOther = math.huge
+                            for _, oPos in ipairs(otherPositions) do
+                                local od = (oPos - mPos).Magnitude
+                                if od < minOther then minOther = od end
+                            end
+                            if minOther <= 45 and minOther < dist then
+                                score = score + 140
+                            elseif dist < minOther then
+                                score = score - 45
+                            end
+                        end
+                    end
                     if score < bestScore then
                         bestScore = score
                         bestMob = mob
@@ -235,6 +294,12 @@ do
         flatLook = (flatLook.Magnitude > 0.05) and flatLook.Unit or Vector3.new(0, 0, -1)
 
         local dist = math.clamp(tonumber(S.farm.dist) or 7, 2, 45)
+        if S.farm.bowLongShot then
+            local eqUid = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+            if EldforgeHub.getWeaponCategory(eqUid) == "Bow" then
+                dist = math.max(dist, 42)
+            end
+        end
         local posMode = S.farm.posMode
         local standPos
         if posMode == "Above" then
@@ -371,7 +436,7 @@ do
     local BIND_COMBAT_HOLD = "BeverlyEldforgeCombatHold_" .. tostring(EldforgeHub.Epoch)
     RunService:BindToRenderStep(BIND_COMBAT_HOLD, Enum.RenderPriority.Character.Value + 2, function(dt)
         if not isAliveEpoch() then return end
-        local wantActive = (S.farm.enabled or S.quests.autoStoryQuest)
+        local wantActive = (S.farm.enabled or S.quests.autoStoryQuest or (S.gather and S.gather.enabled))
             and (not CombatState.playerGuardPaused)
             and (not S.player.flyEnabled)
             and (not CombatState.movement.blocked)
@@ -516,7 +581,14 @@ do
         local uid, _ = getEquippedToolInfo()
         if not uid then uid = tostring(LocalPlayer:GetAttribute("EqWeapon") or "brawler") end
         local cat = getWeaponCategory(uid)
-        local chargeSec = math.clamp(tonumber(S.farm.bowChargeSec) or 1.35, 0.45, 1.50)
+        local fullChargeSec = math.clamp(tonumber(S.farm.bowChargeSec) or 1.02, 0.25, 1.50)
+        local chargeSec = fullChargeSec
+        if cat == "Bow" and S.farm.bowQuickFinish ~= false then
+            local hp, maxHp = getMobHP(target)
+            if hp > 0 and ((maxHp > 0 and (hp / maxHp) <= 0.25) or hp <= 22) then
+                chargeSec = math.min(fullChargeSec, 0.24)
+            end
+        end
         local aimCF = getAimCFForTarget(target, chargeSec)
         CombatState.combatAimPos = aimCF.Position
         if S.farm.bowAutoAim then
@@ -524,9 +596,28 @@ do
         end
         local now = os.clock()
 
+        -- Heavy / Bow StrongShoot weaves cleanly before starting a bow charge
+        if S.farm.autoHeavy and (not CombatState._bowBusy)
+            and (cat ~= "Bow" or now >= (CombatState._bowCooldownUntil or 0))
+            and (now - CombatState.lastHeavyAt) >= 2.2 then
+            CombatState.lastHeavyAt = now
+            pcall(function()
+                if cat == "Bow" then
+                    Events.Combat:Fire({ action = "strongShoot", content = uid, args = { state = "startup", mouseHit = aimCF } })
+                    CombatState._bowCooldownUntil = math.max(CombatState._bowCooldownUntil or 0, now + 0.18)
+                elseif cat == "Staff" then
+                    Events.Combat:Fire({ action = "plasma_beam", content = uid })
+                else
+                    local hum = getHum()
+                    local isAir = hum and (hum.FloorMaterial == Enum.Material.Air)
+                    Events.Combat:Fire({ action = isAir and "aerial_attack" or "critical_attack", content = uid })
+                end
+            end)
+        end
+
         -- 1. Primary Attack (Bow / Staff / Gun / Melee)
         if S.farm.autoAttack or S.farm.fastM1 then
-            local baseRate = (cat == "Bow") and 0.65 or 0.32
+            local baseRate = (cat == "Bow") and 0.52 or 0.30
             local rate = S.farm.fastM1 and math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.6) or baseRate
             if cat == "Bow" then
                 if (not CombatState._bowBusy) and now >= (CombatState._bowCooldownUntil or 0) then
@@ -539,7 +630,7 @@ do
                         if isAliveEpoch() then
                             local freshCF = (target and target.Parent and isMobAlive(target)) and getAimCFForTarget(target, chargeSec) or aimCF
                             local aimActive = isLocalAlive() and (S.farm.fastM1
-                                or ((S.farm.enabled or S.quests.autoStoryQuest) and CombatState.holdTarget == target))
+                                or ((S.farm.enabled or S.quests.autoStoryQuest or (S.gather and S.gather.enabled)) and CombatState.holdTarget == target))
                             if aimActive then
                                 CombatState.combatAimPos = freshCF.Position
                                 if S.farm.bowAutoAim then
@@ -549,9 +640,12 @@ do
                             pcall(function()
                                 Events.Combat:Fire({ action = "fire", content = uid, args = { doAction = "release", mouseHit = freshCF } })
                             end)
+                            pcall(function()
+                                Events.Combat:Fire({ action = "reload", content = uid })
+                            end)
                         end
-                        -- Wait for the starter bow's 0.75 s reload, including in Fast M1 mode.
-                        CombatState._bowCooldownUntil = os.clock() + 0.80
+                        -- Match Eldforge server bow recovery (~0.50s) instead of waiting 0.80s
+                        CombatState._bowCooldownUntil = os.clock() + 0.52
                         CombatState._bowBusy = false
                     end)
                 end
@@ -569,35 +663,17 @@ do
             end
         end
 
-        -- 2. Heavy / Critical / Staff Special / Bow StrongShoot (never interrupt active Bow charge!)
-        if S.farm.autoHeavy and not (cat == "Bow" and (S.farm.autoAttack or S.farm.fastM1))
-            and (not CombatState._bowBusy) and (now - CombatState.lastHeavyAt) >= 2.2 then
-            CombatState.lastHeavyAt = now
-            pcall(function()
-                if cat == "Bow" then
-                    Events.Combat:Fire({ action = "strongShoot", content = uid, args = { state = "startup", mouseHit = aimCF } })
-                elseif cat == "Staff" then
-                    Events.Combat:Fire({ action = "plasma_beam", content = uid })
-                else
-                    local hum = getHum()
-                    local isAir = hum and (hum.FloorMaterial == Enum.Material.Air)
-                    Events.Combat:Fire({ action = isAir and "aerial_attack" or "critical_attack", content = uid })
-                end
-            end)
-        end
-
-        -- 3. Class & Weapon Skills
+        -- 3. Class & Weapon Skills (cast all ready skills without artificial 1.8s single-skill cap)
         if S.farm.autoSkills then
             local skills = getEquippedClassSkillList()
             local cdGap = math.clamp(tonumber(S.farm.skillInterval) or 0.45, 0.15, 5.0)
             for _, skId in ipairs(skills) do
                 local last = CombatState.lastSkillCastAt[skId] or 0
-                if (now - last) >= math.max(cdGap, 1.8) then
+                if (now - last) >= cdGap then
                     CombatState.lastSkillCastAt[skId] = now
                     pcall(function()
                         Events.Combat:Fire({ action = skId, content = uid, args = { mouseHit = aimCF } })
                     end)
-                    break -- Fire one skill per pulse cleanly
                 end
             end
         end
@@ -652,6 +728,7 @@ do
         local target = CombatState.currentTarget or pickFarmTarget()
         if target then
             fireCombatRotation(target)
+            if S.farm.instaKill and EldforgeHub.tryInstaKill then EldforgeHub.tryInstaKill(target) end
         end
         task.wait(math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.5))
     end)
@@ -675,6 +752,7 @@ do
         local destCF = computeFarmTargetCF(target)
         if hrp and destCF and (destCF.Position - hrp.Position).Magnitude <= 8 then
             fireCombatRotation(target)
+            if S.farm.instaKill and EldforgeHub.tryInstaKill then EldforgeHub.tryInstaKill(target) end
         end
         return true
     end
@@ -744,71 +822,163 @@ do
         return c
     end
 
-    local function trySetSimRadius()
-        if type(setsimulationradius) == "function" then
-            pcall(setsimulationradius, 1000, 1000)
-        elseif type(sethiddenproperty) == "function" then
-            pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", 1000)
+    local ikLastKillAt = setmetatable({}, { __mode = "k" })
+    local IKState = {
+        kills = 0,
+        ownedNearby = 0,
+        totalNearby = 0,
+        status = "Off",
+        lastSimPulseAt = 0,
+    }
+    EldforgeHub.InstaKill = IKState
+
+    local function claimSimulationRadius()
+        if not (S.farm.instaKill or S.farm.instaKillVis) then return end
+        local now = os.clock()
+        if (now - IKState.lastSimPulseAt) < 0.10 then return end
+        IKState.lastSimPulseAt = now
+        if hasSetHidden then
             pcall(sethiddenproperty, LocalPlayer, "MaximumSimulationRadius", 1000)
+            local maxSim = 1000
+            if hasGetHidden then
+                local okMax, curMax = pcall(gethiddenproperty, LocalPlayer, "MaximumSimulationRadius")
+                if okMax and type(curMax) == "number" and curMax > 0 then
+                    maxSim = math.min(1000, curMax)
+                end
+            end
+            local okSim = pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", 1000)
+            if not okSim or maxSim < 1000 then
+                pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", maxSim)
+            end
+        end
+        if hasSetSim then
+            pcall(setsimulationradius, 1000, 1000)
         end
     end
 
-    spawnLoop("InstaKill", function()
-        if not S.farm.instaKill then
-            clearIKHighlights()
-            task.wait(0.35)
+    local function getSafeVoidY()
+        local fh = tonumber(Workspace.FallenPartsDestroyHeight)
+        -- Guard against NaN (Eldforge sets FallenPartsDestroyHeight to NaN)
+        if not fh or fh ~= fh or fh < -50000 then
+            fh = -5000
+        end
+        return math.min(-2500, fh - 200)
+    end
+
+    local function executeInstaKill(mob, mHrp, hum)
+        local mode = tostring(S.farm.instaKillMode or "Hybrid")
+        local voidY = getSafeVoidY()
+
+        if mode == "Void Drop" then
+            if mHrp and mHrp.Parent then
+                pcall(function()
+                    mHrp.AssemblyLinearVelocity = Vector3.new(0, -1000, 0)
+                    mHrp.AssemblyAngularVelocity = Vector3.zero
+                    mHrp.CFrame = CFrame.new(mHrp.Position.X, voidY, mHrp.Position.Z)
+                end)
+            end
+        elseif mode == "Hybrid" then
+            pcall(function()
+                hum.Health = 0
+                hum:ChangeState(Enum.HumanoidStateType.Dead)
+            end)
+            task.delay(0.25, function()
+                if not isAliveEpoch() or not S.farm.instaKill then return end
+                if mob and mob.Parent and mHrp and mHrp.Parent and isMobAlive(mob) and isMobOwned(mob) then
+                    pcall(function()
+                        mHrp.AssemblyLinearVelocity = Vector3.new(0, -1000, 0)
+                        mHrp.AssemblyAngularVelocity = Vector3.zero
+                        mHrp.CFrame = CFrame.new(mHrp.Position.X, voidY, mHrp.Position.Z)
+                    end)
+                end
+            end)
+        else
+            pcall(function()
+                hum.Health = 0
+                hum:ChangeState(Enum.HumanoidStateType.Dead)
+            end)
+        end
+    end
+
+    local function tryInstaKill(mob)
+        if not S.farm.instaKill or not mob or not mob.Parent then return false end
+        if not isMobAlive(mob) then return false end
+
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local mHrp = getMobOwnerPart(mob)
+        if not (hum and mHrp and hum.MaxHealth > 0 and hum.Health > 0) then return false end
+
+        local thresh = math.clamp(tonumber(S.farm.instaKillThreshold) or 85, 10, 100)
+        local hpPct = (hum.Health / hum.MaxHealth) * 100
+        if thresh < 100 then
+            if hpPct > thresh or hum.Health >= hum.MaxHealth then
+                return false
+            end
+        end
+
+        if not isMobOwned(mob) then return false end
+
+        local now = os.clock()
+        if (now - (ikLastKillAt[mob] or 0)) < 0.45 then
+            return false
+        end
+        ikLastKillAt[mob] = now
+
+        executeInstaKill(mob, mHrp, hum)
+        IKState.kills = IKState.kills + 1
+        IKState.status = "Killed " .. getMobDisplayName(mob)
+        return true
+    end
+
+    local function syncIKHighlights(entries)
+        if not S.farm.instaKillVis then
+            if next(ikHighlights) ~= nil then
+                clearIKHighlights()
+            end
             return
         end
-        if not isLocalAlive() then task.wait(0.3); return end
-        trySetSimRadius()
 
-        local hrp = getHRP()
-        local myPos = hrp and hrp.Position
+        table.sort(entries, function(a, b)
+            if a.owned ~= b.owned then return a.owned end
+            return a.dist < b.dist
+        end)
+
         local activeSet = {}
-
-        for _, mob in ipairs(getAllMobs(S.farm.scanRange or 250)) do
-            local mHrp = mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChildWhichIsA("BasePart")
-            if mHrp and myPos and (mHrp.Position - myPos).Magnitude <= 140 then
-                local owned = true
-                if type(isnetworkowner) == "function" then
-                    local okOw, resOw = pcall(isnetworkowner, mHrp)
-                    owned = (okOw and resOw == true)
+        local limit = math.min(#entries, 24)
+        for i = 1, limit do
+            local e = entries[i]
+            local mob = e.mob
+            activeSet[mob] = true
+            local hl = ikHighlights[mob]
+            if not hl or not hl.Parent or hl.Adornee ~= mob then
+                if hl then pcall(function() hl:Destroy() end) end
+                local okNew, newHl = pcall(function()
+                    local h = Instance.new("Highlight")
+                    h.Name = "FluffyIKOwned"
+                    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    h.OutlineTransparency = 0
+                    h.Adornee = mob
+                    h.Parent = mob
+                    return h
+                end)
+                if okNew and newHl then
+                    ikHighlights[mob] = newHl
+                    hl = newHl
+                else
+                    hl = nil
                 end
-
-                if S.farm.instaKillVis then
-                    activeSet[mob] = true
-                    if not ikHighlights[mob] and countHighlights() < 24 then
-                        local hl = Instance.new("Highlight")
-                        hl.Name = "BeverlyIKOwned"
-                        hl.FillTransparency = 0.72
-                        hl.OutlineTransparency = 0.1
-                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                        hl.FillColor = owned and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(248, 113, 113)
-                        hl.OutlineColor = hl.FillColor
-                        hl.Parent = mob
-                        ikHighlights[mob] = hl
-                    elseif ikHighlights[mob] then
-                        local col = owned and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(248, 113, 113)
-                        ikHighlights[mob].FillColor = col
-                        ikHighlights[mob].OutlineColor = col
-                    end
+            end
+            if hl then
+                if e.owned then
+                    hl.FillColor = Color3.fromRGB(0, 255, 110)
+                    hl.OutlineColor = Color3.fromRGB(0, 255, 110)
+                    hl.FillTransparency = 0.65
+                else
+                    hl.FillColor = Color3.fromRGB(255, 45, 45)
+                    hl.OutlineColor = Color3.fromRGB(255, 25, 25)
+                    hl.FillTransparency = 0.80
                 end
-
-                if owned then
-                    local hum = mob:FindFirstChildOfClass("Humanoid")
-                    local mode = S.farm.instaKillMode
-                    if mode == "HP Zero" or mode == "Hybrid" then
-                        if hum and hum.Health > 0 then
-                            pcall(function() hum.Health = 0 end)
-                        end
-                    end
-                    if mode == "Void Drop" or (mode == "Hybrid" and hum and hum.Health > 0) then
-                        pcall(function()
-                            mHrp.AssemblyLinearVelocity = Vector3.new(0, -180, 0)
-                            mHrp.CFrame = CFrame.new(mHrp.Position.X, -450, mHrp.Position.Z)
-                        end)
-                    end
-                end
+                hl.Enabled = true
             end
         end
 
@@ -818,10 +988,147 @@ do
                 ikHighlights[mob] = nil
             end
         end
-        task.wait(0.18)
+    end
+
+    EldforgeHub.regConn(RunService.Heartbeat:Connect(function()
+        if isAliveEpoch() and (S.farm.instaKill or S.farm.instaKillVis) then
+            claimSimulationRadius()
+        end
+    end))
+
+    spawnLoop("InstaKill", function()
+        if not S.farm.instaKill and not S.farm.instaKillVis then
+            if next(ikHighlights) ~= nil then
+                clearIKHighlights()
+            end
+            IKState.status = "Off"
+            IKState.ownedNearby = 0
+            IKState.totalNearby = 0
+            task.wait(0.35)
+            return
+        end
+        if not isLocalAlive() then
+            IKState.status = "Waiting character"
+            task.wait(0.3)
+            return
+        end
+        if not hasNetOwner then
+            clearIKHighlights()
+            IKState.status = "No isnetworkowner API"
+            task.wait(1.0)
+            return
+        end
+
+        claimSimulationRadius()
+        local hrp = getHRP()
+        local myPos = hrp and hrp.Position
+        if not myPos then
+            task.wait(0.25)
+            return
+        end
+
+        local range = math.max(20, tonumber(S.farm.instaKillRange) or 150)
+        local ownedCount = 0
+        local totalCount = 0
+        local killedAny = false
+        local viewEntries = S.farm.instaKillVis and {} or nil
+
+        for _, mob in ipairs(getAllMobs(range)) do
+            local mHrp = getMobOwnerPart(mob)
+            if mHrp then
+                local dist = (mHrp.Position - myPos).Magnitude
+                if dist <= range then
+                    totalCount = totalCount + 1
+                    local owned = isMobOwned(mob)
+                    if owned then
+                        ownedCount = ownedCount + 1
+                        if S.farm.instaKill and tryInstaKill(mob) then
+                            killedAny = true
+                        end
+                    end
+                    if viewEntries then
+                        table.insert(viewEntries, { mob = mob, dist = dist, owned = owned })
+                    end
+                end
+            end
+        end
+
+        if viewEntries then
+            syncIKHighlights(viewEntries)
+        elseif next(ikHighlights) ~= nil then
+            clearIKHighlights()
+        end
+
+        IKState.ownedNearby = ownedCount
+        IKState.totalNearby = totalCount
+        if not killedAny then
+            if not S.farm.instaKill then
+                IKState.status = ownedCount > 0 and "Viewing (Owned!)" or "Viewing"
+            elseif ownedCount > 0 then
+                IKState.status = ("Ready (<=%d%%)"):format(math.floor(tonumber(S.farm.instaKillThreshold) or 85))
+            elseif totalCount > 0 then
+                IKState.status = "Server-Owned (0 owned)"
+            else
+                IKState.status = "Scanning..."
+            end
+        end
+        task.wait(0.12)
     end)
 
+    local FAST_BURST_SKILL_PRIORITY = {
+        rain_of_arrows = 1,
+        arrow_barrage = 2,
+        arrow_burst = 3,
+        threefold_slash = 1,
+        tornado = 2,
+        crescent_wind = 3,
+        fireball = 1,
+        lightning_bolt = 2,
+        smite = 1,
+        shuriken_volley = 1,
+        string_lash = 1,
+        fist_flurry = 1,
+        bear_trap = 90,
+    }
+
+    -- Fast-skill burst rotation for clearing small/annoying spawns (e.g., hive bees) before resuming gather
+    local function burstAttackTarget(target)
+        if not target or not isMobAlive(target) or not isLocalAlive() or CombatState.movement.blocked or CombatState.playerGuardPaused then
+            return false
+        end
+        stepCombatAgainst(target)
+        local Events = getEvents()
+        if not Events or not Events.Combat then return true end
+
+        ensureWeaponEquipped()
+        local uid = getEquippedToolInfo() or tostring(LocalPlayer:GetAttribute("EqWeapon") or "brawler")
+        local aimCF = getAimCFForTarget(target, 0.5)
+        CombatState.combatAimPos = aimCF.Position
+        if S.farm.bowAutoAim then pushPlayerAim(aimCF.Position) end
+
+        local skills = getEquippedClassSkillList()
+        table.sort(skills, function(a, b)
+            return (FAST_BURST_SKILL_PRIORITY[a] or 10) < (FAST_BURST_SKILL_PRIORITY[b] or 10)
+        end)
+        local now = os.clock()
+        for _, skId in ipairs(skills) do
+            if (FAST_BURST_SKILL_PRIORITY[skId] or 10) < 50 then
+                local last = CombatState.lastSkillCastAt[skId] or 0
+                if (now - last) >= 0.45 then
+                    CombatState.lastSkillCastAt[skId] = now
+                    pcall(function()
+                        Events.Combat:Fire({ action = skId, content = uid, args = { mouseHit = aimCF } })
+                    end)
+                end
+            end
+        end
+        return true
+    end
+
     EldforgeHub.fireCombatRotation = fireCombatRotation
+    EldforgeHub.tryInstaKill       = tryInstaKill
+    EldforgeHub.clearIKHighlights  = clearIKHighlights
+    EldforgeHub.burstAttackTarget  = burstAttackTarget
     EldforgeHub.stepCombatAgainst  = stepCombatAgainst
     EldforgeHub.clearCombatHold    = clearCombatHold
     EldforgeHub.resetCombatMovement = resetCombatMovement

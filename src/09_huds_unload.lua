@@ -1,5 +1,5 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 09 SERVER HOP, WEBHOOK, CODES, RADAR HUD & UNLOAD
+-- FLUFFY HUB: ELDFORGE — 09 SERVER HOP, WEBHOOK, CODES, RADAR HUD & UNLOAD
 -- ============================================================================
 do
     local S              = EldforgeHub.S
@@ -29,13 +29,13 @@ do
         if type(httpRequest) ~= "function" then return false end
 
         local payload = HttpService:JSONEncode({
-            username = "Beverly Hub · Eldforge",
+            username = "Fluffy Hub · Eldforge",
             embeds = {
                 {
                     title       = tostring(title or "Event"),
                     description = tostring(desc or ""),
                     color       = tonumber(colorDec) or 10742325,
-                    footer      = { text = ("Player: %s | Place: %s"):format(LocalPlayer.Name, tostring(game.PlaceId)) },
+                    footer      = { text = ("Player: %s | Place: %s"):format(S.ui.hideName and "Hidden" or LocalPlayer.Name, tostring(game.PlaceId)) },
                     timestamp   = os.date("!%Y-%m-%dT%H:%M:%SZ"),
                 }
             }
@@ -170,7 +170,7 @@ do
         sg.IgnoreGuiInset = true
         sg.DisplayOrder = 40
         sg.Enabled = (S.esp.radarHud == true)
-        sg:SetAttribute("BeverlyHubOwner", "Eldforge")
+        sg:SetAttribute("FluffyHubOwner", "Eldforge")
         sg.Parent = parent
 
         local frame = Instance.new("Frame")

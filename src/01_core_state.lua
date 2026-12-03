@@ -1,9 +1,9 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 01 CORE STATE, LOADER, THEMES, GLIDE ENGINE & DATA
+-- FLUFFY HUB: ELDFORGE — 01 CORE STATE, LOADER, THEMES, GLIDE ENGINE & DATA
 -- ============================================================================
 local PlaceCheck = (game.GameId == 9256885673) or (game.PlaceId == 102667004801396)
 if not PlaceCheck then
-    warn(("[BeverlyHub Eldforge] Unexpected GameId/PlaceId (%s / %s); proceeding cautiously."):format(tostring(game.GameId), tostring(game.PlaceId)))
+    warn(("[FluffyHub Eldforge] Unexpected GameId/PlaceId (%s / %s); proceeding cautiously."):format(tostring(game.GameId), tostring(game.PlaceId)))
 end
 
 -- Remove the previous standalone experiment before loading the new full hub.
@@ -63,7 +63,7 @@ local function purgeOrphanGuis()
             for _, ch in ipairs(root:GetChildren()) do
                 if names[ch.Name] then
                     pcall(function() ch:Destroy() end)
-                elseif ch:IsA("ScreenGui") and (ch:GetAttribute("BeverlyHubOwner") == "Eldforge" or ch.Name == "BeverlyLib" or ch.Name == "Obsidian") then
+                elseif ch:IsA("ScreenGui") and (ch:GetAttribute("FluffyHubOwner") == "Eldforge" or ch:GetAttribute("BeverlyHubOwner") == "Eldforge" or ch.Name == "BeverlyLib" or ch.Name == "Obsidian") then
                     pcall(function() ch:Destroy() end)
                 end
             end
@@ -96,9 +96,9 @@ local function safeFetchCode(url, fallbackPath, cacheKey)
 end
 
 local libSrc = safeFetchCode(LIB_URL, "BeverlyLIB/Library.lua", "__BeverlyLIBSrcCache")
-assert(libSrc, "[BeverlyHub Eldforge] Failed to load BeverlyLIB Library.lua")
+assert(libSrc, "[FluffyHub Eldforge] Failed to load UI Library.lua")
 local Library = loadstring(libSrc)()
-assert(type(Library) == "table", "[BeverlyHub Eldforge] BeverlyLIB returned invalid table")
+assert(type(Library) == "table", "[FluffyHub Eldforge] UI Library returned invalid table")
 
 local smSrc = safeFetchCode(SM_URL, "BeverlyLIB/addons/SaveManager.lua", "__BeverlySMSrcCache")
 local SaveManager = nil
@@ -113,7 +113,7 @@ end
 -- GLOBAL HUB TABLE & LIFECYCLE MANAGEMENT
 -- ============================================================================
 local EldforgeHub = {
-    Version     = "2.0.0-fb",
+    Version     = "2.1",
     Epoch       = EPOCH,
     Unloaded    = false,
     Connections = {},
@@ -163,7 +163,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "2.0.0-fb",
+    version = "2.1",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -176,7 +176,9 @@ local S = {
         fastM1         = false,
         fastM1Rate     = 0.14,
         bowAutoAim     = true,
-        bowChargeSec   = 1.35,
+        bowChargeSec   = 1.02,
+        bowQuickFinish = true,
+        bowLongShot    = false,
         movementGuard  = true,
         autoHeavy      = true,
         autoSkills     = true,
@@ -190,7 +192,9 @@ local S = {
         resumePct      = 80,
         instaKill      = false,
         instaKillMode  = "Hybrid",      -- Hybrid | HP Zero | Void Drop
-        instaKillVis   = true,
+        instaKillThreshold = 85,
+        instaKillRange = 150,
+        instaKillVis   = false,
         bossRoute      = false,
         bossTargets    = {},
     },
@@ -251,7 +255,7 @@ local S = {
     },
     quests = {
         autoStoryQuest    = false,
-        storyMode         = "Auto All (Tutorial + Story + Guild)",
+        storyMode         = "Everything",
         autoAcceptQuests  = true,
         autoInteractSpots = true,
         autoTurnIn        = true,
@@ -266,6 +270,11 @@ local S = {
     },
     gather = {
         enabled        = false,
+        mineEnabled    = false,
+        chopEnabled    = false,
+        harvestEnabled = false,
+        oreTargets     = {},
+        treeTargets    = {},
         trees          = true,
         ores           = true,
         herbs          = true,
@@ -345,6 +354,7 @@ local S = {
         notifySide     = "Right",
         safeGlide      = true,
         glideSpeed     = 145,
+        hideName       = false,
     },
 }
 
@@ -940,7 +950,7 @@ local function moveToCFrame(targetCF, forceInstant)
                 stableArrivalAt=nil
             end
         end
-        if rem<=0.0001 then
+        if rem<=0.25 then
             stableArrivalAt=stableArrivalAt or now
             if now-stableArrivalAt>=0.25 then completed=true; break end
         else

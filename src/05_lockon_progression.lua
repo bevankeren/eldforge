@@ -1,5 +1,5 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 05 LOCK-ON AIM ENGINE & AUTO PROGRESSION / HEAL
+-- FLUFFY HUB: ELDFORGE — 05 LOCK-ON AIM ENGINE & AUTO PROGRESSION / HEAL
 -- ============================================================================
 do
     local S              = EldforgeHub.S
@@ -80,7 +80,7 @@ do
         sg.Name = "BeverlyLockBanner"
         sg.ResetOnSpawn = false
         sg.Enabled = false
-        sg:SetAttribute("BeverlyHubOwner", "Eldforge")
+        sg:SetAttribute("FluffyHubOwner", "Eldforge")
         sg.Parent = parent
 
         local f = Instance.new("Frame")

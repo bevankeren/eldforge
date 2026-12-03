@@ -1,5 +1,5 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 08 PLAYER MODS, AC SAFETY, GUARD & DRAWING ESP
+-- FLUFFY HUB: ELDFORGE — 08 PLAYER MODS, AC SAFETY, GUARD & DRAWING ESP
 -- ============================================================================
 do
     local S              = EldforgeHub.S

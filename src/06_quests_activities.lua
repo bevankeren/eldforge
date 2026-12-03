@@ -1,5 +1,5 @@
 -- ============================================================================
--- BEVERLY HUB: ELDFORGE — 06 AUTO STORY QUESTS, GUILD BOARD, BOUNTY & GATHER
+-- FLUFFY HUB: ELDFORGE — 06 AUTO STORY QUESTS, GUILD BOARD, BOUNTY & GATHER
 -- ============================================================================
 do
     local S                  = EldforgeHub.S
@@ -36,53 +36,84 @@ do
         storyTotalCount = 27,
         chestsLooted    = 0,
         nodesGathered   = 0,
+        gatherStatus    = "Idle",
     }
     local QS = EldforgeHub.QuestsState
 
-    -- Known item drop / resource sources for HaveItem quest objectives
+    -- Known item drop / resource / craft sources for HaveItem quest objectives
     local ITEM_SOURCE_MAP = {
-        slime_gel        = { kind = "Mob", target = "Slime" },
-        raccoon_tail     = { kind = "Mob", target = "Raccoon" },
-        wolf_fang        = { kind = "Mob", target = "Wolf" },
-        goblin_ear       = { kind = "Mob", target = "Goblin Warrior" },
-        boar_hide        = { kind = "Mob", target = "Boar" },
-        bear_pelt        = { kind = "Mob", target = "Bear" },
-        mosquito_needle  = { kind = "Mob", target = "Mosquito" },
-        mantis_blade     = { kind = "Mob", target = "Mantis" },
-        elite_silk       = { kind = "Mob", target = "Elite Spider" },
-        pine_log         = { kind = "Tree", target = "Tree" },
-        herb_moss        = { kind = "Herb", target = "Herb_moss" },
-        herb_vitalcap    = { kind = "Herb", target = "Herb_vitalcap" },
-        herb_pineroot    = { kind = "Herb", target = "Herb_pineroot" },
-        herb_glowcap     = { kind = "Herb", target = "Herb_glowcap" },
-        herb_cotton      = { kind = "Herb", target = "Herb_cotton" },
-        herb_honeycomb   = { kind = "Herb", target = "Bee" },
+        slime_gel         = { kind = "Mob",  target = "Slime" },
+        raccoon_tail      = { kind = "Mob",  target = "Raccoon" },
+        wolf_fang         = { kind = "Mob",  target = "Wolf" },
+        goblin_ear        = { kind = "Mob",  target = "Goblin Warrior" },
+        boar_hide         = { kind = "Mob",  target = "Boar" },
+        bear_pelt         = { kind = "Mob",  target = "Bear" },
+        mosquito_needle   = { kind = "Mob",  target = "Mosquito" },
+        mantis_blade      = { kind = "Mob",  target = "Mantis" },
+        elite_silk        = { kind = "Mob",  target = "Elite Spider" },
+        pine_log          = { kind = "Tree", target = "pine" },
+        herb_moss         = { kind = "Herb", target = "Herb_moss" },
+        herb_vitalcap     = { kind = "Herb", target = "Herb_vitalcap" },
+        herb_pineroot     = { kind = "Herb", target = "Herb_pineroot" },
+        herb_glowcap      = { kind = "Herb", target = "Herb_glowcap" },
+        herb_cotton       = { kind = "Herb", target = "Herb_cotton" },
+        herb_emberthorn   = { kind = "Herb", target = "Herb_emberthorn" },
+        herb_honeycomb    = { kind = "Herb", target = "Herb_honeycomb" },
+        potion_heal_minor = { kind = "Brew", target = "potion_heal_minor" },
+        potion_antidote   = { kind = "Brew", target = "potion_antidote" },
+        potion_stamina    = { kind = "Brew", target = "potion_stamina" },
+        potion_heal       = { kind = "Brew", target = "potion_heal" },
     }
 
     -- Zone / NPC coordinate fallback table if NPC isn't streamed yet
     local NPC_ZONE_FALLBACK = {
-        ["Bram the Guildmaster"] = Vector3.new(1657, -36, 375),
-        ["Old Corvin"]           = Vector3.new(1791, -78, 217),
-        ["Fern Mossgrove"]       = Vector3.new(1810, -73, 114),
-        ["Captain Halvard"]      = Vector3.new(1670, -36, 320),
-        ["Tobin the Stable Master"] = Vector3.new(2147, -80, 78),
-        ["Nils Netmender"]       = Vector3.new(1938, -76, 42),
-        ["Greta Ashford"]        = Vector3.new(1697, -19, 344),
-        ["Joren Thorne"]         = Vector3.new(1695, -18, 404),
-        ["Farmer Hollis"]        = Vector3.new(1997, -81, 156),
-        ["Dorn Stonebeard"]      = Vector3.new(1770, -78, 190),
-        ["Scout Wren"]           = Vector3.new(1313, -86, -358),
-        ["Hunter Kael"]          = Vector3.new(1317, 37, 567),
-        ["Rook the Trapper"]     = Vector3.new(1311, 36, 556),
-        ["Hayato the Ronin"]     = Vector3.new(1377, -12, 330),
-        ["Foreman Gritt"]        = Vector3.new(33, 55, 1562),
-        ["Corran Vale"]          = Vector3.new(-1463, 745, -208),
-        ["Mother Hesper"]        = Vector3.new(-822, 91, 104),
-        ["Gravekeeper Mott"]     = Vector3.new(-1158, 78, -1676),
+        ["Bram the Guildmaster"]    = Vector3.new(1656.5, -35.9, 374.6),
+        ["Old Corvin"]              = Vector3.new(1790.5, -78.3, 217.1),
+        ["Fern Mossgrove"]          = Vector3.new(1810.4, -72.6, 114.0),
+        ["Captain Halvard"]         = Vector3.new(1670.1, -36.1, 319.9),
+        ["Tobin the Stable Master"] = Vector3.new(2147.5, -80.3, 77.9),
+        ["Nils Netmender"]          = Vector3.new(1938.2, -75.7, 41.8),
+        ["Greta Ashford"]           = Vector3.new(1696.7, -18.8, 343.5),
+        ["Joren Thorne"]            = Vector3.new(1695.1, -18.0, 404.4),
+        ["Farmer Hollis"]           = Vector3.new(1997.0, -80.5, 156.0),
+        ["Dorn Stonebeard"]         = Vector3.new(1769.7, -78.1, 189.9),
+        ["Bjorn Timberfell"]        = Vector3.new(1721.5, -76.9, 95.4),
+        ["Scout Wren"]              = Vector3.new(1313.3, -85.6, -358.0),
+        ["Hunter Kael"]             = Vector3.new(1316.9, 37.0, 567.4),
+        ["Rook the Trapper"]        = Vector3.new(1310.9, 36.3, 555.7),
+        ["Hayato the Ronin"]        = Vector3.new(1377.0, -12.0, 330.0),
+        ["Foreman Gritt"]           = Vector3.new(33.0, 55.5, 1562.0),
+        ["Corran Vale"]             = Vector3.new(-1463.3, 744.9, -208.5),
+        ["Mother Hesper"]           = Vector3.new(-822.3, 90.7, 104.0),
+        ["Gravekeeper Mott"]        = Vector3.new(-1158.0, 78.2, -1676.0),
     }
 
-    -- Cache RojoShared.SideQuestData cleanly
-    local _sqData = nil
+    local MOB_ZONE_FALLBACK = {
+        slime     = "Hearthvale",
+        raccoon   = "Hearthvale",
+        calf      = "Hearthvale",
+        ["big gloop"] = "Hearthvale",
+        goblin    = "GoblinWarrens",
+        boar      = "Fangwood",
+        wolf      = "Fangwood",
+        bear      = "Fangwood",
+        tiger     = "Fangwood",
+        buffalo   = "Fangwood",
+        deer      = "Fangwood",
+        mossback  = "Fangwood",
+        scorpion  = "Viperstone",
+        centipede = "Viperstone",
+        lizard    = "Viperstone",
+        mosquito  = "Gloomfen",
+        mantis    = "Gloomfen",
+        toad      = "Gloomfen",
+        ape       = "Gloomfen",
+        spider    = "Bonegrave",
+        skeleton  = "Bonegrave",
+    }
+
+    -- Cache RojoShared.SideQuestData & ProfessionData cleanly
+    local _sqData, _profData = nil, nil
     local function getSideQuestData()
         if _sqData ~= nil then return _sqData end
         local rs = ReplicatedStorage:FindFirstChild("RojoShared")
@@ -94,6 +125,19 @@ do
             _sqData = false
         end
         return _sqData
+    end
+
+    local function getProfessionData()
+        if _profData ~= nil then return _profData end
+        local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+        local m = rs and rs:FindFirstChild("ProfessionData")
+        if m then
+            local ok, tbl = pcall(require, m)
+            _profData = (ok and type(tbl) == "table") and tbl or false
+        else
+            _profData = false
+        end
+        return _profData
     end
 
     function EldforgeHub.getStoryQuestOptions()
@@ -111,59 +155,119 @@ do
         return out
     end
 
-    -- SideQuests.OnClientEvent marker cache
+    -- SideQuests.OnClientEvent marker + active-step cache
     local activeNpcMarkers = {}
+    local activeQuestStepMap = {}
+    local markersVersion = 0
+    local lastMarkersPoll = 0
     do
         local sqEv = getAddonRemote("SideQuests")
         if sqEv and sqEv:IsA("RemoteEvent") then
-            regConn(sqEv.OnClientEvent:Connect(function(kind, payload)
+            regConn(sqEv.OnClientEvent:Connect(function(kind, payload, stepMap)
                 if not isAliveEpoch() then return end
                 if kind == "Markers" and type(payload) == "table" then
                     activeNpcMarkers = payload
+                    if type(stepMap) == "table" then
+                        activeQuestStepMap = stepMap
+                    end
+                    markersVersion = markersVersion + 1
                 elseif kind == "QuestDone" then
                     QS.storyObjText = "Quest Completed!"
+                    lastMarkersPoll = 0
                 end
             end))
         end
     end
 
-    -- Move to NPC (live Interactive.NPCs first, fallback coordinate + terrain raycast)
-    local function travelToNPC(npcName)
-        if type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+    local function refreshSideQuestMarkers(forceWait)
+        local sqFn = getAddonRemote("SideQuestsFn")
+        if not sqFn or not sqFn:IsA("RemoteFunction") then return false end
+        local prevVer = markersVersion
+        lastMarkersPoll = os.clock()
+        local ok = pcall(function() return sqFn:InvokeServer("Markers") end)
+        if not ok then return false end
+        if forceWait then
+            local t0 = os.clock()
+            while isAliveEpoch() and markersVersion == prevVer and (os.clock() - t0) < 0.65 do
+                task.wait(0.05)
+            end
         end
+        return true
+    end
+
+    local function findPromptIn(inst, preferredName)
+        if not inst then return nil end
+        if inst:IsA("ProximityPrompt") then return inst end
+        if preferredName then
+            local exact = inst:FindFirstChild(preferredName, true)
+            if exact and exact:IsA("ProximityPrompt") then return exact end
+        end
+        return inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+    end
+
+    local function dismissSideQuestModal()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local sqGui = pg and pg:FindFirstChild("SideQuests")
+        if sqGui then
+            for _, ch in ipairs(sqGui:GetChildren()) do
+                if ch:IsA("Frame") and ch.Visible and ch.Name ~= "GloopStir" then
+                    ch.Visible = false
+                end
+            end
+        end
+    end
+
+    local function getLiveNpc(npcName)
         local inter = Workspace:FindFirstChild("Interactive")
         local npcs = inter and inter:FindFirstChild("NPCs")
         local npc = npcs and npcs:FindFirstChild(npcName)
         if npc then
             local ok, pv = pcall(function() return npc:GetPivot() end)
-            if ok and pv then
-                moveToCFrame(pv * CFrame.new(0, 0, -4.5), not S.ui.safeGlide)
-                return true
-            end
+            if ok and pv then return npc, pv end
         end
-        local fb = NPC_ZONE_FALLBACK[npcName]
-        if fb then
-            local y = findGroundY(fb.X, fb.Z, fb.Y + 250)
-            moveToCFrame(CFrame.new(fb.X, y, fb.Z), not S.ui.safeGlide)
-            task.wait(0.25)
-            -- Check again after streaming in
-            npc = npcs and npcs:FindFirstChild(npcName)
-            if npc then
-                local ok, pv = pcall(function() return npc:GetPivot() end)
-                if ok and pv then
-                    moveToCFrame(pv * CFrame.new(0, 0, -4.5), not S.ui.safeGlide)
-                end
-            end
-            return true
-        end
-        return false
+        return nil, nil
     end
 
-    local function findPromptIn(inst)
-        if not inst then return nil end
-        if inst:IsA("ProximityPrompt") then return inst end
-        return inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+    local function computeGroundedNpcApproach(pv)
+        local npcPos = pv.Position
+        local frontPos = (pv * CFrame.new(0, 0, -4.0)).Position
+        local gy = findGroundY(frontPos.X, frontPos.Z, npcPos.Y + 8)
+        if math.abs(gy - npcPos.Y) > 10 then
+            gy = npcPos.Y + 0.5
+        end
+        local standPos = Vector3.new(frontPos.X, gy, frontPos.Z)
+        local lookPos = Vector3.new(npcPos.X, gy, npcPos.Z)
+        if (lookPos - standPos).Magnitude < 0.2 then
+            return CFrame.new(standPos)
+        end
+        return CFrame.lookAt(standPos, lookPos)
+    end
+
+    -- Move reliably within SideQuest / Dialogue interaction range
+    local function travelToNPC(npcName, maxDist)
+        if type(EldforgeHub.clearCombatHold) == "function" then
+            EldforgeHub.clearCombatHold()
+        end
+        local limit = tonumber(maxDist) or 12.0
+        local npc, pv = getLiveNpc(npcName)
+        local targetPos = pv and pv.Position or NPC_ZONE_FALLBACK[npcName]
+        if not targetPos then return false, nil end
+
+        local approachCF = pv and computeGroundedNpcApproach(pv) or CFrame.new(targetPos.X, findGroundY(targetPos.X, targetPos.Z, targetPos.Y + 12), targetPos.Z)
+        moveToCFrame(approachCF, not S.ui.safeGlide)
+        task.wait(0.15)
+
+        -- Re-check after streaming in; finish close approach if still outside server Talk radius
+        npc, pv = getLiveNpc(npcName)
+        local hrp = getHRP()
+        if pv and hrp and (hrp.Position - pv.Position).Magnitude > math.min(limit - 1.0, 10.0) then
+            moveToCFrame(computeGroundedNpcApproach(pv), not S.ui.safeGlide)
+            task.wait(0.12)
+            hrp = getHRP()
+        end
+        local finalRef = pv and pv.Position or targetPos
+        local arrived = hrp ~= nil and (hrp.Position - finalRef).Magnitude <= limit
+        return arrived, npc
     end
 
     -- ========================================================================
@@ -270,8 +374,11 @@ do
     end
 
     -- ========================================================================
-    -- AUTO STORY & SIDE QUEST ENGINE HELPERS
+    -- AUTO STORY & SIDE QUEST ENGINE HELPERS (REWORKED)
     -- ========================================================================
+    local npcSkipUntil = {}
+    local nodeSkipUntil = {}
+
     local function getCompletedSideQuestSet()
         local done = {}
         local count = 0
@@ -289,43 +396,119 @@ do
         return done
     end
 
-    local function getActiveQuestObjectives()
-        local out = {}
+    local function parseSideQuestIdFromTypeId(typeId, folderName)
+        local raw = tostring(typeId or folderName or "")
+        local qid = raw:match("^Side_([^_]+)_%d+")
+        if qid then return qid end
+        local qid2 = raw:match("^Side_([^_]+)")
+        return qid2
+    end
+
+    local function getActiveQuestState()
+        local activeIds = {}
+        local objs = {}
+        for qid, stepNum in pairs(activeQuestStepMap) do
+            if stepNum then activeIds[qid] = true end
+        end
+
         local pd = getPlayerDataFolder()
         local qf = pd and pd:FindFirstChild("Quests")
-        if not qf then return out end
+        if not qf then return activeIds, objs end
 
+        local sqd = getSideQuestData()
         for _, qFolder in ipairs(qf:GetChildren()) do
-            local reqVal = qFolder:FindFirstChild("RequirementsJSON")
             local isComp = qFolder:FindFirstChild("IsCompleted")
-            if reqVal and reqVal:IsA("StringValue") then
-                local ok, reqs = pcall(HttpService.JSONDecode, HttpService, reqVal.Value)
-                if ok and type(reqs) == "table" then
-                    for _, obj in ipairs(reqs) do
-                        if type(obj) == "table" then
-                            local prog = tonumber(obj.Progress) or 0
-                            local goal = math.max(tonumber(obj.Goal) or tonumber(obj.Amount) or 1, 1)
-                            if prog < goal then
-                                table.insert(out, {
-                                    questName = qFolder.Name,
-                                    completed = isComp and isComp.Value == true,
-                                    kind      = tostring(obj.Type or "KillEnemy"),
-                                    target    = tostring(obj.Target or ""),
-                                    text      = tostring(obj.Text or obj.Target or qFolder.Name),
-                                    prog      = prog,
-                                    goal      = goal,
-                                })
+            local statusVal = qFolder:FindFirstChild("Status")
+            local ratingVal = qFolder:FindFirstChild("Rating")
+            local typeIdVal = qFolder:FindFirstChild("TypeId")
+            local nameVal = qFolder:FindFirstChild("Name")
+            local reqVal = qFolder:FindFirstChild("RequirementsJSON")
+
+            local isDone = (isComp and isComp:IsA("BoolValue") and isComp.Value == true)
+                or (statusVal and statusVal:IsA("StringValue") and statusVal.Value == "Completed")
+
+            local typeId = typeIdVal and typeIdVal:IsA("StringValue") and typeIdVal.Value or qFolder.Name
+            local isSide = (ratingVal and ratingVal:IsA("StringValue") and ratingVal.Value == "Side")
+                or tostring(typeId):sub(1, 5) == "Side_"
+
+            if not isDone and isSide then
+                local qid = parseSideQuestIdFromTypeId(typeId, qFolder.Name)
+                if qid then activeIds[qid] = true end
+
+                if reqVal and reqVal:IsA("StringValue") then
+                    local ok, reqs = pcall(HttpService.JSONDecode, HttpService, reqVal.Value)
+                    if ok and type(reqs) == "table" then
+                        local qMeta = (type(sqd) == "table" and sqd.Quests and qid) and sqd.Quests[qid] or nil
+                        local pendingNonTalk = 0
+                        local parsed = {}
+                        for idx, obj in ipairs(reqs) do
+                            if type(obj) == "table" then
+                                local prog = tonumber(obj.Progress) or 0
+                                local goal = math.max(tonumber(obj.Goal) or tonumber(obj.Amount) or 1, 1)
+                                local kind = tostring(obj.Type or "KillEnemy")
+                                local doneObj = (obj.Completed == true) or (prog >= goal)
+                                if not doneObj then
+                                    if kind ~= "Talk" then
+                                        pendingNonTalk = pendingNonTalk + 1
+                                    end
+                                    table.insert(parsed, {
+                                        questId        = qid,
+                                        questFolder    = qFolder.Name,
+                                        questName      = tostring((nameVal and nameVal.Value) or (qMeta and qMeta.Name) or qFolder.Name),
+                                        zone           = qMeta and qMeta.Zone or nil,
+                                        giver          = qMeta and qMeta.Giver or nil,
+                                        objIndex       = idx,
+                                        kind           = kind,
+                                        target         = tostring(obj.Target or ""),
+                                        text           = tostring(obj.Text or obj.Target or qFolder.Name),
+                                        prog           = prog,
+                                        goal           = goal,
+                                        take           = obj.Take == true,
+                                    })
+                                end
                             end
+                        end
+                        for _, entry in ipairs(parsed) do
+                            entry.nonTalkRemaining = pendingNonTalk
+                            table.insert(objs, entry)
                         end
                     end
                 end
             end
         end
-        return out
+        return activeIds, objs
     end
 
-    -- Find and fight a specific mob by MobType / Name cleanly
-    local function fightMobType(mobTypeName)
+    local function resolveZoneCenterForMob(mobTypeName, preferredZone)
+        local low = tostring(mobTypeName or ""):lower()
+        local zoneName = preferredZone
+        if not zoneName then
+            for key, zn in pairs(MOB_ZONE_FALLBACK) do
+                if low == key or low:find(key, 1, true) then
+                    zoneName = zn
+                    break
+                end
+            end
+        end
+        if type(ELD.BOSSES) == "table" then
+            for _, b in ipairs(ELD.BOSSES) do
+                if b.id:lower() == low or b.name:lower() == low then
+                    return Vector3.new(b.x, findGroundY(b.x, b.z, 550), b.z)
+                end
+            end
+        end
+        if zoneName and type(ELD.ZONES) == "table" then
+            for _, z in ipairs(ELD.ZONES) do
+                if z.name == zoneName then
+                    return Vector3.new(z.center.X, findGroundY(z.center.X, z.center.Z, 500), z.center.Z)
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Find and fight a specific mob by MobType / Name / PlateName / SideBoss cleanly
+    local function fightMobType(mobTypeName, fallbackPos, preferredZone)
         if not mobTypeName or mobTypeName == "" then return false end
         local low = mobTypeName:lower()
         local hrp = getHRP()
@@ -333,13 +516,24 @@ do
 
         local bestMob, bestD = nil, math.huge
         for _, m in ipairs(getAllMobs(3000)) do
-            local mt = tostring(m:GetAttribute("MobType") or m.Name):lower()
-            local dn = getMobDisplayName(m):lower()
-            if mt == low or dn == low or mt:find(low, 1, true) then
-                local p = getModelPos(m)
-                if p then
-                    local d = (p - hrp.Position).Magnitude
-                    if d < bestD then bestD = d; bestMob = m end
+            local isFriendly = m:GetAttribute("PetOwner") ~= nil or m:GetAttribute("AddonHPFriendly") == true
+            if not isFriendly then
+                local mt   = tostring(m:GetAttribute("MobType") or m.Name):lower()
+                local dn   = getMobDisplayName(m):lower()
+                local pn   = tostring(m:GetAttribute("PlateName") or ""):lower()
+                local sb   = tostring(m:GetAttribute("SideBoss") or ""):lower()
+                local abn  = tostring(m:GetAttribute("AddonBossName") or ""):lower()
+                local matched = (mt == low or dn == low or pn == low or sb == low)
+                    or mt:find(low, 1, true) ~= nil
+                    or dn:find(low, 1, true) ~= nil
+                    or pn:find(low, 1, true) ~= nil
+                    or abn:find(low, 1, true) ~= nil
+                if matched then
+                    local p = getModelPos(m)
+                    if p then
+                        local d = (p - hrp.Position).Magnitude
+                        if d < bestD then bestD = d; bestMob = m end
+                    end
                 end
             end
         end
@@ -348,18 +542,10 @@ do
             if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
                 EldforgeHub.clearCombatHold()
             end
-            -- If mob isn't spawned nearby, glide toward its matching zone center
-            for _, z in ipairs(ELD.ZONES) do
-                if z.name == "Hearthvale" and (low == "slime" or low == "raccoon" or low == "calf") then
-                    moveToCFrame(CFrame.new(z.center.X, findGroundY(z.center.X, z.center.Z, 400), z.center.Z), not S.ui.safeGlide)
-                    break
-                elseif z.name == "GoblinWarrens" and low:find("goblin") then
-                    moveToCFrame(CFrame.new(z.center.X, findGroundY(z.center.X, z.center.Z, 400), z.center.Z), not S.ui.safeGlide)
-                    break
-                elseif z.name == "Fangwood" and (low == "boar" or low == "wolf" or low == "bear" or low == "tiger" or low == "buffalo") then
-                    moveToCFrame(CFrame.new(z.center.X, findGroundY(z.center.X, z.center.Z, 400), z.center.Z), not S.ui.safeGlide)
-                    break
-                end
+            local dest = fallbackPos or resolveZoneCenterForMob(mobTypeName, preferredZone)
+            if dest then
+                local gy = findGroundY(dest.X, dest.Z, dest.Y + 250)
+                moveToCFrame(CFrame.new(dest.X, gy, dest.Z), not S.ui.safeGlide)
             end
             return false
         end
@@ -372,20 +558,24 @@ do
         return true
     end
 
-    -- Collect nearest spot from Workspace._SideQuestSpots
-    local function handleSideQuestSpots()
+    -- Collect nearest spot from Workspace._SideQuestSpots (optionally filtered by group name)
+    local function handleSideQuestSpots(preferredGroup)
         local spots = Workspace:FindFirstChild("_SideQuestSpots")
         if not spots then return false end
         local hrp = getHRP()
         if not hrp then return false end
 
+        local prefLow = preferredGroup and preferredGroup ~= "" and preferredGroup:lower() or nil
         local bestModel, bestPP, bestD = nil, nil, math.huge
         for _, child in ipairs(spots:GetChildren()) do
-            local pp = findPromptIn(child)
-            local p = getModelPos(child)
-            if p and pp and pp.Enabled then
-                local d = (p - hrp.Position).Magnitude
-                if d < bestD then bestD = d; bestModel = child; bestPP = pp end
+            local matchGroup = (not prefLow) or child.Name:lower():find(prefLow, 1, true) ~= nil
+            if matchGroup then
+                local pp = findPromptIn(child)
+                local p = getModelPos(child)
+                if p and pp and pp.Enabled then
+                    local d = (p - hrp.Position).Magnitude
+                    if d < bestD then bestD = d; bestModel = child; bestPP = pp end
+                end
             end
         end
 
@@ -394,45 +584,556 @@ do
                 EldforgeHub.clearCombatHold()
             end
             local p = getModelPos(bestModel)
-            moveToCFrame(CFrame.new(p + Vector3.new(0, 2, 3)), not S.ui.safeGlide)
+            local gy = findGroundY(p.X, p.Z, p.Y + 12)
+            if math.abs(gy - p.Y) > 10 then gy = p.Y + 1.5 end
+            moveToCFrame(CFrame.new(p.X, gy, p.Z) * CFrame.new(0, 0, 2.5), not S.ui.safeGlide)
             task.wait(0.15)
-            triggerPrompt(bestPP, math.min(bestPP.HoldDuration or 0.5, 1.5))
+            triggerPrompt(bestPP, math.min(bestPP.HoldDuration or 0.5, 1.8))
+            task.wait(0.2)
             return true
         end
         return false
     end
 
-    -- Talk & Accept/Begin offer from a SideQuest NPC
-    local function talkAndAcceptSideQuest(npcName, specificQuestId)
+    -- Talk & handle Offer / Begin / Turn-in (Done) seamlessly with arrival verification
+    local function talkAndAcceptSideQuest(npcName, specificQuestId, allowAccept, allowBegin)
         local sqFn = getAddonRemote("SideQuestsFn")
         if not sqFn or not sqFn:IsA("RemoteFunction") then return false, "No SideQuestsFn" end
 
-        travelToNPC(npcName)
+        local canAccept = S.quests.autoAcceptQuests
+        if allowAccept ~= nil then canAccept = allowAccept == true end
+        local canBegin = S.quests.autoMiniEvents
+        if allowBegin ~= nil then canBegin = allowBegin == true end
+
+        local arrived, npc = travelToNPC(npcName)
+        if not arrived then
+            return false, "Could not reach " .. tostring(npcName)
+        end
+
+        local anyAction = false
+        local lastKind = "None"
+        for _turn = 1, 3 do
+            local ok, dlg = pcall(function() return sqFn:InvokeServer("Talk", npcName) end)
+            if (not ok or type(dlg) ~= "table" or dlg.Kind == "None") then
+                task.wait(0.25)
+                ok, dlg = pcall(function() return sqFn:InvokeServer("Talk", npcName) end)
+            end
+            if not ok or type(dlg) ~= "table" then
+                return anyAction, anyAction and "Done" or "Talk failed"
+            end
+
+            lastKind = tostring(dlg.Kind or "None")
+            if lastKind == "Offer" then
+                if not canAccept then
+                    return anyAction, "Accept disabled"
+                end
+                local qid = dlg.Quest or dlg.QuestId or specificQuestId
+                if qid then
+                    local okA, resA = pcall(function() return sqFn:InvokeServer("Accept", qid) end)
+                    if okA and type(resA) == "table" and (resA.Ok or resA.ok) then
+                        anyAction = true
+                        npcSkipUntil[npcName] = nil
+                        notify("Auto Quest", "Accepted: " .. tostring(dlg.Title or qid), 3)
+                        refreshSideQuestMarkers(true)
+                        task.wait(0.18)
+                    else
+                        return anyAction, "Accept rejected: " .. tostring(resA and resA.Text or qid)
+                    end
+                else
+                    return anyAction, "Missing Quest id"
+                end
+            elseif lastKind == "Begin" then
+                if not canBegin then
+                    return anyAction, "Mini-event disabled"
+                end
+                local qid = dlg.Quest or dlg.QuestId or specificQuestId
+                if qid then
+                    local okB, resB = pcall(function() return sqFn:InvokeServer("Begin", qid) end)
+                    if okB and type(resB) == "table" and (resB.Ok or resB.ok) then
+                        anyAction = true
+                        npcSkipUntil[npcName] = nil
+                        notify("Auto Quest", "Started: " .. tostring(dlg.Title or qid), 3)
+                        refreshSideQuestMarkers(true)
+                        return true, "Started " .. tostring(qid)
+                    else
+                        return anyAction, "Begin rejected"
+                    end
+                else
+                    return anyAction, "Missing Begin Quest id"
+                end
+            elseif lastKind == "Done" then
+                anyAction = true
+                npcSkipUntil[npcName] = nil
+                dismissSideQuestModal()
+                notify("Auto Quest", "Completed: " .. tostring(dlg.Title or npcName), 3)
+                refreshSideQuestMarkers(true)
+                task.wait(0.2)
+                -- Loop again so if NPC immediately offers the next step/quest, we pick it up seamlessly
+            else
+                -- Close-range fallback: if SideQuestPrompt is enabled, trigger it once
+                if not anyAction and npc then
+                    local sqPrompt = findPromptIn(npc, "SideQuestPrompt")
+                    if sqPrompt and sqPrompt.Enabled then
+                        triggerPrompt(sqPrompt, 0)
+                        task.wait(0.25)
+                        dismissSideQuestModal()
+                        refreshSideQuestMarkers(true)
+                    end
+                end
+                break
+            end
+        end
+
+        return anyAction, anyAction and "Handled" or lastKind
+    end
+
+    -- Learn a profession (Herbalism, Alchemy, Mining, Woodcutting) via NPC DialogueServer
+    local function handleLearnObjective(profName)
+        if not profName or profName == "" then return false end
+        if LocalPlayer:GetAttribute("Prof" .. profName .. "Learned") == true then
+            return true
+        end
+
+        local profData = getProfessionData()
+        local info = type(profData) == "table" and profData.Info and profData.Info[profName]
+        local trainerName = info and info.Trainer
+        local trainerId = info and info.TrainerId
+        if not trainerName or not trainerId then return false end
+
+        QS.storyObjText = ("Learning %s from %s"):format(profName, trainerName)
+        local arrived, npc = travelToNPC(trainerName, 6.5)
+        if not arrived or not npc then return false end
+
+        local talkPP = findPromptIn(npc, "TalkPrompt") or findPromptIn(npc)
+        if not talkPP or not talkPP.Enabled then return false end
+
+        triggerPrompt(talkPP, 0)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local hud = pg and pg:FindFirstChild("HUD")
+        local dlgFrame = hud and hud:FindFirstChild("Root") and hud.Root:FindFirstChild("GameplayHUD") and hud.Root.GameplayHUD:FindFirstChild("Dialogue")
+
+        local t0 = os.clock()
+        while isAliveEpoch() and (os.clock() - t0) < 1.8 do
+            if dlgFrame and dlgFrame.Visible then break end
+            task.wait(0.05)
+        end
+
+        local Events = type(EldforgeHub.getEvents) == "function" and EldforgeHub.getEvents() or nil
+        if not Events then
+            local net = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Shared") and ReplicatedStorage.Modules.Shared:FindFirstChild("Network") and ReplicatedStorage.Modules.Shared.Network:FindFirstChild("Events")
+            if net then
+                local okE, tblE = pcall(require, net)
+                if okE then Events = tblE end
+            end
+        end
+        if Events and Events.Server and type(Events.Server.Fire) == "function" then
+            pcall(function()
+                Events.Server:Fire("DialogueServer", "SelectOption", { NpcId = trainerId, OptionIndex = 1 })
+            end)
+        end
+
+        local t1 = os.clock()
+        while isAliveEpoch() and (os.clock() - t1) < 2.0 do
+            if LocalPlayer:GetAttribute("Prof" .. profName .. "Learned") == true then
+                break
+            end
+            task.wait(0.1)
+        end
+
+        if Events and Events.Server and type(Events.Server.Fire) == "function" then
+            pcall(function()
+                Events.Server:Fire("DialogueServer", "SelectOption", { NpcId = trainerId, OptionIndex = 2 })
+            end)
+        end
+        if dlgFrame and dlgFrame.Visible then
+            pcall(function() dlgFrame.Visible = false end)
+        end
+        return LocalPlayer:GetAttribute("Prof" .. profName .. "Learned") == true
+    end
+
+    local gatherQuestNode
+    local handleHaveItemObjective
+
+    -- Brew required potions at the Alchemy Cauldron (auto-learning Alchemy & gathering missing herbs!)
+    local function handleBrewObjective(potionId, needAmount)
+        local alch = getAddonRemote("Alchemy")
+        if not alch or not alch:IsA("RemoteFunction") then return false end
+
+        local ok, info = pcall(function() return alch:InvokeServer("Info") end)
+        if not ok or type(info) ~= "table" then return false end
+
+        if not info.Learned then
+            if not handleLearnObjective("Alchemy") then return false end
+            ok, info = pcall(function() return alch:InvokeServer("Info") end)
+            if not ok or type(info) ~= "table" or not info.Learned then return false end
+        end
+
+        local recipe = nil
+        for _, r in ipairs(info.Recipes or {}) do
+            if r.Id == potionId then recipe = r; break end
+        end
+        if not recipe then return false end
+
+        if (tonumber(recipe.Can) or 0) >= 1 and not recipe.Locked then
+            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                EldforgeHub.clearCombatHold()
+            end
+            local cauldronPos = Vector3.new(1792, -78, 212)
+            local brewPP = nil
+            local mapModel = Workspace:FindFirstChild("Map")
+            if mapModel then
+                local pp = mapModel:FindFirstChild("BrewPrompt", true)
+                if pp and pp:IsA("ProximityPrompt") then
+                    brewPP = pp
+                    local p = getModelPos(pp.Parent)
+                    if p then cauldronPos = p end
+                end
+            end
+            local gy = findGroundY(cauldronPos.X, cauldronPos.Z, cauldronPos.Y + 12)
+            if math.abs(gy - cauldronPos.Y) > 10 then gy = cauldronPos.Y + 1 end
+            moveToCFrame(CFrame.new(cauldronPos.X + 3, gy, cauldronPos.Z + 3), not S.ui.safeGlide)
+            if brewPP then
+                local hrp = getHRP()
+                if hrp and (hrp.Position - cauldronPos).Magnitude > 10 then
+                    moveToCFrame(CFrame.new(cauldronPos + Vector3.new(0, 1.5, 3)), not S.ui.safeGlide)
+                end
+            end
+
+            local count = math.min(math.max(tonumber(needAmount) or 1, 1), tonumber(recipe.Can) or 1, tonumber(info.Max) or 10)
+            QS.storyObjText = ("Brewing %dx %s"):format(count, tostring(recipe.Name or potionId))
+            local okB, resB = pcall(function() return alch:InvokeServer("Brew", potionId, count) end)
+            if okB and type(resB) == "table" and resB.Ok ~= false then
+                local waitSecs = (tonumber(recipe.Time) or 2.5) * count + 0.6
+                local t0 = os.clock()
+                while isAliveEpoch() and S.quests.autoStoryQuest and (os.clock() - t0) < waitSecs do
+                    task.wait(0.25)
+                end
+                return true
+            end
+            return false
+        end
+
+        -- Missing ingredients: gather the first missing ingredient automatically!
+        for _, ing in ipairs(recipe.Ingredients or {}) do
+            if (tonumber(ing.Have) or 0) < (tonumber(ing.Need) or 1) then
+                QS.storyObjText = ("Need %s for %s"):format(tostring(ing.Name or ing.Id), tostring(recipe.Name or potionId))
+                return handleHaveItemObjective(ing.Id)
+            end
+        end
+        return false
+    end
+
+    gatherQuestNode = function(kind, targetName)
+        local hrpNow = getHRP()
+        local myPos = hrpNow and hrpNow.Position
+        if not myPos then return false end
+
+        if kind == "Herb" and LocalPlayer:GetAttribute("ProfHerbalismLearned") == false then
+            handleLearnObjective("Herbalism")
+        end
+
+        local folder = (kind == "Herb") and Workspace:FindFirstChild("HerbNodes")
+            or (Workspace:FindFirstChild("Spawners") and Workspace.Spawners:FindFirstChild("Resources") and Workspace.Spawners.Resources:FindFirstChild("Trees"))
+        if not folder then return false end
+
+        local now = os.clock()
+        local tLow = tostring(targetName or ""):lower()
+        local bestNode, bestPP, bestD = nil, nil, math.huge
+        for _, node in ipairs(folder:GetChildren()) do
+            if (nodeSkipUntil[node] or 0) <= now then
+                local hp = tonumber(node:GetAttribute("Health"))
+                if not hp or hp > 0 then
+                    local pp = findPromptIn(node)
+                    local p = getModelPos(node)
+                    local nameMatch = (tLow == "" or node.Name:lower():find(tLow, 1, true) ~= nil)
+                    if pp and pp.Enabled and p and nameMatch then
+                        local d = (p - myPos).Magnitude
+                        if d < bestD then bestD = d; bestNode = node; bestPP = pp end
+                    end
+                end
+            end
+        end
+        -- Fallback to any tree if specific tree name (e.g. pine) isn't streamed nearby
+        if not bestNode and kind == "Tree" and tLow ~= "" then
+            for _, node in ipairs(folder:GetChildren()) do
+                if (nodeSkipUntil[node] or 0) <= now then
+                    local hp = tonumber(node:GetAttribute("Health"))
+                    if not hp or hp > 0 then
+                        local pp = findPromptIn(node)
+                        local p = getModelPos(node)
+                        if pp and pp.Enabled and p then
+                            local d = (p - myPos).Magnitude
+                            if d < bestD then bestD = d; bestNode = node; bestPP = pp end
+                        end
+                    end
+                end
+            end
+        end
+
+        if not bestNode or not bestPP then return false end
+        if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+            EldforgeHub.clearCombatHold()
+        end
+        local nPos = getModelPos(bestNode)
+        local gy = findGroundY(nPos.X, nPos.Z, nPos.Y + 12)
+        if math.abs(gy - nPos.Y) > 10 then gy = nPos.Y + 1.5 end
+        moveToCFrame(CFrame.new(nPos.X, gy, nPos.Z) * CFrame.new(0, 0, 2.5), not S.ui.safeGlide)
+        task.wait(0.12)
+
+        if kind == "Tree" then
+            pcall(function() bestPP:InputHoldBegin() end)
+            local t0 = os.clock()
+            while isAliveEpoch() and S.quests.autoStoryQuest and bestNode.Parent do
+                local hp = tonumber(bestNode:GetAttribute("Health"))
+                if (hp and hp <= 0) or not bestPP.Enabled or (os.clock() - t0) > 10 then break end
+                task.wait(0.25)
+            end
+            pcall(function() bestPP:InputHoldEnd() end)
+        else
+            local okP = triggerPrompt(bestPP, math.min((bestPP.HoldDuration or 0.5) + 0.1, 2.2))
+            if not okP then
+                nodeSkipUntil[bestNode] = os.clock() + 8
+            end
+        end
         task.wait(0.2)
-        local ok, dlg = pcall(function() return sqFn:InvokeServer("Talk", npcName) end)
-        if not ok or type(dlg) ~= "table" then
-            return false, "Talk failed"
+        return true
+    end
+
+    handleHaveItemObjective = function(itemId, needQty, zoneHint)
+        local src = ITEM_SOURCE_MAP[itemId]
+        if not src then return false end
+        if src.kind == "Brew" then
+            return handleBrewObjective(src.target, needQty or 1)
+        elseif src.kind == "Mob" then
+            return fightMobType(src.target, nil, zoneHint)
+        elseif src.kind == "Herb" or src.kind == "Tree" then
+            return gatherQuestNode(src.kind, src.target)
         end
-        if dlg.Kind == "Offer" and S.quests.autoAcceptQuests then
-            local qid = dlg.QuestId or specificQuestId
-            if qid then
-                local okA, resA = pcall(function() return sqFn:InvokeServer("Accept", qid) end)
-                if okA and type(resA) == "table" and resA.Ok then
-                    notify("Auto Story Quest", "Accepted: " .. tostring(dlg.Title or qid), 3)
-                    return true, "Accepted " .. tostring(qid)
+        return false
+    end
+
+    local function handleInteractObjective(obj)
+        if handleSideQuestSpots(obj.target) then
+            return true
+        end
+        local sqd = getSideQuestData()
+        local spotDef = type(sqd) == "table" and sqd.Spots and sqd.Spots[obj.target]
+        if type(spotDef) == "table" and type(spotDef.Points) == "table" and #spotDef.Points > 0 then
+            local hrp = getHRP()
+            local pt = nil
+            if spotDef.Ordered then
+                local idx = math.clamp((tonumber(obj.prog) or 0) + 1, 1, #spotDef.Points)
+                pt = spotDef.Points[idx]
+            elseif hrp then
+                local bestD = math.huge
+                for _, cand in ipairs(spotDef.Points) do
+                    local d = (cand - hrp.Position).Magnitude
+                    if d < bestD then bestD = d; pt = cand end
+                end
+            else
+                pt = spotDef.Points[1]
+            end
+            if typeof(pt) == "Vector3" then
+                if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                    EldforgeHub.clearCombatHold()
+                end
+                local gy = findGroundY(pt.X, pt.Z, pt.Y + 12)
+                if math.abs(gy - pt.Y) > 10 then gy = pt.Y + 1.5 end
+                moveToCFrame(CFrame.new(pt.X, gy, pt.Z), not S.ui.safeGlide)
+                task.wait(0.25)
+                if handleSideQuestSpots(obj.target) then
+                    return true
+                end
+                -- Try direct SideQuestsFn Interact if spot is active server-side
+                local sqFn = getAddonRemote("SideQuestsFn")
+                if sqFn and sqFn:IsA("RemoteFunction") then
+                    local idx = spotDef.Ordered and math.clamp((tonumber(obj.prog) or 0) + 1, 1, #spotDef.Points) or 1
+                    pcall(function() return sqFn:InvokeServer("Interact", obj.target, idx) end)
+                end
+                return true
+            end
+        end
+        return false
+    end
+
+    local function findBeeCatchRing(beeBody)
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local sh = pg and pg:FindFirstChild("SideHearth")
+        if not sh then return nil end
+        for _, d in ipairs(sh:GetChildren()) do
+            if d:IsA("BillboardGui") and d.Name == "CatchRing" and d.Adornee == beeBody then
+                return d
+            end
+        end
+        return nil
+    end
+
+    local function handleEventObjective(obj)
+        local target = obj.target
+        if target == "BigGloop" then
+            local sqFolder = ReplicatedStorage:FindFirstChild("EldforgeAddons") and ReplicatedStorage.EldforgeAddons:FindFirstChild("SideQuests")
+            local gloopUp = sqFolder and sqFolder:GetAttribute("GloopUp") == true
+            if gloopUp then
+                QS.storyObjText = "Slaying Big Gloop!"
+                return fightMobType("Big Gloop", Vector3.new(2070, -73.5, 170), "Hearthvale")
+            else
+                local stir = sqFolder and tonumber(sqFolder:GetAttribute("GloopStir")) or 0
+                local need = sqFolder and tonumber(sqFolder:GetAttribute("GloopNeed")) or 40
+                QS.storyObjText = ("Stirring Big Gloop (%d/%d slimes)"):format(stir, need)
+                return fightMobType("Slime", Vector3.new(1900, -78, 140), "Hearthvale")
+            end
+        elseif target == "MossbackDown" then
+            return fightMobType("Mossback", Vector3.new(1090, -80, 960), "Fangwood")
+        elseif target == "HutApe" then
+            return fightMobType("Ape", Vector3.new(-816, 77, 105), "Gloomfen")
+        elseif target == "BeeCaught" then
+            local fx = Workspace:FindFirstChild("_SideHearthFx")
+            local hrp = getHRP()
+            if fx and hrp then
+                local bestBee, bestPP, bestBody, bestD = nil, nil, nil, math.huge
+                for _, ch in ipairs(fx:GetChildren()) do
+                    if ch:IsA("Model") and ch.Name == "Bee" then
+                        local pp = ch:FindFirstChild("CatchPrompt", true)
+                        local body = ch.PrimaryPart or ch:FindFirstChild("Body")
+                        if pp and pp:IsA("ProximityPrompt") and body and body:IsA("BasePart") then
+                            local d = (body.Position - hrp.Position).Magnitude
+                            if d < bestD then bestD = d; bestBee = ch; bestPP = pp; bestBody = body end
+                        end
+                    end
+                end
+                if bestBee and bestPP and bestBody then
+                    if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
+                        EldforgeHub.clearCombatHold()
+                    end
+                    local bPos = bestBody.Position
+                    local gy = findGroundY(bPos.X, bPos.Z, bPos.Y + 10)
+                    moveToCFrame(CFrame.new(bPos.X, gy, bPos.Z), not S.ui.safeGlide)
+                    local ring = findBeeCatchRing(bestBody)
+                    local t0 = os.clock()
+                    while isAliveEpoch() and S.quests.autoStoryQuest and bestBee.Parent and (os.clock() - t0) < 2.4 do
+                        local hrpNow = getHRP()
+                        if hrpNow then
+                            hrpNow.AssemblyLinearVelocity = Vector3.zero
+                            if (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
+                                hrpNow.CFrame = CFrame.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z)
+                            end
+                        end
+                        local moving = ring and ring:FindFirstChild("Moving")
+                        local scaleX = moving and moving:IsA("GuiObject") and moving.Size.X.Scale or nil
+                        if bestPP.Enabled and (not scaleX or (scaleX >= 0.34 and scaleX <= 0.54)) then
+                            triggerPrompt(bestPP, 0)
+                            task.wait(0.2)
+                            return true
+                        end
+                        task.wait(0.05)
+                    end
+                    return true
                 end
             end
-        elseif dlg.Kind == "Begin" and S.quests.autoMiniEvents then
-            local qid = dlg.QuestId or specificQuestId
-            if qid then
-                local okB, resB = pcall(function() return sqFn:InvokeServer("Begin", qid) end)
-                if okB and type(resB) == "table" and resB.Ok then
-                    notify("Auto Story Quest", "Started: " .. tostring(dlg.Title or qid), 3)
-                    return true, "Started " .. tostring(qid)
+            -- No bees flying yet: harvest a honeycomb hive to spawn them
+            return gatherQuestNode("Herb", "Herb_honeycomb")
+        end
+        return false
+    end
+
+    local function scoreObjective(obj)
+        local k = obj.kind
+        if k == "Talk" then
+            if obj.nonTalkRemaining == 0 and S.quests.autoTurnIn then
+                return 1
+            end
+            return 99
+        elseif k == "Learn" then
+            local profData = getProfessionData()
+            return (type(profData) == "table" and profData.Info and profData.Info[obj.target]) and 2 or 99
+        elseif k == "Interact" then
+            if not S.quests.autoInteractSpots then return 99 end
+            local sqd = getSideQuestData()
+            local hasSpot = (type(sqd) == "table" and sqd.Spots and sqd.Spots[obj.target] ~= nil)
+            local liveSpots = Workspace:FindFirstChild("_SideQuestSpots")
+            if liveSpots then
+                local tLow = obj.target:lower()
+                for _, ch in ipairs(liveSpots:GetChildren()) do
+                    if ch.Name:lower():find(tLow, 1, true) then hasSpot = true; break end
+                end
+            end
+            return hasSpot and 3 or 99
+        elseif k == "Brew" then
+            return 4
+        elseif k == "KillEnemy" or k == "KillMob" or k == "Kill" then
+            return 5
+        elseif k == "HaveItem" or k == "Collect" then
+            return ITEM_SOURCE_MAP[obj.target] and 5 or 99
+        elseif k == "Event" then
+            if obj.target == "BigGloop" then
+                local sqFolder = ReplicatedStorage:FindFirstChild("EldforgeAddons") and ReplicatedStorage.EldforgeAddons:FindFirstChild("SideQuests")
+                return (sqFolder and sqFolder:GetAttribute("GloopUp") == true) and 4 or 6
+            elseif obj.target == "MossbackDown" or obj.target == "HutApe" or obj.target == "BeeCaught" then
+                return 5
+            end
+            return 99
+        end
+        return 99
+    end
+
+    local function pickBestObjective(objs)
+        local best, bestScore = nil, 98
+        for _, obj in ipairs(objs) do
+            local s = scoreObjective(obj)
+            if s < bestScore then
+                bestScore = s
+                best = obj
+            end
+        end
+        return best, bestScore
+    end
+
+    local function arePrereqsMet(q, doneMap)
+        if type(q.Requires) ~= "table" then return true end
+        for _, reqId in ipairs(q.Requires) do
+            if not doneMap[reqId] then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function pickNextEligibleStoryQuest(doneMap, activeMap, sqd, myLv, now)
+        if type(sqd) ~= "table" or type(sqd.Order) ~= "table" or type(sqd.Quests) ~= "table" then
+            return nil, nil
+        end
+        local hrp = getHRP()
+        local myPos = hrp and hrp.Position
+        local bestOfferQid, bestOfferQ, bestOfferDist = nil, nil, math.huge
+        local fallbackQid, fallbackQ = nil, nil
+
+        for _, qid in ipairs(sqd.Order) do
+            local q = sqd.Quests[qid]
+            if q and not doneMap[qid] and not activeMap[qid] and myLv >= (tonumber(q.MinLevel) or 1) and arePrereqsMet(q, doneMap) then
+                local giver = tostring(q.Giver or "")
+                local skipAt = npcSkipUntil[giver] or 0
+                local mark = activeNpcMarkers[giver]
+                local blockedByMark = (mark == "low" or mark == "chat")
+                if giver ~= "" and skipAt <= now and not blockedByMark then
+                    if mark ~= nil and mark ~= "low" and mark ~= "chat" then
+                        local _, pv = getLiveNpc(giver)
+                        local pos = pv and pv.Position or NPC_ZONE_FALLBACK[giver]
+                        local d = (myPos and pos) and (pos - myPos).Magnitude or 9999
+                        if d < bestOfferDist then
+                            bestOfferDist = d
+                            bestOfferQid = qid
+                            bestOfferQ = q
+                        end
+                    elseif not fallbackQ then
+                        fallbackQid = qid
+                        fallbackQ = q
+                    end
                 end
             end
         end
-        return false, tostring(dlg.Kind or "None")
+
+        if bestOfferQ then return bestOfferQid, bestOfferQ end
+        return fallbackQid, fallbackQ
     end
 
     function EldforgeHub.acceptSpecificStoryQuest(optionLabel)
@@ -443,11 +1144,7 @@ do
             notify("Story Quest", "Select a valid Story Quest first", 3)
             return
         end
-        local prevAccept, prevBegin = S.quests.autoAcceptQuests, S.quests.autoMiniEvents
-        S.quests.autoAcceptQuests = true
-        S.quests.autoMiniEvents = true
-        local ok, msg = talkAndAcceptSideQuest(q.Giver, q.Id or qid)
-        S.quests.autoAcceptQuests, S.quests.autoMiniEvents = prevAccept, prevBegin
+        local ok, msg = talkAndAcceptSideQuest(q.Giver, q.Id or qid, true, true)
         if not ok then
             notify("Story Quest", ("%s (%s): %s"):format(tostring(q.Name), tostring(q.Giver), tostring(msg)), 4)
         end
@@ -481,7 +1178,6 @@ do
 
     -- Main Auto Story Quest & Guild / Bounty Coordination Loop
     local lastStoryNpcCheck = 0
-    local storyCursorIdx = 1
 
     spawnLoop("StoryAndGuildLoop", function()
         local now = os.clock()
@@ -526,9 +1222,9 @@ do
         end
 
         local mode = S.quests.storyMode
-        local allowTutorial = (mode == "Auto All (Tutorial + Story + Guild)" or mode == "Tutorial Only")
-        local allowStory    = (mode == "Auto All (Tutorial + Story + Guild)" or mode == "Story / Side Quests Only")
-        local allowGuild    = (mode == "Auto All (Tutorial + Story + Guild)" or mode == "Guild Hunts Only")
+        local allowTutorial = (mode == "Everything" or mode == "Auto All (Tutorial + Story + Guild)" or mode == "Tutorial Only")
+        local allowStory    = (mode == "Everything" or mode == "Auto All (Tutorial + Story + Guild)" or mode == "Story & Side Quests" or mode == "Story / Side Quests Only")
+        local allowGuild    = (mode == "Everything" or mode == "Auto All (Tutorial + Story + Guild)" or mode == "Guild Hunts Only")
 
         -- Phase A: Tutorial / Adventurer Onboarding (Lion Brando -> Bram -> Guild Board)
         if allowTutorial then
@@ -571,111 +1267,91 @@ do
             return
         end
 
-        -- Phase B: Active Interact Spots (_SideQuestSpots)
-        if S.quests.autoInteractSpots and handleSideQuestSpots() then
+        -- Keep NPC quest markers fresh periodically
+        if allowStory and (now - lastMarkersPoll) >= 4.0 then
+            refreshSideQuestMarkers(false)
+        end
+
+        -- Phase B: Active Quests from PlayerData.Quests (prioritize ready Turn-ins -> Learn -> Interact -> Brew -> Combat/Gather -> Events)
+        local activeMap, activeObjs = getActiveQuestState()
+        if allowStory and #activeObjs > 0 then
+            local obj = pickBestObjective(activeObjs)
+            if obj then
+                QS.storyQuestName = obj.questName
+                QS.storyObjText   = ("%s: %s (%d/%d)"):format(obj.kind, obj.text, obj.prog, obj.goal)
+
+                if obj.kind == "Talk" and S.quests.autoTurnIn then
+                    local okTurn = talkAndAcceptSideQuest(obj.target, obj.questId, S.quests.autoAcceptQuests, S.quests.autoMiniEvents)
+                    if not okTurn then
+                        npcSkipUntil[obj.target] = os.clock() + 10
+                    end
+                    task.wait(0.35)
+                    return
+                elseif obj.kind == "Learn" then
+                    handleLearnObjective(obj.target)
+                    task.wait(0.25)
+                    return
+                elseif obj.kind == "Interact" and S.quests.autoInteractSpots then
+                    if handleInteractObjective(obj) then
+                        task.wait(0.25)
+                        return
+                    end
+                elseif obj.kind == "Brew" then
+                    if handleBrewObjective(obj.target, math.max(obj.goal - obj.prog, 1)) then
+                        task.wait(0.25)
+                        return
+                    end
+                elseif obj.kind == "KillEnemy" or obj.kind == "KillMob" or obj.kind == "Kill" then
+                    fightMobType(obj.target, nil, obj.zone)
+                    task.wait(0.14)
+                    return
+                elseif obj.kind == "HaveItem" or obj.kind == "Collect" then
+                    if handleHaveItemObjective(obj.target, math.max(obj.goal - obj.prog, 1), obj.zone) then
+                        task.wait(0.14)
+                        return
+                    end
+                elseif obj.kind == "Event" then
+                    if handleEventObjective(obj) then
+                        task.wait(0.14)
+                        return
+                    end
+                end
+            end
+        end
+
+        -- Phase C: Opportunistic nearby _SideQuestSpots (for quests using world spots)
+        if allowStory and S.quests.autoInteractSpots and handleSideQuestSpots(nil) then
             QS.storyQuestName = "Side Quest Spot"
             QS.storyObjText = "Interacting with quest spot"
             task.wait(0.25)
             return
         end
 
-        -- Phase C: Active Quests from PlayerData.Quests
-        local activeObjs = getActiveQuestObjectives()
-        if #activeObjs > 0 then
-            local obj = activeObjs[1]
-            QS.storyQuestName = obj.questName
-            QS.storyObjText   = ("%s: %s (%d/%d)"):format(obj.kind, obj.text, obj.prog, obj.goal)
-
-            if obj.kind == "KillEnemy" or obj.kind == "KillMob" or obj.kind == "Kill" then
-                fightMobType(obj.target)
-                task.wait(0.18)
-                return
-            elseif obj.kind == "Talk" and S.quests.autoTurnIn then
-                talkAndAcceptSideQuest(obj.target)
-                task.wait(0.45)
-                return
-            elseif obj.kind == "HaveItem" or obj.kind == "Collect" then
-                local src = ITEM_SOURCE_MAP[obj.target]
-                if src then
-                    if src.kind == "Mob" then
-                        fightMobType(src.target)
-                        task.wait(0.18)
-                        return
-                    elseif src.kind == "Herb" or src.kind == "Tree" then
-                        local hrpNow = getHRP()
-                        local myPos = hrpNow and hrpNow.Position
-                        local folder = (src.kind == "Herb") and Workspace:FindFirstChild("HerbNodes")
-                            or (Workspace:FindFirstChild("Spawners") and Workspace.Spawners:FindFirstChild("Resources") and Workspace.Spawners.Resources:FindFirstChild("Trees"))
-                        if folder and myPos then
-                            local bestNode, bestPP, bestD = nil, nil, math.huge
-                            local tLow = src.target:lower()
-                            for _, node in ipairs(folder:GetChildren()) do
-                                local hp = tonumber(node:GetAttribute("Health"))
-                                if not hp or hp > 0 then
-                                    local pp = findPromptIn(node)
-                                    local p = getModelPos(node)
-                                    if pp and pp.Enabled and p and (src.kind == "Tree" or node.Name:lower():find(tLow, 1, true)) then
-                                        local d = (p - myPos).Magnitude
-                                        if d < bestD then bestD = d; bestNode = node; bestPP = pp end
-                                    end
-                                end
-                            end
-                            if bestNode and bestPP then
-                                if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                                    EldforgeHub.clearCombatHold()
-                                end
-                                local nPos = getModelPos(bestNode)
-                                moveToCFrame(CFrame.new(nPos + Vector3.new(0, 2.5, 3)), not S.ui.safeGlide)
-                                if src.kind == "Tree" then
-                                    pcall(function() bestPP:InputHoldBegin() end)
-                                    local t0 = os.clock()
-                                    while isAliveEpoch() and S.quests.autoStoryQuest and bestNode.Parent do
-                                        local hp = tonumber(bestNode:GetAttribute("Health"))
-                                        if (hp and hp <= 0) or not bestPP.Enabled or (os.clock() - t0) > 10 then break end
-                                        task.wait(0.25)
-                                    end
-                                    pcall(function() bestPP:InputHoldEnd() end)
-                                else
-                                    triggerPrompt(bestPP, math.min(bestPP.HoldDuration or 0.1, 1.0))
-                                end
-                                task.wait(0.2)
-                                return
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        -- Phase D: Eligible Next Story / Side Quest in SideQuestData.Order (1..27)
-        if allowStory then
+        -- Phase D: Eligible Next Story / Side Quest (Marker-guided + Prerequisite/Active filtered)
+        if allowStory and S.quests.autoAcceptQuests then
             local doneMap = getCompletedSideQuestSet()
             local sqd = getSideQuestData()
             local myLv = tonumber(getStatVal("Level")) or 0
-            if type(sqd) == "table" and type(sqd.Order) == "table" and (now - lastStoryNpcCheck) >= 3.0 then
+            if (now - lastStoryNpcCheck) >= 2.5 then
                 lastStoryNpcCheck = now
-                local nOrder = #sqd.Order
-                for offset = 0, nOrder - 1 do
-                    local idx = ((storyCursorIdx - 1 + offset) % nOrder) + 1
-                    local qid = sqd.Order[idx]
-                    local q = sqd.Quests and sqd.Quests[qid]
-                    if q and not doneMap[qid] and myLv >= (tonumber(q.MinLevel) or 1) then
-                        QS.storyQuestName = tostring(q.Name or qid)
-                        QS.storyObjText   = "Talking to " .. tostring(q.Giver)
-                        local accepted = talkAndAcceptSideQuest(q.Giver, qid)
-                        storyCursorIdx = (idx % nOrder) + 1
-                        if accepted then
-                            task.wait(0.35)
-                            return
-                        end
-                        break -- Check one NPC per 3s cycle to avoid teleport ping-pong
+                local qid, q = pickNextEligibleStoryQuest(doneMap, activeMap, sqd, myLv, now)
+                if qid and q then
+                    QS.storyQuestName = tostring(q.Name or qid)
+                    QS.storyObjText   = "Talking to " .. tostring(q.Giver)
+                    local accepted, reason = talkAndAcceptSideQuest(q.Giver, qid, true, S.quests.autoMiniEvents)
+                    if accepted then
+                        task.wait(0.3)
+                        return
+                    else
+                        npcSkipUntil[tostring(q.Giver)] = os.clock() + 20
+                        QS.storyObjText = ("%s: %s"):format(tostring(q.Giver), tostring(reason))
                     end
                 end
             end
         end
 
-        -- Phase E: Guild Board Hunt (when mode includes Guild OR fallback leveling when side quests locked by level)
-        if allowGuild or (S.quests.fallbackGuildLvl and mode == "Story / Side Quests Only") then
+        -- Phase E: Guild Board Hunt (when mode includes Guild OR fallback leveling when side quests locked/unready)
+        if allowGuild or (S.quests.fallbackGuildLvl and (mode == "Story & Side Quests" or mode == "Story / Side Quests Only")) then
             if (now - lastGuildPoll) >= 4.0 or not EldforgeHub.Combat.activeHuntMob then
                 lastGuildPoll = now
                 pollGuildBoard(true)
@@ -696,23 +1372,325 @@ do
     end)
 
     -- ========================================================================
-    -- AUTO GATHER (TREES, ORES, HERBS, COIN CHESTS, RELICS & SATCHELS)
+    -- AUTO GATHER 2.0 (TREES, ORES, HERBS, COIN CHESTS, RELICS & SATCHELS)
     -- ========================================================================
-    local function collectGatherTargets()
-        local myPos = getHRP() and getHRP().Position
-        if not myPos then return {} end
-        local maxD = tonumber(S.gather.scanRange) or 1500
-        local list = {}
+    local gatherBlacklist = {}
+    local _gatherData, _herbData = nil, nil
 
-        local function pushNode(inst, kind, pos, pp, isHoldResource)
-            if not pos then return end
-            local d = (pos - myPos).Magnitude
-            if d <= maxD then
-                table.insert(list, { inst = inst, kind = kind, pos = pos, dist = d, prompt = pp, isHold = isHoldResource })
+    local function getGatherData()
+        if _gatherData ~= nil then return _gatherData end
+        local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+        local m = rs and rs:FindFirstChild("GatherData")
+        if m then
+            local ok, tbl = pcall(require, m)
+            _gatherData = (ok and type(tbl) == "table") and tbl or false
+        else
+            _gatherData = false
+        end
+        return _gatherData
+    end
+
+    local function getHerbData()
+        if _herbData ~= nil then return _herbData end
+        local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+        local m = rs and rs:FindFirstChild("HerbData")
+        if m then
+            local ok, tbl = pcall(require, m)
+            _herbData = (ok and type(tbl) == "table") and tbl or false
+        else
+            _herbData = false
+        end
+        return _herbData
+    end
+
+    local function getPromptWorldPos(pp, inst)
+        if pp and pp.Parent then
+            local p = pp.Parent
+            if p:IsA("Attachment") then return p.WorldPosition end
+            if p:IsA("BasePart") then return p.Position end
+            if p:IsA("Model") then
+                local ok, pv = pcall(function() return p:GetPivot() end)
+                if ok and pv then return pv.Position end
+            end
+        end
+        return getModelPos(inst)
+    end
+
+    local function getBestGatherToolTier(kind)
+        local gd = getGatherData()
+        local toolTierMap = type(gd) == "table" and gd.ToolTier or nil
+        if type(toolTierMap) ~= "table" then return 5 end
+
+        local bestTier = 0
+        local pd = getPlayerDataFolder()
+        local eq = pd and pd:FindFirstChild("Equipment")
+        local hidden = eq and eq:FindFirstChild("HiddenTools")
+        local slotName = (kind == "Tree") and "Axe" or "Pickaxe"
+        local slotVal = hidden and hidden:FindFirstChild(slotName)
+        local inv = pd and pd:FindFirstChild("Inventory")
+
+        if slotVal and slotVal:IsA("StringValue") and slotVal.Value ~= "" and inv then
+            local item = inv:FindFirstChild(slotVal.Value)
+            local uid = item and item:FindFirstChild("uid") and item.uid.Value
+            if uid and toolTierMap[uid] ~= nil then
+                bestTier = math.max(bestTier, tonumber(toolTierMap[uid]) or 0)
             end
         end
 
-        if S.gather.coinChests then
+        if inv then
+            local pattern = (kind == "Tree") and "axe" or "pick"
+            for _, item in ipairs(inv:GetChildren()) do
+                local isEq = item:FindFirstChild("isEquip")
+                local uidV = item:FindFirstChild("uid")
+                if isEq and isEq:IsA("BoolValue") and isEq.Value and uidV and uidV:IsA("StringValue") then
+                    if uidV.Value:lower():find(pattern, 1, true) and toolTierMap[uidV.Value] ~= nil then
+                        bestTier = math.max(bestTier, tonumber(toolTierMap[uidV.Value]) or 0)
+                    end
+                end
+            end
+        end
+
+        local pattern = (kind == "Tree") and "axe" or "pick"
+        for _, loc in ipairs({ LocalPlayer:FindFirstChild("Backpack"), getChar() }) do
+            if loc then
+                for _, t in ipairs(loc:GetChildren()) do
+                    local tLow = t.Name:lower()
+                    if tLow:find(pattern, 1, true) and toolTierMap[t.Name] ~= nil then
+                        bestTier = math.max(bestTier, tonumber(toolTierMap[t.Name]) or 0)
+                    end
+                end
+            end
+        end
+        return bestTier
+    end
+
+    local function oreDisplayName(inst)
+        local nLow = tostring(inst and inst.Name or ""):lower()
+        if nLow:find("copper", 1, true) then return "Copper Ore", 1
+        elseif nLow:find("iron", 1, true) then return "Iron Ore", 2
+        elseif nLow:find("silver", 1, true) then return "Silver Ore", 3
+        elseif nLow:find("mithril", 1, true) then return "Mithril Ore", 4
+        elseif nLow:find("eldrite", 1, true) then return "Eldrite Ore", 5
+        else return "Rock", 0 end
+    end
+
+    local function treeCategoryName(inst)
+        local tid = tostring((inst and inst:GetAttribute("TreeId")) or (inst and inst.Name) or ""):lower()
+        if tid:find("pine", 1, true) then return "Pine"
+        elseif tid:find("forest", 1, true) or tid:find("swamp_small", 1, true) then return "Elderwood"
+        elseif tid:find("ancient", 1, true) or tid:find("swamp_big", 1, true) then return "Ancient"
+        else return "Oak" end
+    end
+
+    local function hasSelectedFilter(map)
+        if type(map) ~= "table" then return false end
+        for _, v in pairs(map) do
+            if v then return true end
+        end
+        return false
+    end
+
+    local function canGatherNode(kind, inst)
+        if kind == "Herb" then
+            if LocalPlayer:GetAttribute("ProfHerbalismLearned") == false then
+                return false, "Learn Herbalism"
+            end
+            local hd = getHerbData()
+            local herbId = tostring(inst:GetAttribute("HerbId") or inst.Name:gsub("^Herb_", "")):lower()
+            local herbMeta = type(hd) == "table" and hd.Herbs and hd.Herbs[herbId]
+            local reqLv = herbMeta and tonumber(herbMeta.Level) or 1
+            if reqLv > 1 then
+                local profData = getProfessionData()
+                local xp = tonumber(LocalPlayer:GetAttribute("ProfHerbalismXP")) or 0
+                local curLv = (type(profData) == "table" and type(profData.LevelFromXP) == "function")
+                    and (select(1, profData.LevelFromXP(xp)) or 1)
+                    or 1
+                if curLv < reqLv then
+                    return false, "Need Herb Lv." .. tostring(reqLv)
+                end
+            end
+            return true, nil
+        elseif kind == "Tree" or kind == "Ore" then
+            if kind == "Ore" and hasSelectedFilter(S.gather.oreTargets) then
+                local disp = oreDisplayName(inst)
+                if not S.gather.oreTargets[disp] then
+                    return false, nil
+                end
+            elseif kind == "Tree" and hasSelectedFilter(S.gather.treeTargets) then
+                local cat = treeCategoryName(inst)
+                if not S.gather.treeTargets[cat] then
+                    return false, nil
+                end
+            end
+
+            local gd = getGatherData()
+            if type(gd) ~= "table" or type(gd.CanGather) ~= "function" then
+                return true, nil
+            end
+            local myTier = getBestGatherToolTier(kind)
+            local nodeTier = 0
+            if kind == "Tree" then
+                local tid = tostring(inst:GetAttribute("TreeId") or inst.Name)
+                nodeTier = tonumber(gd.TreeTier and gd.TreeTier[tid]) or 1
+            else
+                local _, tier = oreDisplayName(inst)
+                nodeTier = tier
+            end
+            local okCan, allowed = pcall(gd.CanGather, myTier, nodeTier)
+            if okCan and allowed == false then
+                local needToolTier = math.max(1, nodeTier - 1)
+                local toolLabel = (kind == "Tree") and "Axe" or "Pickaxe"
+                return false, ("Need Tier %d+ %s (now Tier %d)"):format(needToolTier, toolLabel, myTier)
+            end
+            return true, nil
+        end
+        return true, nil
+    end
+
+    local function setGatherStealth(on)
+        if type(EldforgeHub.setPhysicsHold) == "function" then
+            EldforgeHub.setPhysicsHold("Gather", on == true)
+        end
+        if type(EldforgeHub.setNoclipOwner) == "function" then
+            EldforgeHub.setNoclipOwner("Gather", on == true)
+        end
+    end
+    if type(EldforgeHub.regCleanup) == "function" then
+        EldforgeHub.regCleanup(function() setGatherStealth(false) end)
+    end
+
+    local function findAggressiveHiveBees()
+        local out = {}
+        local hrp = getHRP()
+        local myPos = hrp and hrp.Position
+        local myUid = LocalPlayer and LocalPlayer.UserId
+        if not myPos then return out end
+
+        for _, m in ipairs(getAllMobs(140)) do
+            local mt = tostring(m:GetAttribute("MobType") or m:GetAttribute("NPCType") or ""):lower()
+            if mt == "bee" or m.Name:lower():find("^bee_") then
+                local owner = m:GetAttribute("BeeOwner")
+                local p = getModelPos(m)
+                if p and ((myUid and owner == myUid) or (p - myPos).Magnitude <= 75) then
+                    table.insert(out, { mob = m, dist = (p - myPos).Magnitude })
+                end
+            end
+        end
+        table.sort(out, function(a, b) return a.dist < b.dist end)
+        return out
+    end
+
+    local function clearHiveBeesIfAny(waitSpawnSecs)
+        if (waitSpawnSecs or 0) > 0 then
+            local tWait = os.clock()
+            while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and (os.clock() - tWait) < waitSpawnSecs do
+                if #findAggressiveHiveBees() > 0 then break end
+                task.wait(0.08)
+            end
+        end
+
+        local startAt = os.clock()
+        local killed = 0
+        while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and (os.clock() - startAt) < 16 do
+            local list = findAggressiveHiveBees()
+            local first = list[1]
+            if not first then break end
+            setGatherStealth(false)
+            local bee = first.mob
+            QS.gatherStatus = ("Killing Bee (%d left)"):format(#list)
+            local beeStart = os.clock()
+            while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and isMobAlive(bee) and (os.clock() - beeStart) < 10 do
+                if type(EldforgeHub.burstAttackTarget) == "function" then
+                    EldforgeHub.burstAttackTarget(bee)
+                elseif type(EldforgeHub.stepCombatAgainst) == "function" then
+                    EldforgeHub.stepCombatAgainst(bee)
+                end
+                task.wait(0.12)
+            end
+            if not isMobAlive(bee) then
+                killed = killed + 1
+            end
+        end
+        if killed > 0 or (EldforgeHub.Combat and EldforgeHub.Combat.holdTarget ~= nil) then
+            if not S.farm.enabled and not S.quests.autoStoryQuest and type(EldforgeHub.clearCombatHold) == "function" then
+                EldforgeHub.clearCombatHold()
+            end
+        end
+        return killed
+    end
+
+    local RESOURCE_ZONE_ANCHORS = {
+        Oak = { Vector3.new(1704, -75, 136) },
+        Pine = { Vector3.new(1304, -74, 237), Vector3.new(1103, 52, 623) },
+        Elderwood = { Vector3.new(-750, 86, -400) },
+        Ancient = { Vector3.new(-1291, 88, -1120) },
+        Rock = { Vector3.new(1940, -72, 84) },
+        ["Copper Ore"] = { Vector3.new(1807, -76, -447) },
+        ["Iron Ore"] = { Vector3.new(1274, -70, -72) },
+        ["Silver Ore"] = { Vector3.new(1462, -48, -224) },
+        ["Mithril Ore"] = { Vector3.new(-240, 60, 1884) },
+        ["Eldrite Ore"] = { Vector3.new(-1048, 84, -221) },
+    }
+    local lastTierWarnAt = 0
+    local gatherAnchorIdx = 0
+
+    local function collectGatherTargets(ignoreScanRange)
+        local myPos = getHRP() and getHRP().Position
+        if not myPos then return {}, nil end
+        local maxD = ignoreScanRange and math.huge or (tonumber(S.gather.scanRange) or 1500)
+        local now = os.clock()
+        local list = {}
+        local skipReason = nil
+
+        local function pushNode(inst, kind, pp, isHoldResource, priorityBonus)
+            if (gatherBlacklist[inst] or 0) > now then return end
+            local pos = getPromptWorldPos(pp, inst)
+            if not pos then return end
+            local d = (pos - myPos).Magnitude
+            if d > maxD then return end
+
+            local allowed, reason = canGatherNode(kind, inst)
+            if not allowed then
+                skipReason = skipReason or reason
+                return
+            end
+
+            local score = d + (priorityBonus or 0)
+            -- Strongly favor finishing clusters within 120 studs instead of cross-map ping-pong
+            if d <= 120 then
+                score = score - 90
+            end
+            -- Prefer partially damaged nodes so we finish them instead of abandoning
+            local hp = tonumber(inst:GetAttribute("Health"))
+            if isHoldResource and hp and hp > 0 and hp <= 25 then
+                score = score - 25
+            end
+            table.insert(list, {
+                inst = inst,
+                kind = kind,
+                pos = pos,
+                dist = d,
+                score = score,
+                prompt = pp,
+                isHold = isHoldResource,
+            })
+        end
+
+        if S.gather.harvestEnabled and S.gather.relicsDrops then
+            for _, folderName in ipairs({ "RelicSpawns", "RaidSatchelDrops" }) do
+                local f = Workspace:FindFirstChild(folderName)
+                if f then
+                    for _, item in ipairs(f:GetChildren()) do
+                        local pp = findPromptIn(item)
+                        if (pp and pp.Enabled) or item:IsA("BasePart") then
+                            pushNode(item, folderName, pp, false, -350)
+                        end
+                    end
+                end
+            end
+        end
+
+        if S.gather.harvestEnabled and S.gather.coinChests then
             local decor = Workspace:FindFirstChild("EldforgeAddonsDecor")
             local chests = decor and decor:FindFirstChild("GoblinCoinChests")
             if chests then
@@ -722,32 +1700,21 @@ do
                     if readyAt <= srvNow then
                         local pp = findPromptIn(ch)
                         if pp and pp.Enabled then
-                            pushNode(ch, "CoinChest", getModelPos(ch), pp, false)
+                            pushNode(ch, "CoinChest", pp, false, -140)
                         end
                     end
                 end
             end
         end
 
-        if S.gather.relicsDrops then
-            for _, folderName in ipairs({ "RelicSpawns", "RaidSatchelDrops" }) do
-                local f = Workspace:FindFirstChild(folderName)
-                if f then
-                    for _, item in ipairs(f:GetChildren()) do
-                        local pp = findPromptIn(item)
-                        local p = getModelPos(item)
-                        if p then pushNode(item, folderName, p, pp, false) end
-                    end
-                end
-            end
-        end
-
-        if S.gather.herbs then
+        if S.gather.harvestEnabled and S.gather.herbs then
             local hf = Workspace:FindFirstChild("HerbNodes")
             if hf then
                 for _, node in ipairs(hf:GetChildren()) do
                     local pp = findPromptIn(node)
-                    if pp and pp.Enabled then pushNode(node, "Herb", getModelPos(node), pp, false) end
+                    if pp and pp.Enabled then
+                        pushNode(node, "Herb", pp, false, -45)
+                    end
                 end
             end
         end
@@ -755,85 +1722,253 @@ do
         local spawners = Workspace:FindFirstChild("Spawners")
         local res = spawners and spawners:FindFirstChild("Resources")
         if res then
-            if S.gather.ores then
+            if S.gather.mineEnabled then
                 local ores = res:FindFirstChild("Ores")
                 if ores then
                     for _, ore in ipairs(ores:GetChildren()) do
                         local hp = tonumber(ore:GetAttribute("Health"))
                         if not hp or hp > 0 then
                             local pp = findPromptIn(ore)
-                            if pp and pp.Enabled then pushNode(ore, "Ore", getModelPos(ore), pp, true) end
+                            if pp and pp.Enabled then
+                                pushNode(ore, "Ore", pp, true, -10)
+                            end
                         end
                     end
                 end
             end
-            if S.gather.trees then
+            if S.gather.chopEnabled then
                 local trees = res:FindFirstChild("Trees")
                 if trees then
                     for _, tr in ipairs(trees:GetChildren()) do
                         local hp = tonumber(tr:GetAttribute("Health"))
                         if not hp or hp > 0 then
                             local pp = findPromptIn(tr)
-                            if pp and pp.Enabled then pushNode(tr, "Tree", getModelPos(tr), pp, true) end
+                            if pp and pp.Enabled then
+                                pushNode(tr, "Tree", pp, true, 0)
+                            end
                         end
                     end
                 end
             end
         end
 
-        table.sort(list, function(a, b) return a.dist < b.dist end)
-        return list
+        table.sort(list, function(a, b) return a.score < b.score end)
+        return list, skipReason
+    end
+
+    local function computeGatherStandCF(target)
+        local pp = target.prompt
+        local maxAct = (pp and pp.MaxActivationDistance) or 8
+        local safeDist = math.clamp(maxAct * 0.55, 2.2, 4.8)
+        local p = target.pos
+        if S.gather.stealthUnder then
+            return CFrame.new(p.X, p.Y - math.min(4.2, safeDist), p.Z)
+        end
+        local hrp = getHRP()
+        local dir = hrp and Vector3.new(hrp.Position.X - p.X, 0, hrp.Position.Z - p.Z) or Vector3.new(0, 0, 1)
+        if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, 1) end
+        dir = dir.Unit
+        local standXZ = p + dir * safeDist
+        local gy = findGroundY(standXZ.X, standXZ.Z, p.Y + 10)
+        if math.abs(gy - p.Y) > 8 then
+            gy = p.Y + 0.5
+        end
+        local standPos = Vector3.new(standXZ.X, gy, standXZ.Z)
+        return CFrame.lookAt(standPos, Vector3.new(p.X, gy, p.Z))
     end
 
     spawnLoop("AutoGather", function()
+        S.gather.enabled = (S.gather.mineEnabled == true) or (S.gather.chopEnabled == true) or (S.gather.harvestEnabled == true)
         if not S.gather.enabled or EldforgeHub.Combat.playerGuardPaused then
+            setGatherStealth(false)
+            QS.gatherStatus = S.gather.enabled and "Paused" or "Idle"
             task.wait(0.35)
             return
         end
-        if not isLocalAlive() then task.wait(0.3); return end
+        if not isLocalAlive() then
+            setGatherStealth(false)
+            QS.gatherStatus = "Dead / Respawning"
+            task.wait(0.3)
+            return
+        end
 
-        local nodes = collectGatherTargets()
+        -- Kill any angry hive bees chasing us BEFORE chopping trees / mining / moving to next node
+        if #findAggressiveHiveBees() > 0 then
+            clearHiveBeesIfAny(0)
+            task.wait(0.1)
+            return
+        end
+
+        local nodes, skipReason = collectGatherTargets(false)
+        if #nodes == 0 and not skipReason then
+            -- Cross-map fallback: travel even > 1500 studs to reach filtered trees/ores (Pine, Mithril, Eldrite, etc.)
+            nodes, skipReason = collectGatherTargets(true)
+        end
         local target = nodes[1]
         if not target then
+            setGatherStealth(false)
+            if skipReason then
+                QS.gatherStatus = "Waiting (" .. skipReason .. ")"
+                if (os.clock() - lastTierWarnAt) >= 15 and skipReason:find("Need Tier", 1, true) then
+                    lastTierWarnAt = os.clock()
+                    notify("Auto Gather", skipReason, 4)
+                end
+                task.wait(0.6)
+                return
+            end
+
+            -- StreamingEnabled fallback: move toward a known biome anchor matching selected tree/ore filters
+            local anchors = {}
+            if S.gather.chopEnabled and hasSelectedFilter(S.gather.treeTargets) then
+                for cat, on in pairs(S.gather.treeTargets) do
+                    if on and RESOURCE_ZONE_ANCHORS[cat] then
+                        for _, pos in ipairs(RESOURCE_ZONE_ANCHORS[cat]) do table.insert(anchors, pos) end
+                    end
+                end
+            end
+            if S.gather.mineEnabled and hasSelectedFilter(S.gather.oreTargets) then
+                for ore, on in pairs(S.gather.oreTargets) do
+                    if on and RESOURCE_ZONE_ANCHORS[ore] then
+                        for _, pos in ipairs(RESOURCE_ZONE_ANCHORS[ore]) do table.insert(anchors, pos) end
+                    end
+                end
+            end
+            if #anchors > 0 then
+                gatherAnchorIdx = (gatherAnchorIdx % #anchors) + 1
+                local anchorPos = anchors[gatherAnchorIdx]
+                local hrpCur = getHRP()
+                if hrpCur and (hrpCur.Position - anchorPos).Magnitude > 140 then
+                    QS.gatherStatus = ("Traveling -> biome (%.0fm)"):format((hrpCur.Position - anchorPos).Magnitude)
+                    local gy = findGroundY(anchorPos.X, anchorPos.Z, anchorPos.Y + 40)
+                    moveToCFrame(CFrame.new(anchorPos.X, gy + 2, anchorPos.Z), not S.gather.glideNodes)
+                    task.wait(0.4)
+                    return
+                end
+            end
+
+            QS.gatherStatus = "Scanning (no nodes)"
             task.wait(0.6)
             return
         end
 
-        local yOff = (S.gather.stealthUnder and not target.isHold) and -5.5 or 2.5
-        local destCF = CFrame.new(target.pos + Vector3.new(0, yOff, 3))
+        if not S.farm.enabled and not S.quests.autoStoryQuest and type(EldforgeHub.clearCombatHold) == "function" then
+            EldforgeHub.clearCombatHold()
+        end
+
+        QS.gatherStatus = ("Moving -> %s (%.0fm)"):format(tostring(target.inst.Name), target.dist)
+        local destCF = computeGatherStandCF(target)
         local okMove = moveToCFrame(destCF, not S.gather.glideNodes)
         if not okMove or not S.gather.enabled or not target.inst.Parent then
+            setGatherStealth(false)
             task.wait(0.15)
             return
         end
 
-        if target.prompt and target.prompt.Parent then
+        local livePos = getPromptWorldPos(target.prompt, target.inst)
+        local maxAct = (target.prompt and target.prompt.MaxActivationDistance) or 8
+        local hrpNow = getHRP()
+        if livePos and hrpNow and (hrpNow.Position - livePos).Magnitude > (maxAct - 0.3) then
+            -- Re-snap closer if target shifted slightly
+            moveToCFrame(computeGatherStandCF(target), not S.gather.glideNodes)
+            hrpNow = getHRP()
+            livePos = getPromptWorldPos(target.prompt, target.inst)
+            if livePos and hrpNow and (hrpNow.Position - livePos).Magnitude > maxAct then
+                gatherBlacklist[target.inst] = os.clock() + 15
+                setGatherStealth(false)
+                task.wait(0.1)
+                return
+            end
+        end
+
+        if S.gather.stealthUnder then
+            setGatherStealth(true)
+        else
+            setGatherStealth(false)
+        end
+
+        if target.prompt and target.prompt.Parent and target.prompt.Enabled then
+            local pp = target.prompt
             if target.isHold then
                 local startHp = tonumber(target.inst:GetAttribute("Health")) or 20
+                local lastHp = startHp
                 local t0 = os.clock()
-                pcall(function() target.prompt:InputHoldBegin() end)
-                while isAliveEpoch() and S.gather.enabled and target.inst.Parent do
+                local lastDropAt = t0
+                pcall(function() pp:InputHoldBegin() end)
+                while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and target.inst.Parent do
                     local hpNow = tonumber(target.inst:GetAttribute("Health"))
+                    local now = os.clock()
                     if hpNow and hpNow <= 0 then break end
-                    if not target.prompt.Enabled then break end
-                    if (os.clock() - t0) > 12 then break end
-                    local hrp = getHRP()
-                    if hrp and (hrp.Position - target.pos).Magnitude > 14 then
-                        hrp.CFrame = CFrame.new(target.pos + Vector3.new(0, 2.5, 3))
+                    if not pp.Enabled then break end
+                    if hpNow and hpNow < lastHp then
+                        lastHp = hpNow
+                        lastDropAt = now
                     end
-                    task.wait(0.25)
+                    QS.gatherStatus = ("%s %s (%d HP)"):format(target.kind == "Ore" and "Mining" or "Chopping", target.inst.Name, math.ceil(hpNow or 0))
+                    -- Stall guard: if node takes no damage for 4.2s, abort & blacklist
+                    if (now - lastDropAt) > 4.2 or (now - t0) > 45 then
+                        if lastHp >= startHp then
+                            gatherBlacklist[target.inst] = now + 30
+                        end
+                        break
+                    end
+                    local hrp = getHRP()
+                    local curPos = getPromptWorldPos(pp, target.inst) or target.pos
+                    if hrp then
+                        if S.gather.stealthUnder then
+                            hrp.AssemblyLinearVelocity = Vector3.zero
+                            hrp.AssemblyAngularVelocity = Vector3.zero
+                        end
+                        if (hrp.Position - curPos).Magnitude > (maxAct - 0.6) then
+                            hrp.CFrame = computeGatherStandCF(target)
+                        end
+                    end
+                    task.wait(0.18)
                 end
-                pcall(function() target.prompt:InputHoldEnd() end)
+                pcall(function() pp:InputHoldEnd() end)
                 local endHp = tonumber(target.inst:GetAttribute("Health"))
-                if not target.inst.Parent or (endHp and endHp < startHp) then
+                if not target.inst.Parent or not pp.Enabled or (endHp and endHp < startHp) then
                     QS.nodesGathered = QS.nodesGathered + 1
+                else
+                    gatherBlacklist[target.inst] = os.clock() + 20
                 end
             else
-                triggerPrompt(target.prompt, math.min(target.prompt.HoldDuration or 0.1, 1.2))
-                if target.kind == "CoinChest" then
-                    QS.chestsLooted = QS.chestsLooted + 1
+                QS.gatherStatus = ("Gathering %s"):format(target.inst.Name)
+                local holdDur = math.min((pp.HoldDuration or 0.35) + 0.15, 3.0)
+                triggerPrompt(pp, holdDur)
+                task.wait(0.12)
+                -- Verify collection; if prompt still enabled, try pure hold once
+                if target.inst.Parent and pp.Parent and pp.Enabled then
+                    pcall(function() pp:InputHoldBegin() end)
+                    local t0 = os.clock()
+                    while isAliveEpoch() and S.gather.enabled and target.inst.Parent and pp.Parent and pp.Enabled and (os.clock() - t0) < (holdDur + 0.4) do
+                        if S.gather.stealthUnder then
+                            local hrp = getHRP()
+                            if hrp then
+                                hrp.AssemblyLinearVelocity = Vector3.zero
+                                hrp.AssemblyAngularVelocity = Vector3.zero
+                            end
+                        end
+                        task.wait(0.1)
+                    end
+                    pcall(function() pp:InputHoldEnd() end)
+                end
+                local collected = (not target.inst.Parent)
+                    or (not pp.Parent)
+                    or (not pp.Enabled)
+                    or (target.kind == "CoinChest" and (tonumber(target.inst:GetAttribute("ChestReadyAt")) or 0) > Workspace:GetServerTimeNow())
+                if collected then
+                    if target.kind == "CoinChest" then
+                        QS.chestsLooted = QS.chestsLooted + 1
+                    else
+                        QS.nodesGathered = QS.nodesGathered + 1
+                        local herbId = tostring(target.inst:GetAttribute("HerbId") or ""):lower()
+                        if target.kind == "Herb" and (herbId == "honeycomb" or target.inst.Name:lower():find("honeycomb", 1, true)) then
+                            setGatherStealth(false)
+                            clearHiveBeesIfAny(0.9)
+                        end
+                    end
                 else
-                    QS.nodesGathered = QS.nodesGathered + 1
+                    gatherBlacklist[target.inst] = os.clock() + 20
                 end
             end
         elseif target.inst:IsA("BasePart") and type(firetouchinterest) == "function" then
@@ -844,9 +1979,12 @@ do
                 pcall(firetouchinterest, hrp, target.inst, 1)
                 QS.nodesGathered = QS.nodesGathered + 1
             end
+        else
+            gatherBlacklist[target.inst] = os.clock() + 15
         end
 
-        task.wait(0.2)
+        setGatherStealth(false)
+        task.wait(0.12)
     end)
 
     function EldforgeHub.collectAllReadyCoinChestsNow()
@@ -866,11 +2004,13 @@ do
             local readyAt = tonumber(ch:GetAttribute("ChestReadyAt")) or 0
             local pp = findPromptIn(ch)
             if readyAt <= srvNow and pp and pp.Enabled then
-                local pos = getModelPos(ch)
+                local pos = getPromptWorldPos(pp, ch)
                 if pos then
-                    moveToCFrame(CFrame.new(pos + Vector3.new(0, 2, 2)), not S.ui.safeGlide)
-                    task.wait(0.12)
-                    triggerPrompt(pp, math.min(pp.HoldDuration or 0.1, 0.8))
+                    local gy = findGroundY(pos.X, pos.Z, pos.Y + 8)
+                    if math.abs(gy - pos.Y) > 8 then gy = pos.Y + 0.5 end
+                    moveToCFrame(CFrame.new(pos.X, gy, pos.Z + 2), not S.ui.safeGlide)
+                    task.wait(0.1)
+                    triggerPrompt(pp, math.min((pp.HoldDuration or 0.5) + 0.15, 1.5))
                     count = count + 1
                     QS.chestsLooted = QS.chestsLooted + 1
                     task.wait(0.12)

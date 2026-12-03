@@ -1,4 +1,4 @@
-"""Execute the real UI module against a small BeverlyLIB contract stub."""
+"""Execute the real UI module against a small UI library contract stub."""
 from pathlib import Path
 import re
 import unittest
@@ -97,9 +97,13 @@ class CompactUITests(unittest.TestCase):
         return self.lua.execute(code)
 
     def test_compact_budget_and_engine_values_unchanged(self):
-        self.assertEqual(UI.count(':AddToggle('), 17)
-        self.assertEqual(UI.count(':AddSlider('), 10)
-        self.run_lua('assert(#tabs==9); assert(S.farm.dist==7); assert(S.ui.glideSpeed==145); assert(S.player.acReportGuard); assert(not S.farm.enabled); assert(not S.player.flyEnabled)')
+        self.assertEqual(UI.count(':AddToggle('), 21)
+        self.assertEqual(UI.count(':AddSlider('), 11)
+        self.assertNotIn('Beverly Hub', UI)
+        self.assertNotIn('compact-1', UI)
+        self.assertNotIn('Movement guard', UI)
+        self.assertNotIn('Uses observed strike cues', UI)
+        self.run_lua('assert(#tabs==9); assert(S.farm.dist==7); assert(S.ui.glideSpeed==145); assert(S.player.acReportGuard); assert(not S.farm.enabled); assert(not S.player.flyEnabled); assert(controls.BowChargeSec~=nil); assert(controls.BowLongShot~=nil)')
 
     def test_all_flag_fields_exist_and_are_boolean(self):
         # A misspelled field must not quietly become a new setting.
@@ -110,7 +114,7 @@ class CompactUITests(unittest.TestCase):
     def test_every_multi_default_matches_current_state(self):
         self.run_lua('''
 assert(controls.FarmActions.Value.Primary)
-assert(controls.GatherTargets.Value.Trees==S.gather.trees or (not controls.GatherTargets.Value.Trees and not S.gather.trees))
+assert(controls.HarvestTargets.Value.Herbs==S.gather.herbs or (not controls.HarvestTargets.Value.Herbs and not S.gather.herbs))
 assert(controls.ParryTargets.Value.Mobs and controls.ParryTargets.Value.Players)
 for _, c in pairs(controls) do
  if c.info.Multi then
@@ -119,13 +123,29 @@ for _, c in pairs(controls) do
 end
 ''')
 
-    def test_attack_and_gather_selections(self):
+    def test_attack_gather_split_and_hidename_selections(self):
         self.run_lua('''
 controls.FarmActions:SetValue({Primary=true,Skills=true})
-assert(S.farm.autoAttack and S.farm.autoSkills and not S.farm.autoEquip and not S.farm.autoHeavy)
-controls.GatherTargets:SetValue({Ores=true,Chests=true})
-assert(S.gather.ores and S.gather.coinChests and not S.gather.trees and not S.gather.herbs)
-assert(not S.farm.enabled and not S.gather.enabled)
+assert(S.farm.autoAttack and S.farm.autoSkills and S.farm.autoEquip and not S.farm.autoHeavy)
+controls.MineEnabled:SetValue(true)
+assert(S.gather.mineEnabled and S.gather.enabled)
+controls.MineOres:SetValue({["Iron Ore"]=true,["Mithril Ore"]=true})
+assert(S.gather.oreTargets["Iron Ore"] and S.gather.oreTargets["Mithril Ore"] and not S.gather.oreTargets["Copper Ore"])
+controls.ChopEnabled:SetValue(true)
+controls.ChopTrees:SetValue({Pine=true})
+assert(S.gather.chopEnabled and S.gather.treeTargets.Pine and not S.gather.treeTargets.Oak)
+controls.MineEnabled:SetValue(false)
+controls.ChopEnabled:SetValue(false)
+assert(not S.gather.enabled)
+controls.HarvestEnabled:SetValue(true)
+controls.HarvestTargets:SetValue({["Coin chests"]=true})
+assert(S.gather.harvestEnabled and S.gather.enabled and S.gather.coinChests and not S.gather.herbs)
+controls.HarvestEnabled:SetValue(false)
+assert(not S.gather.enabled)
+controls.HideName:SetValue(true)
+assert(S.ui.hideName)
+heartbeat()
+assert(labels[#labels-1].Text:find("Hidden"))
 ''')
 
     def test_parry_filters_invert_ignore_flags(self):

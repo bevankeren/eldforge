@@ -992,7 +992,7 @@ do
 		sg.IgnoreGuiInset = true
 		sg.DisplayOrder = 45
 		sg.Enabled = (S.parry.logHud == true)
-		sg:SetAttribute("BeverlyHubOwner", "Eldforge")
+		sg:SetAttribute("FluffyHubOwner", "Eldforge")
 		sg.Parent = parent
 
 		local frame = Instance.new("Frame")
