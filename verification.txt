@@ -1,0 +1,62 @@
+[client=8bd28c4a-beb0-4cc4-af6f-6b1ff0dd811e place=Eldforge job=540e903a-4356-44ad-bfa5-ec485fc9edc2]
+{{oldStandalone=false,ui=true,status={enabled=false,watched=90,catalog=300,pending=0,recording=true,recorderEvents=283,version="2.0.0-fourblues-port",blocking=false,perfect=0,activeTracks=8,attempts=0},test={packetsAllowed=false,total=4,after={enabled=false,watched=86,catalog=300,pending=0,recording=true,recorderEvents=283,version="2.0.0-fourblues-port",blocking=false,perfect=0,activeTracks=7,attempts=0},skipped={{name="movement alone does not parry",reason="No packet/rotation tests outside safe zone or during manual guard"},{name="stopped windup cancels",reason="No packet/rotation tests outside safe zone or during manual guard"},{name="cue outside geometry does not parry",reason="No packet/rotation tests outside safe zone or during manual guard"},{name="animation cue sends actual block",reason="No packet/rotation tests outside safe zone or during manual guard"},{name="single strike does not spam",reason="No packet/rotation tests outside safe zone or during manual guard"},{name="automatic block release",reason="No packet/rotation tests outside safe zone or during manual guard"},{name="face rotation restored",reason="No packet/rotation tests outside safe zone or during manual guard"}},cases={{observed=true,name="recorder captures animation start",passed=true},{observed=true,name="recorder captures position ping and animation time",passed=true},{observed=true,name="recorder captures actual marker signals",passed=true},{observed=194091,name="recording export is valid JSON",passed=true}},passed=4,cleanup={equipmentRestored=true,fixtureRemoved=true,enabledRestored=true},logic={total=10,passed=10,cases={{name="per-cue dimensions",passed=true},{name="invalid cue rejected",passed=true},{name="missing width rejected",passed=true},{name="unknown geometry rejected",passed=true},{name="lane inside",passed=true},{name="lane outside",passed=true},{name="lane behind",passed=true},{name="circle offset",passed=true},{name="Fourblues priority upgrade",passed=true},{name="multi-hit lane preserved",passed=true}}},synthetic=true},damageEvents=14},n=1}
+
+LATEST SNAPBACK GUARD v3 - 2026-12-03
+[client=561ab028-eeb4-44e8-bff9-ef9222a59e1f place=Eldforge job=33c41d43-c028-4244-980f-2ce4fbdc2dbb]
+{{corrections=8,farm=true,target="Slime",ui=true,guard={lastScan=8419.8804152,reportsSuppressed=1068,pullChecksBypassed=4353,active=true,scope="farm-grace",installed={WeaponFloatGuardK2511j=true,MoveWatchK2611h=true,["StandStillK2511p/report"]=true,["WeaponFloatGuardK2511j/report"]=true,StandStillK2511p=true,["StandStillK2511p/skipChar"]=true,["MoveWatchK2611h/send"]=true},version=3,ready=true},blocked=false},n=1}
+FINAL LIVE LIMITATION: external correction count increased 2 -> 8 after installation; full snapback bypass is NOT verified/achieved. Final MCP inventory: No Roblox clients are currently connected. Further live investigation pending reconnection. Runtime sources unchanged since guard v3 build.
+
+ADVANCED SNAPBACK v4 - 2026-12-03 (supersedes previous disconnected/v3 status)
+Client reconnected; PlaceVersion 8092.
+Mechanics inspected directly: DriftGuardK2511j has a drift latch plus PreSimulation
+horizontal-velocity clamp, and independent report/reportStuck/reportGhost paths.
+Added exact-source hooks for these four known paths, scoped to LocalPlayer.Character.
+Inactive, foreign-character and dead-epoch calls preserve original functions.
+ready and advancedReady are separately reported.
+
+The remaining observed 8.2087-stud displacement was mainly vertical: commanded root
+3.5872 studs below a raycast floor, actual root 3.7542 studs above it. Nearest HP loss
+was 3.5838 seconds later, so this was not counted as a verified damage knockback.
+This is consistent with ground/Humanoid resolution; it is not proof of server origin.
+
+Added reference-counted owner SnapbackGuard using the existing physics/noclip helpers.
+It holds PlatformStand/CanCollide only during hub-owned farm/quest following, excluding
+manual idle, blocked/paused/dead state, flight and glide ownership. It restores its
+own owner on stop/unload and never replaces another feature's ownership.
+Thus physics/collision handling intentionally changes while the guard owns following;
+movement CFrame math, speed, distance, mode and UI do not change.
+Only src/08_player_esp_safety.lua changed in this follow-up; all nine other runtime
+modules remained byte-identical by SHA-256. Hot-applied without rebuilding the live UI
+or resetting live movement settings. The built main.lua includes the complete patch.
+
+Observed trials (not controlled statistical proof of universal improvement):
+v3 baseline: 8.2264 seconds, 0 corrections.
+v4 extra DriftGuard hooks: 8.3639 seconds, 1 correction.
+v4 with physics bridge: 8.1967 seconds, 0 corrections.
+First extended attempt: aborted at low HP with 0 samples; NOT counted as a pass.
+Extended retry: 20.2454 seconds, 77 active farm samples, bridge active in 76 samples,
+correction count 9 -> 9 (zero new corrections). All settings retained:
+speed 145, mode Behind, distance 7, fly speed 80.
+Final observed state: farm restored to false, bridge inactive, PlatformStand false.
+The 20-second result is a limited observation, not server snapback immunity.
+
+87 local regressions passed: 44 guard, 31 movement, 12 bridge. Build succeeds.
+Source hashes, raw final live evidence and trial summaries are in build_manifest.json.
+Report counters count intercepted helper/check invocations, NOT confirmed network packets.
+
+LATEST V4 LIVE EVIDENCE
+[client=bf090c53-4cd8-4538-aaba-6654a2f5de69 place=Eldforge job=545c4b5c-5cfa-4275-9ee6-7acdc81126cc]
+{{trials={{seconds=8.2264192999992,bridgeSamples=0,samples=33,delta=0,before=0,name="v3_baseline",activeSamples=0,restored=true,settings={speed=145,mode="Behind",flySpeed=80,dist=7},after=0,health=150},{seconds=8.3639211999998,bridgeSamples=0,samples=32,delta=1,before=0,name="v4_drift_scope",activeSamples=0,restored=true,settings={speed=145,mode="Behind",flySpeed=80,dist=7},after=1,health=134.94111633301},{seconds=8.1966871000004,bridgeSamples=0,samples=32,delta=0,before=9,name="v4_physics_bridge",activeSamples=0,restored=true,settings={speed=145,mode="Behind",flySpeed=80,dist=7},after=9,health=94.64183807373},{seconds=0.24953639999876,bridgeSamples=0,samples=0,delta=0,manualStop=false,before=9,name="v4_bridge_extended",activeSamples=0,restored=true,settings={speed=145,mode="Behind",flySpeed=80,dist=7},health=21.288097381592,after=9},{manualStopRespected=true,seconds=20.245428099999,bridgeSamples=76,samples=77,delta=0,manualStop=false,before=9,name="v4_bridge_extended_retry",activeSamples=77,restored=true,settings={speed=145,mode="Behind",flySpeed=80,dist=7},health=160,after=9}},farm=false,hp=153.19262695312,guard={lastScan=9424.4164075,advancedReady=true,active=false,scope="inactive",driftChecksBypassed=4620,installed={WeaponFloatGuardK2511j=true,["DriftGuardK2511j/report"]=true,StandStillK2511p=true,MoveWatchK2611h=true,["WeaponFloatGuardK2511j/report"]=true,["StandStillK2511p/skipChar"]=true,["DriftGuardK2511j/skipChar"]=true,["StandStillK2511p/report"]=true,["DriftGuardK2511j/reportStuck"]=true,["MoveWatchK2611h/send"]=true,["DriftGuardK2511j/reportGhost"]=true,DriftGuardK2511j=true},reportsSuppressed=1293,version=4,physicsBridgeActive=false,pullChecksBypassed=9605,ready=true},platformStand=false},n=1}
+
+ALWAYS-ON CLIENT GUARD - 2026-12-03
+Existing S.player.acReportGuard now defaults true. UI label Always-On Movement Guard.
+Its startup policy runs after config loading, and SaveManager ignores AcReportGuard,
+so an old saved false does not silently disable the requested startup policy.
+The existing switch can still be explicitly disabled by the user; unload disarms it.
+The legacy live scope string manual means independent of farm/quest/gather activation.
+Physics bridge is NOT globally forced: it still uses its scoped ownership policy.
+Observed live with farm=false, quest=false, gather=false: alwaysOn=true, active=true,
+physicsBridgeActive=false, PlatformStand=false. No auto features were enabled by policy.
+Movement block SHA and entire combat module SHA remained unchanged. 92 tests passed.
+Always-on client interception does not fix or prove all movement paths: Above remains
+reported unsuccessful, Below untested, autochop hold physics not fully validated.

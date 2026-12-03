@@ -31,15 +31,22 @@ do
     local function ensureNamecallHook()
         _G.__BeverlyMovementReportState = function()
             local movement = EldforgeHub.Combat and EldforgeHub.Combat.movement
-            local automatic = S.farm.movementGuard and movement and os.clock() < (movement.guardUntil or 0)
+            local glide = type(EldforgeHub.isMoveActive)=="function" and EldforgeHub.isMoveActive() or false
+            local flight = S.player.flyEnabled == true
+            local farmWindow = movement and os.clock() < (movement.guardUntil or 0) or false
+            local automatic = S.farm.movementGuard and (glide or flight or farmWindow)
+            local stats = _G.__BeverlyMovementReportStats
+            if stats then
+                stats.scope = S.player.acReportGuard and "manual" or (automatic and (glide and "glide" or flight and "flight" or "farm-grace") or "inactive")
+            end
             return isAliveEpoch() and (S.player.acReportGuard or automatic)
         end
         if type(filtergc) ~= "function" or type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then return false end
-        if _G.__BeverlyMovementReportHookVersion ~= 2 then
+        if _G.__BeverlyMovementReportHookVersion ~= 4 then
             for fn in pairs(_G.__BeverlyMovementReportHooks or {}) do pcall(restorefunction, fn) end
             _G.__BeverlyMovementReportHooks = {}
             if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.installed = {} end
-            _G.__BeverlyMovementReportHookVersion = 2
+            _G.__BeverlyMovementReportHookVersion = 4
         end
         _G.__BeverlyMovementReportHooks = _G.__BeverlyMovementReportHooks or {}
         _G.__BeverlyMovementReportStats = _G.__BeverlyMovementReportStats or { blocked = 0, byScript = {}, installed = {} }
@@ -50,6 +57,11 @@ do
             { "report", "StandStillK2511p", "report" },
             { "skipChar", "StandStillK2511p", "skip" },
             { "report", "WeaponFloatGuardK2511j", "weapon" },
+            -- Verified DriftGuard paths: skip prevents the local velocity latch; reports are local-character scoped.
+            { "skipChar", "DriftGuardK2511j", "character-skip" },
+            { "report", "DriftGuardK2511j", "character-report" },
+            { "reportStuck", "DriftGuardK2511j", "character-report" },
+            { "reportGhost", "DriftGuardK2511j", "character-report" },
         }) do
             local name, guardName, mode = entry[1], entry[2], entry[3]
             local ok, err = pcall(function()
@@ -59,11 +71,18 @@ do
                         original = hookfunction(fn, function(...)
                             local state = _G.__BeverlyMovementReportState
                             local owner = mode == "weapon" and select(1, ...) or nil
-                            if type(state) == "function" and state() and (mode ~= "weapon" or owner == LocalPlayer) then
+                            local characterScoped = mode == "character-skip" or mode == "character-report"
+                            local currentChar = LocalPlayer.Character
+                            local ownCharacter = not characterScoped or (currentChar ~= nil and select(1, ...) == currentChar)
+                            if type(state) == "function" and state() and ownCharacter and (mode ~= "weapon" or owner == LocalPlayer) then
                                 stats.blocked = stats.blocked + 1
                                 local key = guardName .. "/" .. name
                                 stats.byScript[key] = (stats.byScript[key] or 0) + 1
-                                if mode == "skip" then return true end
+                                if mode == "skip" or mode == "character-skip" then
+                                    stats.pullChecksBypassed = (stats.pullChecksBypassed or 0) + 1
+                                    return true
+                                end
+                                stats.reportsSuppressed = (stats.reportsSuppressed or 0) + 1
                                 return nil
                             end
                             if type(original) == "function" then return original(...) end
@@ -81,8 +100,14 @@ do
             end)
             if not ok then stats.lastError = tostring(err) end
         end
+        stats.advancedReady = stats.installed["DriftGuardK2511j/skipChar"] == true
+            and stats.installed["DriftGuardK2511j/report"] == true
+            and stats.installed["DriftGuardK2511j/reportStuck"] == true
+            and stats.installed["DriftGuardK2511j/reportGhost"] == true
+        stats.lastScan = os.clock()
+        stats.ready = stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
         EldforgeHub.MovementReportStats = stats
-        return stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true
+        return stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
     end
     EldforgeHub.ensureNamecallHook = ensureNamecallHook
 
@@ -120,6 +145,65 @@ do
             end
         end
     end))
+
+    -- SNAPBACK PHYSICS BRIDGE: preserve the existing target path without the ground solver pushing it away.
+    local function updateSnapbackPhysicsBridge()
+        local combat=EldforgeHub.Combat
+        local movement=combat and combat.movement
+        local ownsTarget=combat and (combat.holdTarget~=nil or combat.holdCF~=nil or combat.retreatCF~=nil)
+        local active=isAliveEpoch() and S.farm.movementGuard and isLocalAlive()
+            and (S.farm.enabled or S.quests.autoStoryQuest) and ownsTarget
+            and not combat.playerGuardPaused and not S.player.flyEnabled
+            and not isMoveActive() and not (movement and movement.blocked)
+        -- Use the existing reference-counted ownership helpers; never touch another feature's owner.
+        setPhysicsHold("SnapbackGuard",active==true)
+        setNoclipOwner("SnapbackGuard",active==true)
+        local stats=_G.__BeverlyMovementReportStats
+        if stats then stats.physicsBridgeActive=active==true end
+    end
+    -- END SNAPBACK PHYSICS BRIDGE FUNCTION
+    regConn(RunService.PreSimulation:Connect(updateSnapbackPhysicsBridge))
+    regCleanup(function()
+        setPhysicsHold("SnapbackGuard",false)
+        setNoclipOwner("SnapbackGuard",false)
+        if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.physicsBridgeActive=false end
+    end)
+
+    -- Pre-arm only the identified local guard closures. No CFrame/speed/target writer is changed.
+    ensureNamecallHook()
+    function EldforgeHub.getSnapbackGuardStatus()
+        local stats=_G.__BeverlyMovementReportStats or {}
+        local active=type(_G.__BeverlyMovementReportState)=="function" and _G.__BeverlyMovementReportState() or false
+        return {version=_G.__BeverlyMovementReportHookVersion,ready=stats.ready==true,active=active,
+            scope=stats.scope,installed=stats.installed,advancedReady=stats.advancedReady==true,physicsBridgeActive=stats.physicsBridgeActive==true,
+            driftChecksBypassed=stats.byScript and stats.byScript["DriftGuardK2511j/skipChar"] or 0,
+            pullChecksBypassed=stats.pullChecksBypassed or 0,
+            reportsSuppressed=stats.reportsSuppressed or 0,lastError=stats.lastError,lastScan=stats.lastScan}
+    end
+    regConn(LocalPlayer.CharacterAdded:Connect(function()
+        task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
+    end))
+    local guardScripts = LocalPlayer:FindFirstChild("PlayerScripts")
+    guardScripts = guardScripts and guardScripts:FindFirstChild("RojoClient")
+    if guardScripts then
+        regConn(guardScripts.ChildAdded:Connect(function(child)
+            if child.Name=="MoveWatchK2611h" or child.Name=="StandStillK2511p" or child.Name=="WeaponFloatGuardK2511j" or child.Name=="DriftGuardK2511j" then
+                task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
+            end
+        end))
+    end
+    spawnLoop("SnapbackGuardRefresh",function()
+        -- No repeated GC scans once all known closures are installed.
+        local stats=EldforgeHub.MovementReportStats
+        local installed=stats and stats.installed or {}
+        if not installed["MoveWatchK2611h/send"] or not installed["StandStillK2511p/skipChar"]
+            or not installed["StandStillK2511p/report"] or not installed["WeaponFloatGuardK2511j/report"]
+            or not installed["DriftGuardK2511j/skipChar"] or not installed["DriftGuardK2511j/report"]
+            or not installed["DriftGuardK2511j/reportStuck"] or not installed["DriftGuardK2511j/reportGhost"] then
+            ensureNamecallHook()
+        end
+        task.wait(2)
+    end)
 
     -- ========================================================================
     -- 2. WALKSPEED, JUMPHEIGHT, FLIGHT, NOCLIP, STAMINA, NO DASH CD, ZOOM/FOV

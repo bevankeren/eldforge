@@ -27,7 +27,7 @@ world = {
     badOriginal=nil, noFunctions=false,
 }
 os.clock = function() return world.now end
-LocalPlayer = {Name='FixturePlayer'}
+LocalPlayer = {Name='FixturePlayer',Character={Name='FixtureCharacter'}}
 EldforgeHub = {
     S={farm={movementGuard=false},player={acReportGuard=false}},
     Combat={movement={guardUntil=0}},
@@ -52,6 +52,11 @@ move = register('send',prefix..'MoveWatchK2611h','move')
 stand = register('report',prefix..'StandStillK2511p','stand')
 skip = register('skipChar',prefix..'StandStillK2511p','skip')
 weapon = register('report',prefix..'WeaponFloatGuardK2511j','weapon')
+driftSkip = register('skipChar',prefix..'DriftGuardK2511j','drift-skip')
+driftReport = register('report',prefix..'DriftGuardK2511j','drift-report')
+driftStuck = register('reportStuck',prefix..'DriftGuardK2511j','drift-stuck')
+driftGhost = register('reportGhost',prefix..'DriftGuardK2511j','drift-ghost')
+
 decoys = {
     register('send','Players.OtherPlayer.PlayerScripts.RojoClient.MoveWatchK2611h','other-player'),
     register('send',prefix..'MoveWatchK2611hExtra','source-suffix'),
@@ -134,7 +139,7 @@ class MovementReportGuardTests(unittest.TestCase):
 
     def test_exact_source_and_function_name_only(self):
         self.assertTrue(self.install())
-        self.assertEqual(self.g.world.hookCalls, 4)
+        self.assertEqual(self.g.world.hookCalls, 8)
         self.g.EldforgeHub.S.player.acReportGuard = True
         for fn in self.g.decoys.values():
             result = fn("payload")
@@ -142,7 +147,7 @@ class MovementReportGuardTests(unittest.TestCase):
             self.assertEqual(result[1:], (1, "payload"))
         self.assertEqual(self.stats.blocked, 0)
         queries = list(self.g.world.queries.values())
-        self.assertEqual(Counter(q.name for q in queries), Counter(send=1, report=2, skipChar=1))
+        self.assertEqual(Counter(q.name for q in queries), Counter(send=1, report=3, skipChar=2, reportStuck=1, reportGhost=1))
         self.assertTrue(all(q.kind == "function" and q.returnOne is False for q in queries))
 
     def test_inactive_original_passthrough_preserves_varargs_and_nil(self):
@@ -208,7 +213,7 @@ class MovementReportGuardTests(unittest.TestCase):
     def test_absent_optional_weapon_closure_does_not_block_readiness(self):
         self.g.world.omitLabel = "weapon"
         self.assertTrue(self.install())
-        self.assertEqual(self.g.world.hookCalls, 3)
+        self.assertEqual(self.g.world.hookCalls, 7)
 
     def test_absent_required_skip_closure_returns_false(self):
         self.g.world.omitLabel = "skip"
@@ -258,7 +263,7 @@ class MovementReportGuardTests(unittest.TestCase):
     def test_repeated_install_is_singleton(self):
         self.assertTrue(self.install())
         self.assertTrue(self.install())
-        self.assertEqual(self.g.world.hookCalls, 4)
+        self.assertEqual(self.g.world.hookCalls, 8)
         self.g.EldforgeHub.S.player.acReportGuard = True
         self.g.move("one-wrapper")
         self.assertEqual(self.stats.blocked, 1)
@@ -266,13 +271,13 @@ class MovementReportGuardTests(unittest.TestCase):
     def test_repeated_install_does_not_hook_enumerated_original_clones(self):
         self.g.world.exposeOriginals = True
         self.assertTrue(self.install())
-        self.assertEqual(self.g.world.hookCalls, 4)
+        self.assertEqual(self.g.world.hookCalls, 8)
         clones = [entry for entry in self.g.world.registry.values()
                   if entry.label.startswith("original-")]
-        self.assertEqual(len(clones), 4)
+        self.assertEqual(len(clones), 8)
         self.assertTrue(self.install())
         self.assertTrue(self.install())
-        self.assertEqual(self.g.world.hookCalls, 4)
+        self.assertEqual(self.g.world.hookCalls, 8)
         self.assertEqual(self.g.move("one-original"), ("move", 1, "one-original"))
 
     def test_preversion_registry_is_restored_once_and_counts_are_preserved(self):
@@ -285,14 +290,14 @@ class MovementReportGuardTests(unittest.TestCase):
         """)
         self.assertTrue(self.install())
         self.assertEqual(self.g.world.restoreCalls, 1)
-        self.assertEqual(self.g["__BeverlyMovementReportHookVersion"], 2)
+        self.assertEqual(self.g["__BeverlyMovementReportHookVersion"], 4)
         self.assertEqual(self.stats.blocked, 7)
         self.assertEqual(self.stats.byScript.legacy, 7)
         self.assertIsNone(self.stats.installed.stale)
         self.assertEqual(self.g.move("migrated"), ("move", 1, "migrated"))
         self.assertTrue(self.install())
         self.assertEqual(self.g.world.restoreCalls, 1)
-        self.assertEqual(self.g.world.hookCalls, 4)
+        self.assertEqual(self.g.world.hookCalls, 8)
 
     def test_migration_does_not_reuse_stale_required_skip_readiness(self):
         self.lua.execute("""
@@ -319,10 +324,121 @@ class MovementReportGuardTests(unittest.TestCase):
         self.assertTrue(reload_install())
         old_state.player.acReportGuard = False
         self.assertIsNone(self.g.move("new-state"))
-        self.assertEqual(self.g.world.hookCalls, 4)
+        self.assertEqual(self.g.world.hookCalls, 8)
         self.assertEqual(self.stats.blocked, 1)
         self.g.EldforgeHub.S.player.acReportGuard = False
         self.assertEqual(self.g.move("pass"), ("move", 1, "pass"))
+
+    def test_glide_scope_covers_client_pull_without_farm_window(self):
+        self.g.EldforgeHub.isMoveActive=self.lua.eval("function()return world.glideActive==true end")
+        self.g.world.glideActive=True
+        self.g.EldforgeHub.S.farm.movementGuard=True
+        self.assertTrue(self.install())
+        self.assertIs(self.g.skip("char","hum","root"),True)
+        self.assertEqual(self.stats.scope,"glide")
+        self.assertEqual(self.stats.pullChecksBypassed,1)
+        self.assertIsNone(self.g.world.originalCalls.skip)
+
+    def test_glide_end_restores_original_predicate(self):
+        self.g.EldforgeHub.isMoveActive=self.lua.eval("function()return world.glideActive==true end")
+        self.g.EldforgeHub.S.farm.movementGuard=True
+        self.g.world.glideActive=True
+        self.install()
+        self.assertIs(self.g.skip("during"),True)
+        self.g.world.glideActive=False
+        self.assertEqual(self.g.skip("after"),("skip",1,"after"))
+
+    def test_flight_scope_covers_client_pull_without_farm_window(self):
+        self.g.EldforgeHub.S.farm.movementGuard=True
+        self.g.EldforgeHub.S.player.flyEnabled=True
+        self.assertTrue(self.install())
+        self.assertIs(self.g.skip("flight"),True)
+        self.assertEqual(self.stats.scope,"flight")
+        self.g.EldforgeHub.S.player.flyEnabled=False
+        self.assertEqual(self.g.skip("ground"),("skip",1,"ground"))
+
+    def test_automatic_scope_does_not_override_guard_toggle(self):
+        self.g.EldforgeHub.isMoveActive=self.lua.eval("function()return true end")
+        self.g.EldforgeHub.S.player.flyEnabled=True
+        self.assertTrue(self.install())
+        self.assertEqual(self.g.skip("disabled"),("skip",1,"disabled"))
+        self.assertEqual(self.stats.blocked,0)
+
+    def test_unload_disarms_glide_and_flight_scope(self):
+        self.g.EldforgeHub.isMoveActive=self.lua.eval("function()return true end")
+        self.g.EldforgeHub.S.farm.movementGuard=True
+        self.g.EldforgeHub.S.player.flyEnabled=True
+        self.install()
+        self.g.world.alive=False
+        self.assertEqual(self.g.skip("unloaded"),("skip",1,"unloaded"))
+        self.assertEqual(self.stats.blocked,0)
+
+    def test_client_pull_and_report_counters_are_distinct(self):
+        self.install()
+        self.g.EldforgeHub.S.player.acReportGuard=True
+        self.assertIs(self.g.skip("pull"),True)
+        self.g.move("report")
+        self.assertEqual(self.stats.pullChecksBypassed,1)
+        self.assertEqual(self.stats.reportsSuppressed,1)
+        self.assertEqual(self.stats.blocked,2)
+
+    def test_ready_state_exists_before_automatic_movement(self):
+        self.assertTrue(self.install())
+        self.assertIs(self.stats.ready,True)
+        self.assertEqual(self.g.skip("idle"),("skip",1,"idle"))
+
+    def test_drift_skip_only_bypasses_current_character(self):
+        self.install();self.g.EldforgeHub.S.player.acReportGuard=True
+        self.assertIs(self.g.driftSkip(self.g.LocalPlayer.Character,"hum"),True)
+        self.assertEqual(self.stats.byScript["DriftGuardK2511j/skipChar"],1)
+        self.assertIsNone(self.g.world.originalCalls["drift-skip"])
+        result=self.g.driftSkip("another-character","hum")
+        self.assertEqual(result,("drift-skip",2,"another-character","hum"))
+
+    def test_drift_reports_only_suppress_current_character(self):
+        self.install();self.g.EldforgeHub.S.player.acReportGuard=True
+        for name in ["driftReport","driftStuck","driftGhost"]:
+            self.assertIsNone(self.g[name](self.g.LocalPlayer.Character,None,"root"))
+        self.assertEqual(self.stats.reportsSuppressed,3)
+        self.assertEqual(self.g.driftGhost("other",None),("drift-ghost",2,"other",None))
+
+    def test_drift_idle_passthrough_preserves_arguments(self):
+        self.install()
+        result=self.g.driftGhost(self.g.LocalPlayer.Character,None,"tail")
+        self.assertEqual(result[:2],("drift-ghost",3))
+        self.assertEqual(result[3:],(None,"tail"))
+        self.assertEqual(self.stats.blocked,0)
+
+    def test_drift_glide_scope_releases_when_glide_ends(self):
+        self.g.EldforgeHub.isMoveActive=self.lua.eval("function()return world.glideActive==true end")
+        self.g.EldforgeHub.S.farm.movementGuard=True
+        self.g.world.glideActive=True;self.install()
+        self.assertIs(self.g.driftSkip(self.g.LocalPlayer.Character,"hum"),True)
+        self.g.world.glideActive=False
+        self.assertEqual(self.g.driftSkip("after"),("drift-skip",1,"after"))
+
+    def test_drift_required_skip_missing_is_not_ready(self):
+        self.g.world.omitLabel="drift-skip"
+        self.assertFalse(self.install())
+        self.assertIs(self.stats.ready,False)
+        self.assertIs(self.stats.advancedReady,False)
+
+    def test_drift_optional_report_missing_is_reported_as_partial(self):
+        self.g.world.omitLabel="drift-ghost"
+        self.assertTrue(self.install())
+        self.assertIs(self.stats.advancedReady,False)
+
+    def test_drift_advanced_ready_requires_all_four_closures(self):
+        self.assertTrue(self.install())
+        self.assertIs(self.stats.advancedReady,True)
+        for key in ["skipChar","report","reportStuck","reportGhost"]:
+            self.assertIs(self.stats.installed["DriftGuardK2511j/"+key],True)
+
+    def test_drift_missing_character_never_suppresses_foreign_calls(self):
+        self.install();self.g.EldforgeHub.S.player.acReportGuard=True
+        self.g.LocalPlayer.Character=None
+        self.assertEqual(self.g.driftGhost("other"),("drift-ghost",1,"other"))
+        self.assertEqual(self.stats.blocked,0)
 
     def test_missing_filtergc_returns_false(self):
         self.g.filtergc = None

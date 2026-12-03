@@ -300,9 +300,9 @@ do
         lastWrittenCF, lastWrittenRoot = nil, nil
     end
 
-    local function pauseCombatMovement(displacement, actual, expected)
+    local function resumeCombatMovementAfterCorrection(displacement, actual, expected)
         local movement = CombatState.movement
-        movement.blocked = true
+        movement.blocked = false
         movement.corrections = movement.corrections + 1
         local function xyz(v) return { x = v.X, y = v.Y, z = v.Z } end
         table.insert(movement.history, {
@@ -310,10 +310,11 @@ do
             actual = xyz(actual), expected = xyz(expected),
         })
         if #movement.history > 16 then table.remove(movement.history, 1) end
-        S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
-        clearCombatHold()
+        -- Keep feature toggles and the intended target. Rebase the single writer on actual position.
+        movement.lastAction = "CONTINUE_AFTER_CORRECTION"
+        lastWrittenCF, lastWrittenRoot = nil, nil
         -- A displacement is evidence, not an identified server guard or kick counter.
-        warn(("[Eldforge Movement] Paused after external displacement: %.2f studs"):format(displacement))
+        warn(("[Eldforge Movement] Continuing after external displacement: %.2f studs"):format(displacement))
         pcall(function()
             if type(writefile) == "function" and type(makefolder) == "function" then
                 makefolder("BeverlyHub")
@@ -321,7 +322,10 @@ do
                 writefile("BeverlyHub/Eldforge/movement-last.json", HttpService:JSONEncode(movement))
             end
         end)
-        notify("Movement paused", "Position changed externally; farm stopped instead of snapping back. Re-enable to retry.", 7)
+        if not movement.lastNoticeAt or os.clock()-movement.lastNoticeAt>5 then
+            movement.lastNoticeAt=os.clock()
+            notify("Movement continuing", "Position corrected; same target retained and bounded movement resumed.", 3)
+        end
     end
 
     -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) compensation
@@ -409,8 +413,7 @@ do
             local displacement = (hrp.Position - lastWrittenCF.Position).Magnitude
             CombatState.movement.maxExternalDisplacement = math.max(CombatState.movement.maxExternalDisplacement, displacement)
             if displacement > 8 then
-                pauseCombatMovement(displacement, hrp.Position, lastWrittenCF.Position)
-                return
+                resumeCombatMovementAfterCorrection(displacement, hrp.Position, lastWrittenCF.Position)
             end
         end
 

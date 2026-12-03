@@ -6,6 +6,12 @@ if not PlaceCheck then
     warn(("[BeverlyHub Eldforge] Unexpected GameId/PlaceId (%s / %s); proceeding cautiously."):format(tostring(game.GameId), tostring(game.PlaceId)))
 end
 
+-- Remove the previous standalone experiment before loading the new full hub.
+do
+    local e = type(getgenv)=="function" and getgenv() or _G
+    if type(e.EldforgeParry)=="table" and type(e.EldforgeParry.Unload)=="function" then pcall(function() e.EldforgeParry:Unload() end) end
+    e.EldforgeParry=nil
+end
 -- Unload previous instance cleanly if re-executed
 do
     local prev = rawget(_G, "EldforgeHub") or rawget(shared, "EldforgeHub")
@@ -47,6 +53,7 @@ end
 local function purgeOrphanGuis()
     local names = {
         BeverlyParryHud = true,
+        BeverlyEldforgeParry = true,
         BeverlyRadarGui = true,
         BeverlyLockBanner = true,
         BeverlyBossAlert = true,
@@ -106,7 +113,7 @@ end
 -- GLOBAL HUB TABLE & LIFECYCLE MANAGEMENT
 -- ============================================================================
 local EldforgeHub = {
-    Version     = "1.0.0",
+    Version     = "2.0.0-fb",
     Epoch       = EPOCH,
     Unloaded    = false,
     Connections = {},
@@ -156,7 +163,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "1.0.0",
+    version = "2.0.0-fb",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -194,15 +201,16 @@ local S = {
         timingOffset   = 0.00,
         reactionDelay  = 0.00,
         holdMs         = 145,
+        recordRange = 100, leadMs = 55, recording = true, learnFromHits = false, hitboxPadding = 1, verticalTolerance = 8,
         smartEvade     = true,
         faceAttacker   = true,
         multiAttacker  = true,
         predictVel     = true,
         pingComp       = true,
         hitboxCheck    = true,
-        autoClash      = true,
+        autoClash      = false,
         clashRate      = 24,
-        autoQte        = true,
+        autoQte        = false,
         qteInstant     = true,
         visualizer     = false,
         logHud         = false,
@@ -285,7 +293,7 @@ local S = {
         infStamina     = true,
         noDashCd       = false,
         noFallDmg      = true,
-        acReportGuard  = false,
+        acReportGuard  = true,
         instantPrompts = false,
         clickTp        = false,
         tpBackOnDeath  = false,
@@ -731,6 +739,7 @@ local _physicsOwners, _physicsBaselines = {}, {}
 local _noclipOwners, _noclipBaselines = {}, {}
 
 local function clearMovementOwners()
+    if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CHARACTER_OR_UNLOAD" end
     _moveToken = _moveToken + 1
     _moveActive = false
     for hum, state in pairs(_physicsBaselines) do
@@ -824,6 +833,7 @@ local function isMoveActive()
 end
 
 local function cancelMove()
+    if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CANCELLED" end
     _moveToken = _moveToken + 1
     _moveActive = false
     setPhysicsHold("Glide", false)
@@ -902,8 +912,9 @@ local function moveToCFrame(targetCF, forceInstant)
     end
     _moveActive = true
     local completed = false
-    local t0 = os.clock()
-    local lastT = t0
+    local lastT = os.clock()
+    local lastCommandedCF, stableArrivalAt = nil, nil
+    EldforgeHub.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0}
 
     while isAliveEpoch() and tok == _moveToken do
         char = getChar()
@@ -921,21 +932,28 @@ local function moveToCFrame(targetCF, forceInstant)
 
         local diff = targetCF.Position - hrp.Position
         local rem = diff.Magnitude
-        if rem <= 0.0001 then
-            completed = true
-            break
+        if lastCommandedCF then
+            local correction=(hrp.Position-lastCommandedCF.Position).Magnitude
+            if correction>0.5 then
+                EldforgeHub.MovementStatus.corrections=EldforgeHub.MovementStatus.corrections+1
+                EldforgeHub.MovementStatus.lastCorrection=correction
+                stableArrivalAt=nil
+            end
         end
-        if (now - t0) >= 18 then break end
+        if rem<=0.0001 then
+            stableArrivalAt=stableArrivalAt or now
+            if now-stableArrivalAt>=0.25 then completed=true; break end
+        else
+            stableArrivalAt=nil
+        end
         hrp.CFrame = stepMovementCF(hrp.CFrame, targetCF, dt, speed)
-        if (targetCF.Position - hrp.Position).Magnitude <= 0.0001 then
-            completed = true
-            break
-        end
+        lastCommandedCF = hrp.CFrame
         RunService.Heartbeat:Wait()
     end
 
     -- A cancelled coroutine must never restore over its replacement's state.
     if tok == _moveToken then
+        if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false end
         _moveActive = false
         setPhysicsHold("Glide", false)
         setNoclipOwner("Glide", false)
@@ -1310,9 +1328,9 @@ do
         lastWrittenCF, lastWrittenRoot = nil, nil
     end
 
-    local function pauseCombatMovement(displacement, actual, expected)
+    local function resumeCombatMovementAfterCorrection(displacement, actual, expected)
         local movement = CombatState.movement
-        movement.blocked = true
+        movement.blocked = false
         movement.corrections = movement.corrections + 1
         local function xyz(v) return { x = v.X, y = v.Y, z = v.Z } end
         table.insert(movement.history, {
@@ -1320,10 +1338,11 @@ do
             actual = xyz(actual), expected = xyz(expected),
         })
         if #movement.history > 16 then table.remove(movement.history, 1) end
-        S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
-        clearCombatHold()
+        -- Keep feature toggles and the intended target. Rebase the single writer on actual position.
+        movement.lastAction = "CONTINUE_AFTER_CORRECTION"
+        lastWrittenCF, lastWrittenRoot = nil, nil
         -- A displacement is evidence, not an identified server guard or kick counter.
-        warn(("[Eldforge Movement] Paused after external displacement: %.2f studs"):format(displacement))
+        warn(("[Eldforge Movement] Continuing after external displacement: %.2f studs"):format(displacement))
         pcall(function()
             if type(writefile) == "function" and type(makefolder) == "function" then
                 makefolder("BeverlyHub")
@@ -1331,7 +1350,10 @@ do
                 writefile("BeverlyHub/Eldforge/movement-last.json", HttpService:JSONEncode(movement))
             end
         end)
-        notify("Movement paused", "Position changed externally; farm stopped instead of snapping back. Re-enable to retry.", 7)
+        if not movement.lastNoticeAt or os.clock()-movement.lastNoticeAt>5 then
+            movement.lastNoticeAt=os.clock()
+            notify("Movement continuing", "Position corrected; same target retained and bounded movement resumed.", 3)
+        end
     end
 
     -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) compensation
@@ -1419,8 +1441,7 @@ do
             local displacement = (hrp.Position - lastWrittenCF.Position).Magnitude
             CombatState.movement.maxExternalDisplacement = math.max(CombatState.movement.maxExternalDisplacement, displacement)
             if displacement > 8 then
-                pauseCombatMovement(displacement, hrp.Position, lastWrittenCF.Position)
-                return
+                resumeCombatMovementAfterCorrection(displacement, hrp.Position, lastWrittenCF.Position)
             end
         end
 
@@ -1839,1059 +1860,1698 @@ do
     EldforgeHub.getMobZoneName     = getMobZoneName
 end
 
--- ============================================================================
--- BEVERLY HUB: ELDFORGE — 03 PARRY ANIMATION DATABASE & TELEMETRY CORE
--- ============================================================================
+-- ELDFORGE: Fourblues telemetry/queue architecture, Eldforge catalog & protocol.
+-- Logging functions below are ported from fourblues/src/03_parry_anim_db.lua.
 do
-    local S           = EldforgeHub.S
-    local ELD         = EldforgeHub.ELD
-    local regCleanup  = EldforgeHub.regCleanup
+	local S = EldforgeHub.S
+	local PE = {
+		animDb = {},
+		catalogCount = 0,
+		catalogReady = false,
+		learned = {},
+		learnedLocked = {},
+		learnedCount = 0,
+		calDirty = false,
+		lastCalSaveAt = 0,
+		clips = {},
+		loading = {},
+		pending = {},
+		activeAnims = setmetatable({}, { __mode = "k" }),
+		nextPendingId = 0,
+		nextTrackId = 0,
+		logs = {},
+		logSeq = 0,
+		logDirty = true,
+		hudDirty = true,
+		records = {},
+		recordSeq = 0,
+		lastPingMs = 0,
+		lastActionText = "Idle",
+		lastHitboxInfo = "",
+		lastDefendCtx = nil,
+		totalBlocks = 0,
+		perfectBlocks = 0,
+		totalDodges = 0,
+		perfectDodges = 0,
+		totalMisses = 0,
+		stats = {
+			parry = 0,
+			evade = 0,
+			block = 0,
+			hit = 0,
+			defBlock = 0,
+			defDodge = 0,
+			skip = 0,
+			deltaSumMs = 0,
+			deltaCount = 0,
+		},
+	}
+	EldforgeHub.PE = PE
+	S._parryEngine = PE
+	local MAX_LOGS = 200
+	local CAL_PATH = "BeverlyHub/Eldforge/parry_cal_v2.json"
+	local function shortName(model)
+		if type(model) == "string" then
+			return model
+		end
+		return model and model.Name or "Global"
+	end
+	local function pushLog(evType, attacker, source, info)
+		if type(info) == "string" then
+			info = { note = info }
+		end
+		if evType == "SKIP" and not S.parry.logSkips then
+			return
+		end
+		PE.logSeq = PE.logSeq + 1
+		local st = PE.stats
+		if evType == "PARRY" then
+			st.parry = st.parry + 1
+		elseif evType == "EVADE" then
+			st.evade = st.evade + 1
+		elseif evType == "BLOCK" then
+			st.block = st.block + 1
+		elseif evType == "HIT" then
+			st.hit = st.hit + 1
+		elseif evType == "DEF_BLK" then
+			st.defBlock = st.defBlock + 1
+		elseif evType == "DEF_DDG" then
+			st.defDodge = st.defDodge + 1
+		elseif evType == "SKIP" then
+			st.skip = st.skip + 1
+		end
 
-    local CAL_FOLDER  = "BeverlyHub/Eldforge"
-    local CAL_PATH    = CAL_FOLDER .. "/parry_cal_v1.json"
+		local dMs = info and info.deltaMs or nil
+		if type(dMs) == "number" and (evType == "PARRY" or evType == "BLOCK" or evType == "HIT") then
+			st.deltaSumMs = st.deltaSumMs + dMs
+			st.deltaCount = st.deltaCount + 1
+		end
 
-    -- Universal Eldforge Parry Engine (PE) state
-    local PE = {
-        animDb          = {},   -- [numericAnimIdStr] = { name, category, mobType, hitFrac, defaultLen, isHeavy, markerCue, source }
-        learned         = {},   -- [animIdStr] = learnedHitFrac
-        learnedLocked   = {},   -- [animIdStr] = bool
-        learnedCount    = 0,
-        calDirty        = false,
-        lastCalSaveAt   = 0,
-        catalogReady    = false,
-        catalogCount    = 0,
+		local rec = {
+			seq = PE.logSeq,
+			ts = os.date("%H:%M:%S"),
+			clk = math.floor(os.clock() * 1000) / 1000,
+			ev = evType,
+			att = shortName(attacker),
+			src = tostring(source or "-"),
+			animId = info and info.animId or "-",
+			tPos = info and info.tPos or nil,
+			tLen = info and info.tLen or nil,
+			tSpd = info and info.tSpd or nil,
+			frac = info and info.frac or nil,
+			deltaMs = dMs,
+			dist = info and info.dist or nil,
+			fwd = info and info.fwd or nil,
+			side = info and info.side or nil,
+			hb = info and info.hb or "-",
+			ping = PE.lastPingMs,
+			mySt = info and info.mySt or "-",
+			note = info and info.note or nil,
+		}
+		table.insert(PE.logs, rec)
+		if #PE.logs > MAX_LOGS then
+			table.remove(PE.logs, 1)
+		end
+		PE.logDirty = true
+		PE.hudDirty = true
+		rec.kind = evType
+	end
+	PE.pushLog = pushLog
 
-        -- Telemetry ring buffer
-        logs            = {},
-        maxLogs         = 140,
-        totalBlocks     = 0,
-        perfectBlocks   = 0,
-        totalDodges     = 0,
-        perfectDodges   = 0,
-        totalMisses     = 0,
-        lastActionText  = "Idle",
-        lastHitboxInfo  = "",
-        activeAttacker  = nil,
-        hudDirty        = true,
-    }
-    EldforgeHub.PE = PE
+	function PE.formatLogLine(rec)
+		local dStr = rec.deltaMs and string.format(" d:%+dms", math.floor(rec.deltaMs + 0.5)) or ""
+		local posStr = (rec.tPos and rec.tLen) and string.format(" @%.2f/%.2f", rec.tPos, rec.tLen) or ""
+		local geoStr = rec.dist and string.format(" r:%.1f(f:%.1f,s:%.1f)", rec.dist, rec.fwd or 0, rec.side or 0) or ""
+		local noteStr = rec.note and (" [" .. tostring(rec.note) .. "]") or ""
+		return string.format(
+			"[%s] %-7s | %s | %s%s%s%s | %dms%s",
+			rec.ts,
+			rec.ev,
+			rec.att,
+			rec.src,
+			dStr,
+			posStr,
+			geoStr,
+			rec.ping or 0,
+			noteStr
+		)
+	end
 
-    local function extractAnimDigits(animId)
-        if type(animId) ~= "string" then return nil end
-        return animId:match("(%d+)")
-    end
-    PE.extractAnimDigits = extractAnimDigits
+	function PE.getLogSummaryText()
+		local st = PE.stats
+		local totalImpacts = st.parry + st.block + st.hit
+		local perfRate = (totalImpacts > 0) and math.floor((st.parry / totalImpacts) * 100 + 0.5) or 0
+		local avgDelta = (st.deltaCount > 0) and math.floor((st.deltaSumMs / st.deltaCount) + 0.5) or 0
+		return string.format(
+			"Perf:%d (%d%%) | Blk:%d | Hit:%d | Ev:%d | AvgΔ:%+dms | Logs:%d",
+			st.parry,
+			perfRate,
+			st.block,
+			st.hit,
+			st.evade,
+			avgDelta,
+			#PE.logs
+		)
+	end
 
-    function PE.pushLog(kind, actor, skillOrAnim, detail)
-        local stamp = os.date("%H:%M:%S")
-        local ms = math.floor((os.clock() % 1) * 1000)
-        local entry = {
-            ts     = ("%s.%03d"):format(stamp, ms),
-            clock  = os.clock(),
-            kind   = tostring(kind or "INFO"),
-            actor  = tostring(actor or "?"),
-            skill  = tostring(skillOrAnim or "?"),
-            detail = tostring(detail or ""),
-        }
-        table.insert(PE.logs, 1, entry)
-        while #PE.logs > PE.maxLogs do
-            table.remove(PE.logs)
-        end
-        PE.lastActionText = ("%s · %s (%s)"):format(entry.kind, entry.actor, entry.skill)
-        PE.hudDirty = true
-        return entry
-    end
+	function PE.getRecentLogsText(maxRows)
+		local n = #PE.logs
+		if n == 0 then
+			return "No combat events logged yet."
+		end
+		local count = math.min(n, maxRows or 10)
+		local lines = {}
+		for i = n, n - count + 1, -1 do
+			table.insert(lines, PE.formatLogLine(PE.logs[i]))
+		end
+		return table.concat(lines, "\n")
+	end
 
-    function PE.formatLogLine(e)
-        if e.detail ~= "" then
-            return ("[%s] [%s] %s | %s (%s)"):format(e.ts, e.kind, e.actor, e.skill, e.detail)
-        end
-        return ("[%s] [%s] %s | %s"):format(e.ts, e.kind, e.actor, e.skill)
-    end
+	function PE.clearLogs()
+		table.clear(PE.logs)
+		PE.logSeq = 0
+		PE.stats.parry = 0
+		PE.stats.evade = 0
+		PE.stats.block = 0
+		PE.stats.hit = 0
+		PE.stats.defBlock = 0
+		PE.stats.defDodge = 0
+		PE.stats.skip = 0
+		PE.stats.deltaSumMs = 0
+		PE.stats.deltaCount = 0
+		PE.logDirty = true
+	end
 
-    function PE.exportLogsJSON()
-        local ok, json = pcall(HttpService.JSONEncode, HttpService, {
-            game = "Eldforge",
-            exportedAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-            stats = {
-                totalBlocks   = PE.totalBlocks,
-                perfectBlocks = PE.perfectBlocks,
-                totalDodges   = PE.totalDodges,
-                perfectDodges = PE.perfectDodges,
-                totalMisses   = PE.totalMisses,
-                learnedAnims  = PE.learnedCount,
-            },
-            learned = PE.learned,
-            logs    = PE.logs,
-        })
-        return ok and json or "{}"
-    end
+	function PE.exportLogsJSON()
+		local payload = {
+			game = "Eldforge",
+			schema = 2,
+			recorder = PE.records,
+			exportedAt = os.date("%Y-%m-%d %H:%M:%S"),
+			pingMs = PE.lastPingMs,
+			settings = {
+				leadMs = S.parry.leadMs,
+				holdMs = S.parry.holdMs,
+				range = S.parry.range,
+				hitboxCheck = S.parry.hitboxCheck,
+				predictVelocity = S.parry.predictVelocity,
+				pingComp = S.parry.pingComp,
+			},
+			stats = PE.stats,
+			learnedCount = PE.learnedCount,
+			learned = PE.learned,
+			logs = PE.logs,
+		}
+		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
+		return ok and encoded or "{}"
+	end
 
-    function PE.saveLogsToFile()
-        if type(writefile) ~= "function" then return false end
-        local ok = pcall(function()
-            if type(makefolder) == "function" and type(isfolder) == "function" then
-                if not isfolder("BeverlyHub") then makefolder("BeverlyHub") end
-                if not isfolder(CAL_FOLDER) then makefolder(CAL_FOLDER) end
-            end
-            writefile(CAL_FOLDER .. "/parry_logs_" .. os.date("%Y%m%d_%H%M%S") .. ".json", PE.exportLogsJSON())
-        end)
-        return ok
-    end
+	function PE.saveLogsToFile()
+		if type(writefile) ~= "function" then
+			return false, "writefile unavailable"
+		end
+		local json = PE.exportLogsJSON()
+		local fname = "BeverlyHub/Eldforge/parry_log_latest.json"
+		local ok, err = pcall(function()
+			if type(makefolder) == "function" and type(isfolder) == "function" then
+				if not isfolder("BeverlyHub") then
+					makefolder("BeverlyHub")
+				end
+				if not isfolder("BeverlyHub/Eldforge") then
+					makefolder("BeverlyHub/Eldforge")
+				end
+			end
+			writefile(fname, json)
+		end)
+		return ok, ok and fname or tostring(err)
+	end
 
-    function PE.loadCalibrations()
-        if type(isfile) ~= "function" or type(readfile) ~= "function" or not isfile(CAL_PATH) then
-            return
-        end
-        pcall(function()
-            local data = HttpService:JSONDecode(readfile(CAL_PATH))
-            if type(data) == "table" then
-                for k, v in pairs(data) do
-                    if type(v) == "number" then
-                        PE.learned[tostring(k)] = math.clamp(v, 0.14, 0.88)
-                        PE.learnedCount = PE.learnedCount + 1
-                    end
-                end
-            end
-        end)
-    end
-
-    function PE.flushCalibrations(force)
-        if not S.parry.persistCal or not PE.calDirty then return end
-        local now = os.clock()
-        if not force and (now - PE.lastCalSaveAt) < 5.0 then return end
-        if type(writefile) ~= "function" then return end
-        PE.calDirty = false
-        PE.lastCalSaveAt = now
-        pcall(function()
-            if type(makefolder) == "function" and type(isfolder) == "function" then
-                if not isfolder("BeverlyHub") then makefolder("BeverlyHub") end
-                if not isfolder(CAL_FOLDER) then makefolder(CAL_FOLDER) end
-            end
-            writefile(CAL_PATH, HttpService:JSONEncode(PE.learned))
-        end)
-    end
-
-    function PE.resetCalibrations()
-        table.clear(PE.learned)
-        table.clear(PE.learnedLocked)
-        PE.learnedCount = 0
-        PE.calDirty = false
-        pcall(function()
-            if type(delfile) == "function" and type(isfile) == "function" and isfile(CAL_PATH) then
-                delfile(CAL_PATH)
-            end
-        end)
-        PE.pushLog("CAL", "System", "Reset", "Cleared saved calibration offsets")
-    end
-
-    function PE.recordOutcome(animIdStr, outcomeKind, actualFrac)
-        if outcomeKind == "PERFECT_BLOCK" then
-            PE.perfectBlocks = PE.perfectBlocks + 1
-            if animIdStr and type(actualFrac) == "number" then
-                local prev = PE.learned[animIdStr]
-                local nextVal = prev and (prev * 0.6 + actualFrac * 0.4) or actualFrac
-                if prev == nil then PE.learnedCount = PE.learnedCount + 1 end
-                PE.learned[animIdStr] = math.clamp(nextVal, 0.14, 0.88)
-                PE.calDirty = true
-            end
-        elseif outcomeKind == "BLOCK" then
-            PE.totalBlocks = PE.totalBlocks + 1
-        elseif outcomeKind == "PERFECT_DODGE" then
-            PE.perfectDodges = PE.perfectDodges + 1
-        elseif outcomeKind == "DODGE" then
-            PE.totalDodges = PE.totalDodges + 1
-        elseif outcomeKind == "MISS" then
-            PE.totalMisses = PE.totalMisses + 1
-        end
-        PE.hudDirty = true
-    end
-
-    -- ========================================================================
-    -- BUILD ELDFORGE UNIVERSAL ANIMATION CATALOG
-    -- ========================================================================
-    local NON_ATTACK_SUB = {
-        "idle", "walk", "fidget", "death", "dead", "stagger", "stun", "block", "parry",
-        "dodge", "dash", "equip", "sheath", "unsheath", "sleep", "wake", "sit", "rest",
-        "hold", "wait", "cast", "reload", "roar", "howl", "taunt", "spawn", "intro",
-        "jump", "fall", "land", "climb", "swim", "carry", "eat", "drink", "pose",
-        "victory", "defeat", "down", "getup", "flinch", "knockback", "hitreact",
-    }
-    local HEAVY_HINTS = {
-        "slam", "stomp", "cleave", "quake", "wave", "charge", "pounce", "breath",
-        "constrict", "volley", "barrage", "meteor", "collapse", "shatter", "skill2",
-        "skill3", "skill4", "purge", "antler", "pillar", "venom", "poison", "spin",
-    }
-
-    local function isNonAttackName(low)
-        if low == "run" or low == "sprint" then return true end
-        for _, sub in ipairs(NON_ATTACK_SUB) do
-            if low:find(sub, 1, true) then
-                return true
-            end
-        end
-        return false
-    end
-
-    local function isHeavyAttackName(low)
-        for _, sub in ipairs(HEAVY_HINTS) do
-            if low:find(sub, 1, true) then return true end
-        end
-        return false
-    end
-
-    local function registerAnim(inst, category, parentName)
-        if not inst or not inst:IsA("Animation") then return end
-        local digits = extractAnimDigits(inst.AnimationId)
-        if not digits or digits == "0" then return end
-        local low = inst.Name:lower()
-        if isNonAttackName(low) then return end
-
-        local heavy = isHeavyAttackName(low)
-        local defaultFrac = heavy and 0.56 or 0.44
-        local defaultLen  = heavy and 1.15 or 0.72
-        if PE.animDb[digits] then return end
-
-        PE.animDb[digits] = {
-            id         = digits,
-            name       = inst.Name,
-            category   = category,
-            owner      = parentName or category,
-            hitFrac    = defaultFrac,
-            defaultLen = defaultLen,
-            isHeavy    = heavy,
-        }
-        PE.catalogCount = PE.catalogCount + 1
-    end
-
-    function PE.buildAnimCatalog()
-        PE.loadCalibrations()
-
-        -- 1. RS.Assets.Animations.Mobs
-        local assets = ReplicatedStorage:FindFirstChild("Assets")
-        local anims  = assets and assets:FindFirstChild("Animations")
-        local mobsDir = anims and anims:FindFirstChild("Mobs")
-        if mobsDir then
-            for _, mobFolder in ipairs(mobsDir:GetChildren()) do
-                for _, d in ipairs(mobFolder:GetDescendants()) do
-                    if d:IsA("Animation") then
-                        registerAnim(d, "Mob", mobFolder.Name)
-                    end
-                end
-            end
-        end
-
-        -- 2. RS.Assets.Animations.Weapons (for Player vs Player parry)
-        local wepDir = anims and anims:FindFirstChild("Weapons")
-        if wepDir then
-            for _, wFolder in ipairs(wepDir:GetChildren()) do
-                for _, d in ipairs(wFolder:GetDescendants()) do
-                    if d:IsA("Animation") then
-                        registerAnim(d, "Weapon", wFolder.Name)
-                    end
-                end
-            end
-        end
-
-        -- 3. RS.EldforgeAddons.SkillAnims & SkillAnimations
-        local ea = ReplicatedStorage:FindFirstChild("EldforgeAddons")
-        if ea then
-            for _, folderName in ipairs({ "SkillAnims", "SkillAnimations", "SkillAnimationsUpper" }) do
-                local sf = ea:FindFirstChild(folderName)
-                if sf then
-                    for _, d in ipairs(sf:GetDescendants()) do
-                        if d:IsA("Animation") then
-                            registerAnim(d, "Skill", d.Parent and d.Parent.Name or "Skill")
-                        end
-                    end
-                end
-            end
-        end
-
-        -- 4. Known Boss heavy/cue skill names lookup for MobCastKey & BossSkillCue fallback
-        PE.BOSS_CUE_KEYS = {
-            Werebear         = { Skill3 = true, Skill4 = true },
-            Dragon           = { Skill3 = true, Skill4 = true },
-            ["Boss Goblin"]  = { Skill3 = true, Skill4 = true },
-            ["Mutant Bear"]  = { Skill1 = true },
-            Greyhowl         = { Skill1 = true },
-            Bloodmother      = { Skill2 = true, Purge = true },
-            ["Centipede Boss"]= { Skill2 = true, Skill3 = true },
-            Deer             = { AntlerCharge = true, HerdCall = true },
-            Snake            = { TailConstrict = true, VenomVolley = true },
-            Golem            = { RubbleSweep = true, QuakeStomp = true },
-            ["Skeleton King"]= { GraveWave = true, PillarCleave = true, CollapseRoar = true },
-            Mossback         = { Pounce = true },
-        }
-
-        -- Exact MobFx marker list from RojoShared.MobKit.MobFx
-        PE.STRIKE_MARKERS = {
-            Swing = true, Hit = true, Slam = true, Claw = true, Slash = true,
-            Cleave = true, Punch = true, PunchB = true, Impact = true, AxeSlash = true,
-            Uppercut = true, Sweep = true, Shatter = true, Spray = true, Throw = true,
-        }
-        PE.TELEGRAPH_MARKERS = {
-            Telegraph = true, ChargeStart = true, Buzz = true, Compass = true,
-            Whistle = true, Roar = true, Gust = true, Breath = true, Barrage = true,
-        }
-
-        PE.catalogReady = true
-        PE.pushLog("INIT", "AnimDB", tostring(PE.catalogCount) .. " anims", ("Calibrated: %d"):format(PE.learnedCount))
-    end
-
-    PE.buildAnimCatalog()
-    regCleanup(function() PE.flushCalibrations(true) end)
+	local function jsonSafe(value, seen, depth)
+		local kind = typeof(value)
+		if kind == "Vector3" then
+			return { x = value.X, y = value.Y, z = value.Z }
+		end
+		if kind == "CFrame" then
+			return { value:GetComponents() }
+		end
+		if kind == "Color3" then
+			return { r = value.R, g = value.G, b = value.B }
+		end
+		if kind == "Instance" then
+			return value:GetFullName()
+		end
+		if type(value) == "number" then
+			return value == value and math.abs(value) < math.huge and value or tostring(value)
+		end
+		if type(value) == "table" then
+			if seen[value] or depth > 8 then
+				return "RECURSIVE_OR_DEPTH_LIMIT"
+			end
+			seen[value] = true
+			local out = {}
+			for k, v in pairs(value) do
+				out[k] = jsonSafe(v, seen, depth + 1)
+			end
+			seen[value] = nil
+			return out
+		end
+		if type(value) == "string" or type(value) == "boolean" or value == nil then
+			return value
+		end
+		return tostring(value)
+	end
+	function PE.capture(kind, fields)
+		if type(fields) == "table" and type(fields.dist) == "number" and fields.dist > (S.parry.recordRange or 100) then
+			return
+		end
+		if not S.parry.recording then
+			return
+		end
+		PE.recordSeq = PE.recordSeq + 1
+		fields = jsonSafe(fields or {}, {}, 0)
+		fields.seq, fields.kind, fields.clock = PE.recordSeq, kind, os.clock()
+		fields.serverTime = Workspace:GetServerTimeNow()
+		fields.placeVersion = game.PlaceVersion
+		table.insert(PE.records, fields)
+		if #PE.records > 1200 then
+			table.remove(PE.records, 1)
+		end
+	end
+	function PE.extractAnimDigits(raw)
+		return tostring(raw or ""):match("%d+")
+	end
+	local function passive(name)
+		name = name:lower()
+		for _, word in ipairs({
+			"idle",
+			"walk",
+			"run",
+			"death",
+			"fidget",
+			"equip",
+			"reload",
+			"clash",
+			"stagger",
+			"block",
+			"hitreact",
+		}) do
+			if name:find(word, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local function register(animation, category, owner)
+		if not animation:IsA("Animation") or passive(animation.Name) then
+			return
+		end
+		local id = PE.extractAnimDigits(animation.AnimationId)
+		if not id or id == "0" then
+			return
+		end
+		if PE.animDb[id] then
+			PE.animDb[id].owners[owner] = true
+			return
+		end
+		PE.animDb[id] = {
+			id = id,
+			name = animation.Name,
+			owner = owner,
+			owners = { [owner] = true },
+			category = category,
+			source = animation:GetFullName(),
+			timingSource = "UNRESOLVED",
+			hits = {},
+			cueOnly = true,
+		}
+		PE.catalogCount = PE.catalogCount + 1
+	end
+	function PE.buildAnimCatalog()
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		local animations = assets and assets:FindFirstChild("Animations")
+		if animations then
+			for _, category in ipairs({ "Mobs", "Weapons" }) do
+				local root = animations:FindFirstChild(category)
+				if root then
+					for _, owner in ipairs(root:GetChildren()) do
+						for _, animation in ipairs(owner:GetDescendants()) do
+							register(animation, category, owner.Name)
+						end
+					end
+				end
+			end
+		end
+		local addons = ReplicatedStorage:FindFirstChild("EldforgeAddons")
+		if addons then
+			for _, name in ipairs({ "SkillAnimations", "SkillAnimationsUpper" }) do
+				local root = addons:FindFirstChild(name)
+				if root then
+					for _, a in ipairs(root:GetDescendants()) do
+						register(a, "Skill", a.Parent.Name)
+					end
+				end
+			end
+		end
+		PE.catalogReady = true
+	end
+	PE.STRIKE_MARKERS = {
+		Hit = true,
+		Slam = true,
+		Claw = true,
+		Slash = true,
+		Cleave = true,
+		Punch = true,
+		PunchB = true,
+		Impact = true,
+		AxeSlash = true,
+		Uppercut = true,
+		Sweep = true,
+		Shatter = true,
+	}
+	PE.TELEGRAPH_MARKERS = { Telegraph = true }
+	function PE.requestClip(id)
+		if PE.clips[id] ~= nil or PE.loading[id] then
+			return
+		end
+		PE.loading[id] = true
+		task.spawn(function()
+			local ok, result = pcall(function()
+				local clip = game:GetService("AnimationClipProvider"):GetAnimationClipAsync("rbxassetid://" .. id)
+				local markers = {}
+				if clip:IsA("KeyframeSequence") then
+					for _, key in ipairs(clip:GetKeyframes()) do
+						for _, marker in ipairs(key:GetMarkers()) do
+							markers[#markers + 1] = { at = key.Time, name = marker.Name, value = marker.Value }
+						end
+					end
+				end
+				table.sort(markers, function(a, b)
+					return a.at < b.at
+				end)
+				local hits, telegraph = {}, nil
+				for _, m in ipairs(markers) do
+					if m.name == "Telegraph" then
+						telegraph = m
+					end
+					if PE.STRIKE_MARKERS[m.name] then
+						local previous = hits[#hits]
+						if not previous or math.abs(previous.at - m.at) > 0.025 then
+							hits[#hits + 1] = {
+								at = m.at,
+								marker = m.name,
+								value = m.value,
+								telegraph = telegraph and telegraph.value or nil,
+							}
+						end
+					end
+				end
+				return { markers = markers, hits = hits, source = "CLIENT_CLIP_CUE_NOT_SERVER_DAMAGE" }
+			end)
+			PE.loading[id] = nil
+			if not EldforgeHub.isAliveEpoch() then
+				return
+			end
+			if ok then
+				PE.clips[id] = result
+				local entry = PE.animDb[id]
+				if entry then
+					entry.hits = result.hits
+					entry.timingSource = result.source
+				end
+			else
+				PE.pushLog("CLIP", "Asset", id, { note = tostring(result) })
+			end
+		end)
+	end
+	function PE.recordOutcome(id, kind)
+		if kind == "BLOCK" then
+			PE.totalBlocks = PE.totalBlocks + 1
+		elseif kind == "DODGE" then
+			PE.totalDodges = PE.totalDodges + 1
+		elseif kind == "PERFECT_BLOCK" then
+			PE.perfectBlocks = PE.perfectBlocks + 1
+		elseif kind == "PERFECT_DODGE" then
+			PE.perfectDodges = PE.perfectDodges + 1
+		elseif kind == "MISS" then
+			PE.totalMisses = PE.totalMisses + 1
+		end
+		PE.hudDirty = true
+	end
+	local function folder()
+		if type(makefolder) == "function" and type(isfolder) == "function" then
+			if not isfolder("BeverlyHub") then
+				makefolder("BeverlyHub")
+			end
+			if not isfolder("BeverlyHub/Eldforge") then
+				makefolder("BeverlyHub/Eldforge")
+			end
+		end
+	end
+	function PE.flushCalibrations(force)
+		if not S.parry.persistCal or not PE.calDirty or type(writefile) ~= "function" then
+			return
+		end
+		if not force and os.clock() - PE.lastCalSaveAt < 5 then
+			return
+		end
+		local ok = pcall(function()
+			folder()
+			writefile(
+				CAL_PATH,
+				HttpService:JSONEncode({ schema = 2, placeVersion = game.PlaceVersion, samples = PE.learned })
+			)
+		end)
+		if ok then
+			PE.calDirty = false
+			PE.lastCalSaveAt = os.clock()
+		end
+	end
+	function PE.resetCalibrations()
+		table.clear(PE.learned)
+		table.clear(PE.learnedLocked)
+		PE.learnedCount = 0
+		PE.calDirty = true
+		PE.flushCalibrations(true)
+		PE.pushLog("CAL", "System", "Reset", { note = "Cleared empirical samples" })
+	end
+	function PE.loadCalibrations()
+		if type(isfile) ~= "function" or type(readfile) ~= "function" or not isfile(CAL_PATH) then
+			return
+		end
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(readfile(CAL_PATH))
+		end)
+		if
+			ok
+			and type(data) == "table"
+			and data.schema == 2
+			and data.placeVersion == game.PlaceVersion
+			and type(data.samples) == "table"
+		then
+			for key, sample in pairs(data.samples) do
+				if
+					type(key) == "string"
+					and type(sample) == "table"
+					and type(sample.values) == "table"
+					and #sample.values <= 20
+				then
+					local valid = true
+					for _, v in ipairs(sample.values) do
+						if type(v) ~= "number" or v ~= v or v < 0 or v > 30 then
+							valid = false
+						end
+					end
+					if valid then
+						PE.learned[key] = sample
+						PE.learnedCount = PE.learnedCount + 1
+					end
+				end
+			end
+		end
+	end
+	PE.buildAnimCatalog()
+	PE.loadCalibrations()
+	PE.pushLog(
+		"INIT",
+		"Engine",
+		"Fourblues -> Eldforge",
+		{ note = tostring(PE.catalogCount) .. " animation candidates; recorder active" }
+	)
+	EldforgeHub.regCleanup(function()
+		PE.flushCalibrations(true)
+	end)
 end
 
--- ============================================================================
--- BEVERLY HUB: ELDFORGE — 04 PARRY RUNTIME, TELEGRAPHS, CLASH, QTE & HUD
--- ============================================================================
+-- ELDFORGE: Fourblues pending-threat queue + Eldforge-specific transports/cues.
+-- enqueueThreat is ported from fourblues/src/04_parry_runtime.lua.
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local PE             = EldforgeHub.PE
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local regCleanup     = EldforgeHub.regCleanup
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local getModelPos    = EldforgeHub.getModelPos
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local getPingSec     = EldforgeHub.getPingSec
-    local getEvents      = EldforgeHub.getEvents
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local getEquippedToolInfo = EldforgeHub.getEquippedToolInfo
-    local notify         = EldforgeHub.notify
+	local S, PE = EldforgeHub.S, EldforgeHub.PE
+	local isAliveEpoch, regConn, regCleanup, spawnLoop =
+		EldforgeHub.isAliveEpoch, EldforgeHub.regConn, EldforgeHub.regCleanup, EldforgeHub.spawnLoop
+	local getChar, getHRP, getHum, getModelPos =
+		EldforgeHub.getChar, EldforgeHub.getHRP, EldforgeHub.getHum, EldforgeHub.getModelPos
+	local getEvents, getAddonRemote = EldforgeHub.getEvents, EldforgeHub.getAddonRemote
+	local notify = EldforgeHub.notify
+	local tracks, models, folders = {}, {}, {}
+	local lastPress, nextDefense, blockUID, blockChar = 0, 0, nil, nil
+	local releaseAt, manualF = 0, UserInputService:IsKeyDown(Enum.KeyCode.F)
+	local faceTarget, faceUntil, faceHum, oldAutoRotate = nil, 0, nil, nil
+	local healthConn
+	local function vec(v)
+		return v and { x = v.X, y = v.Y, z = v.Z } or nil
+	end
+	local function root(model)
+		return model
+			and (
+				model:FindFirstChild("HumanoidRootPart")
+				or model:FindFirstChild("RootPart", true)
+				or model.PrimaryPart
+			)
+	end
+	local function owner(model)
+		return model:GetAttribute("MobType") or model:GetAttribute("NPCType") or model.Name
+	end
+	local function allowed(model)
+		if not model or not model.Parent or model == getChar() then
+			return false
+		end
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health <= 0 or model:GetAttribute("Died") == true then
+			return false
+		end
+		local player = Players:GetPlayerFromCharacter(model)
+		if player then
+			return not S.parry.ignorePlayers
+		end
+		return not S.parry.ignoreMobs
+			and (
+				model:GetAttribute("NPC") == true
+				or model.Parent == Workspace:FindFirstChild("Mobs")
+				or model:GetAttribute("AddonBoss") == true
+			)
+	end
+	local function ping()
+		local ok, v = pcall(LocalPlayer.GetNetworkPing, LocalPlayer)
+		local n = ok and math.clamp(v, 0, 0.3) or 0
+		PE.lastPingMs = math.floor(n * 1000 + 0.5)
+		return n
+	end
+	local function facing(model)
+		local r = root(model)
+		if not r then
+			return nil
+		end
+		local v = r.CFrame.LookVector
+		local custom = model:GetAttribute("MobForward")
+		if typeof(custom) == "Vector3" then
+			v = r.CFrame:VectorToWorldSpace(custom)
+		end
+		v = Vector3.new(v.X, 0, v.Z)
+		return v.Magnitude > 0.001 and v.Unit or nil
+	end
+	local function coordinates(model)
+		local a, m, f = root(model), getHRP(), facing(model)
+		if not a or not m or not f then
+			return nil
+		end
+		local d = m.Position - a.Position
+		local right = Vector3.new(-f.Z, 0, f.X)
+		return {
+			dist = d.Magnitude,
+			fwd = d:Dot(f),
+			side = d:Dot(right),
+			height = d.Y,
+			attackerPosition = vec(a.Position),
+			localPosition = vec(m.Position),
+			attackerVelocity = vec(a.AssemblyLinearVelocity),
+			localVelocity = vec(m.AssemblyLinearVelocity),
+		}
+	end
+	local function context(state)
+		local c = state and coordinates(state.actor) or {}
+		c = c or {}
+		local char = getChar()
+		c.animId = state and state.id or nil
+		c.actor = state and state.actor.Name or nil
+		c.owner = state and owner(state.actor) or nil
+		c.castKey = state and state.actor:GetAttribute("MobCastKey") or nil
+		c.tPos = state and state.track.TimePosition or nil
+		c.tLen = state and state.track.Length or nil
+		c.tSpd = state and state.track.Speed or nil
+		c.pingMs = math.floor(ping() * 1000 + 0.5)
+		c.block = char and char:GetAttribute("Block") or false
+		c.manualF = manualF
+		c.health = getHum() and getHum().Health or nil
+		return c
+	end
+	local function releaseFace()
+		if faceHum and faceHum.Parent and oldAutoRotate ~= nil then
+			faceHum.AutoRotate = oldAutoRotate
+		end
+		faceTarget, faceHum, oldAutoRotate = nil, nil, nil
+	end
+	local function fireBlock(toggle, uid)
+		local events = getEvents()
+		if not events or not events.Combat then
+			return false
+		end
+		events.Combat:Fire({ action = "block", content = uid, args = { toggle = toggle } })
+		return true
+	end
+	local function releaseBlock()
+		if blockUID then
+			if blockChar == getChar() and not manualF then
+				pcall(fireBlock, false, blockUID)
+			end
+			blockUID, blockChar = nil, nil
+		end
+		releaseFace()
+	end
+	local function face(model, untilAt)
+		if not S.parry.faceAttacker then
+			return
+		end
+		local hum = getHum()
+		if hum and not faceHum then
+			faceHum, oldAutoRotate = hum, hum.AutoRotate
+			hum.AutoRotate = false
+		end
+		faceTarget, faceUntil = model, untilAt
+	end
+	local function executeDefense(item, now)
+		local char = getChar()
+		local hum = getHum()
+		if
+			not char
+			or not hum
+			or hum.Health <= 0
+			or char:GetAttribute("Ragdoll") == true
+			or char:GetAttribute("Grab") == true
+			or char:GetAttribute("PowerClash") == true
+		then
+			return false
+		end
+		if now < nextDefense or manualF then
+			return false
+		end
+		local info, uid
+		local ok, tool = pcall(function()
+			return require(ReplicatedStorage.Modules.Shared.Managers.ToolManager).getEquippedTool(LocalPlayer)
+		end)
+		if ok and type(tool) == "table" then
+			info = tool
+			uid = tool.uid
+		end
+		if not uid then
+			return false
+		end
+		local action = item.actionType
+		if S.parry.mode == "Dodge Only" then
+			action = "Dodge"
+		end
+		if action == "Dodge" then
+			local ev = getEvents()
+			if not ev or not ev.Server then
+				return false
+			end
+			releaseBlock()
+			local sent = pcall(function()
+				ev.Server:Fire("CombatServer", "Dash", {})
+			end)
+			if not sent then
+				return false
+			end
+			nextDefense = now + 0.38
+			PE.recordOutcome(item.animId, "DODGE")
+			PE.pushLog(
+				"DEF_DDG",
+				item.attacker,
+				item.source,
+				{ animId = item.animId, hb = item.geometrySource, note = "Eldforge Dash packet" }
+			)
+		else
+			if char:GetAttribute("Block") == true and not blockUID then
+				return false
+			end
+			if blockUID then
+				-- Fresh guard covers only impacts inside this existing hold; don't spam block.
+				return item.hitAt <= releaseAt
+			end
+			local sent, result = pcall(fireBlock, true, uid)
+			if not sent or not result then
+				return false
+			end
+			blockUID, blockChar = uid, char
+			lastPress = now
+			releaseAt = now + math.clamp((S.parry.holdMs or 145) / 1000, 0.08, 0.25)
+			nextDefense = now + 0.16
+			PE.recordOutcome(item.animId, "BLOCK")
+			local c = coordinates(item.attacker) or {}
+			c.animId, c.hb, c.note = item.animId, item.geometrySource, "Eldforge Events.Combat block"
+			PE.pushLog("DEF_BLK", item.attacker, item.source, c)
+			face(item.attacker, releaseAt)
+		end
+		PE.lastDefendCtx =
+			{ at = now, attacker = item.attacker, animId = item.animId, source = item.source, impactAt = item.hitAt }
+		S.parry.parryingUntil = releaseAt
+		PE.capture("DEFENSE", {
+			action = action,
+			animId = item.animId,
+			actor = item.attacker and item.attacker.Name,
+			expectedImpact = item.hitAt,
+			source = item.source,
+			geometrySource = item.geometrySource,
+		})
+		return true
+	end
+	local function enqueueThreat(spec)
+		if not isAliveEpoch() or not S.parry.enabled then
+			return nil
+		end
+		local now = os.clock()
+		local attacker = spec.attacker
+		local prio = spec.priority or 1
 
-    local lastParryAt   = 0
-    local lastDodgeAt   = 0
-    local parryReleaseTok = 0
-    local lastTriggeredId = nil
-    local lastTriggeredClock = 0
+		if attacker then
+			for i = #PE.pending, 1, -1 do
+				local ex = PE.pending[i]
+				if not ex.cancelled and ex.attacker == attacker then
+					if prio >= 2 and ((ex.priority or 1) <= 1 or ex.isFallback) then
+						ex.cancelled = true
+					else
+						local dt = math.abs((ex.hitAt or now) - (spec.hitAt or now))
+						if
+							spec.attackId
+							and ex.attackId == spec.attackId
+							and (not spec.laneKey or ex.laneKey == spec.laneKey)
+						then
+							if prio >= (ex.priority or 1) then
+								ex.hitAt = spec.hitAt
+								if ex.forceDodge or spec.forceDodge then
+									ex.forceDodge = true
+									ex.actionType = "Dodge"
+								else
+									ex.actionType = spec.actionType
+								end
+								ex.source = spec.source
+								ex.priority = prio
+								ex.holdUntil = spec.holdUntil or ex.holdUntil
+								if spec.gtSnapshot then
+									ex.gtSnapshot = spec.gtSnapshot
+								end
+								if spec.hasGroundGeo then
+									ex.range = spec.range or ex.range
+									ex.aoe = spec.aoe == true
+									ex.requireFacing = spec.requireFacing ~= false
+								end
+								ex.holdSec = spec.holdSec or ex.holdSec
+							end
+							return ex
+						elseif spec.fromTelegraph and ex.isMultiFollowup and dt <= 0.35 then
+							ex.hitAt = spec.hitAt
+							if ex.forceDodge or spec.forceDodge then
+								ex.forceDodge = true
+								ex.actionType = "Dodge"
+							else
+								ex.actionType = spec.actionType
+							end
+							if spec.gtSnapshot then
+								ex.gtSnapshot = spec.gtSnapshot
+							end
+							return ex
+						elseif
+							dt <= 1.25
+							and not (spec.laneKey and ex.laneKey)
+							and not (spec.fixedPos and ex.fixedPos)
+						then
+							if prio > (ex.priority or 1) then
+								-- Preserve exact AnimID hitbox geometry, dash metadata & multi-hit chain when upgrading!
+								if not spec.hasGroundGeo and ex.animId then
+									ex.hitAt = spec.hitAt
+									if ex.forceDodge or spec.forceDodge then
+										ex.forceDodge = true
+										ex.actionType = "Dodge"
+									elseif spec.fromTelegraph then
+										ex.actionType = spec.actionType
+									elseif ex.actionType ~= "Dodge" then
+										ex.actionType = spec.actionType
+									end
+									ex.source = spec.source .. "(" .. tostring(ex.animName or ex.animId) .. ")"
+									ex.priority = prio
+									ex.holdSec = spec.holdSec or ex.holdSec
+									ex.holdUntil = spec.holdUntil or ex.holdUntil
+									return ex
+								end
+								if ex.multiHitsLeft and ex.multiHitsLeft > 1 and not spec.multiHits then
+									spec.multiHits = ex.multiHitsLeft
+									spec.multiInterval = ex.multiInterval
+									spec.multiIntervals = ex.multiIntervals
+								end
+								if ex.isDashMove and not spec.isDashMove then
+									spec.isDashMove = true
+								end
+								if ex.forceDodge then
+									spec.forceDodge = true
+									spec.actionType = "Dodge"
+								end
+								spec.dashSpeed = spec.dashSpeed or ex.dashSpeed
+								spec.dashMaxDur = spec.dashMaxDur or ex.dashMaxDur
+								spec.contactRange = spec.contactRange or ex.contactRange
+								spec.chargeReleaseDelay = spec.chargeReleaseDelay or ex.chargeReleaseDelay
+								ex.cancelled = true
+							elseif prio < (ex.priority or 1) then
+								return ex
+							elseif ex.animId and spec.animId and ex.animId == spec.animId and dt <= 0.22 then
+								return ex
+							end
+						end
+					end
+				end
+			end
+		end
 
-    local hookedAnimators = setmetatable({}, { __mode = "k" })
-    local hookedTracks    = setmetatable({}, { __mode = "k" })
-    local hookedBosses    = setmetatable({}, { __mode = "k" })
-    local activeThreats   = {} -- [attackerModel] = { expiresAt, impactAt, isHeavy, shape, center, range }
+		PE.nextPendingId = PE.nextPendingId + 1
+		local item = {
+			id = PE.nextPendingId,
+			attacker = attacker,
+			attackId = spec.attackId,
+			laneKey = spec.laneKey,
+			lane = spec.lane,
+			fixedPos = spec.fixedPos,
+			animId = spec.animId,
+			animName = spec.animName,
+			track = spec.track,
+			hitFrac = spec.hitFrac,
+			animStartedAt = spec.animStartedAt or now,
+			fallbackSec = spec.fallbackSec or 0.35,
+			hitAt = spec.hitAt or (now + (spec.fallbackSec or 0.35)),
+			createdAt = now,
+			actionType = spec.actionType or "Block",
+			forceDodge = spec.forceDodge == true,
+			source = spec.source or "Unknown",
+			priority = prio,
+			isFallback = spec.isFallback == true,
+			fromTelegraph = spec.fromTelegraph == true,
+			gtSnapshot = spec.gtSnapshot,
+			holdUntil = spec.holdUntil,
+			range = spec.range,
+			width = spec.width,
+			lunge = spec.lunge or 1.6,
+			isDashMove = spec.isDashMove == true,
+			dashSpeed = spec.dashSpeed,
+			dashMaxDur = spec.dashMaxDur,
+			contactRange = spec.contactRange,
+			dashTracking = false,
+			dashStartAt = nil,
+			dashExpireAt = nil,
+			isChargeSkill = spec.isChargeSkill == true,
+			chargeReleaseDelay = spec.chargeReleaseDelay,
+			isProjCast = spec.isProjCast == true,
+			deferToProjWhenCharged = spec.deferToProjWhenCharged == true,
+			projVel = spec.projVel,
+			wasCharging = false,
+			wasCritCharging = false,
+			aoe = spec.aoe == true,
+			requireFacing = spec.requireFacing ~= false,
+			holdSec = spec.holdSec,
+			multiHitsLeft = math.max(1, spec.multiHits or 1),
+			multiInterval = spec.multiInterval or 0,
+			multiIntervals = spec.multiIntervals,
+			multiHitStep = 1,
+			isMultiFollowup = spec.isMultiFollowup == true,
+			cancelled = false,
+		}
+		table.insert(PE.pending, item)
+		return item
+	end
+	PE.enqueueThreat = enqueueThreat
 
-    -- ========================================================================
-    -- 3D HITBOX & BOSS TELEGRAPH VISUALIZER
-    -- ========================================================================
-    local vizParts = {}
-    local function clearVisualizers()
-        for _, p in ipairs(vizParts) do
-            pcall(function() p:Destroy() end)
-        end
-        table.clear(vizParts)
-    end
-    regCleanup(clearVisualizers)
+	-- Eldforge cue grammar, mirrored from MobFx.Handlers.Telegraph.
+	-- These dimensions are labeled VFX/telegraph evidence, never server-hitbox proof.
+	local function parseCue(raw, scale)
+		if type(raw) ~= "string" then
+			return nil
+		end
+		local p = string.split(raw, "|")
+		local shape = p[1]
+		if shape ~= "circle" and shape ~= "lane" and shape ~= "cone" then
+			return nil
+		end
+		local range = tonumber(p[2])
+		local duration = tonumber(shape == "circle" and p[3] or p[4])
+		if not range or range <= 0 or not duration or duration <= 0 then
+			return nil
+		end
+		local g = { shape = shape, range = range * scale, offset = 0, duration = duration }
+		if shape == "lane" then
+			g.width = tonumber(p[3])
+			if not g.width or g.width <= 0 then
+				return nil
+			end
+			g.width = g.width * scale
+		elseif shape == "cone" then
+			g.angle = tonumber(p[3])
+			if not g.angle or g.angle <= 0 or g.angle > 360 then
+				return nil
+			end
+		else
+			g.offset = (tonumber(p[4]) or 0) * scale
+		end
+		return g
+	end
+	PE.parseCue = parseCue
+	local function inside(g, fwd, side, height, padding)
+		if not g or math.abs(height) > (S.parry.verticalTolerance or 8) then
+			return false
+		end
+		fwd = fwd - (g.offset or 0)
+		local d = math.sqrt(fwd * fwd + side * side)
+		if g.shape == "circle" then
+			return d <= g.range + padding
+		end
+		if g.shape == "lane" then
+			return fwd >= -padding and fwd <= g.range + padding and math.abs(side) <= g.width / 2 + padding
+		end
+		if g.shape == "cone" then
+			return d <= g.range + padding
+				and (d <= padding or fwd / math.max(d, 0.001) >= math.cos(math.rad(g.angle / 2)))
+		end
+		return false
+	end
+	PE.insideCue = inside
+	local function threatInside(item, eta)
+		if not allowed(item.attacker) then
+			return false
+		end
+		local a, m, f = root(item.attacker), getHRP(), facing(item.attacker)
+		if not a or not m or not f then
+			return false
+		end
+		local horizon = S.parry.predictVel and math.clamp(eta, 0, 0.16) or 0
+		local origin = item.origin or a.Position
+		local forward = item.direction or f
+		local right = Vector3.new(-forward.Z, 0, forward.X)
+		local delta = m.Position + m.AssemblyLinearVelocity * horizon - origin
+		if not item.origin then
+			delta = delta - a.AssemblyLinearVelocity * horizon
+		end
+		if delta.Magnitude > (S.parry.range or 26) + item.geometry.range then
+			return false
+		end
+		return inside(item.geometry, delta:Dot(forward), delta:Dot(right), delta.Y, S.parry.hitboxPadding or 1)
+	end
+	local function enqueue(state, hit, index)
+		if not S.parry.enabled or state.done[index] then
+			return
+		end
+		local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
+		local g = parseCue(hit.telegraph, scale)
+		if not g then
+			return
+		end -- No arbitrary front box / hit fraction for unknown moves.
+		local speed = state.track.Speed
+		if speed <= 0 then
+			return
+		end
+		local eta = (hit.at - state.track.TimePosition) / speed
+		if eta < -0.025 then
+			return
+		end
+		local key = tostring(state.serial) .. "|" .. index
+		local item = enqueueThreat({
+			attacker = state.actor,
+			track = state.track,
+			animId = state.id,
+			animName = state.name,
+			attackId = key,
+			laneKey = key,
+			hitAt = os.clock() + eta,
+			priority = 2,
+			hasGroundGeo = true,
+			range = g.range,
+			source = state.name .. ":" .. hit.marker,
+			actionType = "Block",
+		})
+		if item then
+			item.state, item.strike, item.markerAt = state, index, hit.at
+			item.geometry, item.geometrySource = g, "CLIENT_TELEGRAPH_CUE"
+		end
+	end
+	local function hookTrack(model, track)
+		if tracks[track] or not track.Animation then
+			return
+		end
+		local id = PE.extractAnimDigits(track.Animation.AnimationId)
+		local entry = id and PE.animDb[id]
+		if not id or not entry then
+			return
+		end
+		PE.nextTrackId = PE.nextTrackId + 1
+		local state = {
+			serial = PE.nextTrackId,
+			actor = model,
+			track = track,
+			id = id,
+			name = entry.name,
+			startedAt = os.clock(),
+			done = {},
+			conns = {},
+			lastPos = track.TimePosition,
+		}
+		tracks[track] = state
+		PE.activeAnims[model] = state
+		PE.requestClip(id)
+		PE.capture("ANIM_START", context(state))
+		local markerNames = { Telegraph = true, ChargeStart = true, ChargeEnd = true }
+		for marker in pairs(PE.STRIKE_MARKERS) do
+			markerNames[marker] = true
+		end
+		for marker in pairs(markerNames) do
+			local markerName = marker
+			state.conns[#state.conns + 1] = track:GetMarkerReachedSignal(markerName):Connect(function(value)
+				local c = context(state)
+				c.marker, c.value = markerName, value
+				PE.capture("MARKER", c)
+			end)
+		end
+		state.conns[#state.conns + 1] = track.Stopped:Connect(function()
+			PE.capture("ANIM_STOP", context(state))
+			for _, c in ipairs(state.conns) do
+				c:Disconnect()
+			end
+			tracks[track] = nil
+			if PE.activeAnims[model] == state then
+				PE.activeAnims[model] = nil
+			end
+		end)
+	end
+	local function unhookModel(model)
+		local bucket = models[model]
+		if bucket then
+			for _, c in ipairs(bucket.conns) do
+				c:Disconnect()
+			end
+			models[model] = nil
+		end
+		for track, state in pairs(tracks) do
+			if state.actor == model then
+				for _, c in ipairs(state.conns) do
+					c:Disconnect()
+				end
+				tracks[track] = nil
+			end
+		end
+		PE.activeAnims[model] = nil
+	end
+	local function hookModel(model)
+		if not model:IsA("Model") or model == getChar() or models[model] then
+			return
+		end
+		local bucket = { conns = {}, animators = {} }
+		models[model] = bucket
+		local function bind(a)
+			if not a:IsA("Animator") or bucket.animators[a] then
+				return
+			end
+			bucket.animators[a] = true
+			bucket.conns[#bucket.conns + 1] = a.AnimationPlayed:Connect(function(t)
+				hookTrack(model, t)
+			end)
+			for _, t in ipairs(a:GetPlayingAnimationTracks()) do
+				hookTrack(model, t)
+			end
+		end
+		for _, a in ipairs(model:GetDescendants()) do
+			bind(a)
+		end
+		bucket.conns[#bucket.conns + 1] = model.DescendantAdded:Connect(bind)
+		for _, attribute in ipairs({ "MobCastAt", "MobTeleFol", "MobTeleOv", "MobTeleAt" }) do
+			local key = attribute
+			bucket.conns[#bucket.conns + 1] = model:GetAttributeChangedSignal(key):Connect(function()
+				PE.capture("CAST_OR_TELEGRAPH", {
+					actor = model.Name,
+					owner = owner(model),
+					castKey = model:GetAttribute("MobCastKey"),
+					field = key,
+					value = model:GetAttribute(key),
+					position = vec(getModelPos(model)),
+				})
+			end)
+		end
+	end
+	local function hookFolder(folder)
+		if folders[folder] then
+			return
+		end
+		folders[folder] = true
+		for _, m in ipairs(folder:GetChildren()) do
+			hookModel(m)
+		end
+		regConn(folder.ChildAdded:Connect(hookModel))
+		regConn(folder.ChildRemoved:Connect(unhookModel))
+	end
+	for _, name in ipairs({ "Mobs", "Characters", "EldforgeAddonsTrials" }) do
+		local f = Workspace:FindFirstChild(name)
+		if f then
+			hookFolder(f)
+		end
+	end
+	regConn(Workspace.ChildAdded:Connect(function(f)
+		if f.Name == "Mobs" or f.Name == "Characters" or f.Name == "EldforgeAddonsTrials" then
+			hookFolder(f)
+		end
+	end))
+	local function recordImpact(kind, amount)
+		local candidates = {}
+		for _, state in pairs(tracks) do
+			if state.track.IsPlaying and allowed(state.actor) then
+				local c = context(state)
+				if c.dist and c.dist <= (S.parry.range or 26) then
+					candidates[#candidates + 1] = c
+				end
+			end
+		end
+		PE.capture(kind, {
+			amount = amount,
+			candidates = candidates,
+			ambiguous = #candidates ~= 1,
+			health = getHum() and getHum().Health,
+			localPosition = vec(getHRP() and getHRP().Position),
+			pingMs = PE.lastPingMs,
+		})
+		-- Data remain empirical, never treated as exact server hitbox boundaries.
+		if #candidates == 1 and (kind == "PERFECT_BLOCK" or S.parry.learnFromHits and kind == "DAMAGE") then
+			local c = candidates[1]
+			if c.tPos and c.tPos > 0.05 then
+				local key = c.owner .. "|" .. tostring(c.castKey or "") .. "|" .. c.animId
+				local sample = PE.learned[key]
+				if not sample then
+					sample = { values = {}, source = "EMPIRICAL_OBSERVATION", serverVerified = false }
+					PE.learned[key] = sample
+					PE.learnedCount = PE.learnedCount + 1
+				end
+				if #sample.values < 20 then
+					table.insert(sample.values, c.tPos)
+					PE.calDirty = true
+				end
+			end
+		end
+		PE.pushLog(
+			kind == "DAMAGE" and "HIT" or kind,
+			"LocalPlayer",
+			kind,
+			{ note = tostring(amount or "") .. " candidates=" .. #candidates }
+		)
+	end
+	local function watchHealth(char)
+		releaseBlock()
+		table.clear(PE.pending)
+		if healthConn then
+			healthConn:Disconnect()
+			healthConn = nil
+		end
+		task.spawn(function()
+			local h = char:WaitForChild("Humanoid", 5)
+			if not h or not isAliveEpoch() or getChar() ~= char then
+				return
+			end
+			local previous = h.Health
+			healthConn = h.HealthChanged:Connect(function(hp)
+				if hp < previous then
+					recordImpact("DAMAGE", previous - hp)
+				end
+				previous = hp
+			end)
+		end)
+	end
+	if getChar() then
+		watchHealth(getChar())
+	end
+	regConn(LocalPlayer.CharacterAdded:Connect(watchHealth))
+	local events = getEvents()
+	if events and events.Client then
+		regConn(events.Client:Connect(function(kind, path, target)
+			if kind ~= "Effects" or type(path) ~= "string" or target ~= getChar() then
+				return
+			end
+			if path:find("PerfectBlock", 1, true) then
+				PE.recordOutcome(nil, "PERFECT_BLOCK")
+				recordImpact("PERFECT_BLOCK")
+			elseif path:find("PerfectDodge", 1, true) then
+				PE.recordOutcome(nil, "PERFECT_DODGE")
+				recordImpact("PERFECT_DODGE")
+			elseif path:find("BreakBlock", 1, true) then
+				PE.recordOutcome(nil, "MISS")
+				recordImpact("GUARD_BREAK")
+			end
+		end))
+	end
+	local addon = getAddonRemote("AddonFx")
+	if addon then
+		regConn(addon.OnClientEvent:Connect(function(kind, actor, sub, data)
+			if kind ~= "Skill" or actor ~= "Boss" or type(data) ~= "table" then
+				return
+			end
+			local fields = {
+				sub = sub,
+				castId = data.castId,
+				position = vec(data.position or data.from),
+				duration = data.duration,
+				radius = data.radius,
+				length = data.length or data.len,
+				width = data.width,
+			}
+			PE.capture("ADDON_BOSS_CUE", fields)
+			-- No caster inference, default radii, warning fraction or fabricated projectile ETA.
+		end))
+	end
+	regConn(UserInputService.InputBegan:Connect(function(input, processed)
+		if input.KeyCode == Enum.KeyCode.F then
+			manualF = true
+			releaseFace()
+			PE.capture("MANUAL_GUARD", { pressed = true })
+		end
+		if input.KeyCode == Enum.KeyCode.F6 and not processed and not UserInputService:GetFocusedTextBox() then
+			S.parry.enabled = not S.parry.enabled
+			local toggle = EldforgeHub.Library.Toggles and EldforgeHub.Library.Toggles.ParryEnabled
+			if toggle and type(toggle.SetValue) == "function" then
+				toggle:SetValue(S.parry.enabled)
+			end
+		end
+	end))
+	regConn(UserInputService.InputEnded:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.F then
+			manualF = false
+			PE.capture("MANUAL_GUARD", { pressed = false })
+		end
+	end))
+	regConn(RunService.RenderStepped:Connect(function()
+		if not faceTarget then
+			return
+		end
+		if manualF or not S.parry.enabled or os.clock() >= faceUntil then
+			releaseFace()
+			return
+		end
+		local r, a = getHRP(), root(faceTarget)
+		if not r or not a then
+			releaseFace()
+			return
+		end
+		local look = Vector3.new(a.Position.X, r.Position.Y, a.Position.Z)
+		if (look - r.Position).Magnitude > 0.1 then
+			r.CFrame = CFrame.lookAt(r.Position, look)
+		end
+	end))
+	local nextSample = 0
+	regConn(RunService.Heartbeat:Connect(function()
+		if not isAliveEpoch() then
+			return
+		end
+		local now = os.clock()
+		if blockUID and (not S.parry.enabled or now >= releaseAt or blockChar ~= getChar()) then
+			releaseBlock()
+		end
+		local observedPing = ping()
+		local net = S.parry.pingComp and observedPing or 0
+		for track, state in pairs(tracks) do
+			if track.IsPlaying and allowed(state.actor) then
+				if track.TimePosition + 0.05 < state.lastPos then
+					table.clear(state.done)
+				end
+				state.lastPos = track.TimePosition
+				local clip = PE.clips[state.id]
+				if clip then
+					for i, hit in ipairs(clip.hits) do
+						enqueue(state, hit, i)
+					end
+				end
+				if S.parry.recording and now >= nextSample then
+					local c = context(state)
+					if c.dist and c.dist <= S.parry.range then
+						PE.capture("TRACK_SAMPLE", c)
+					end
+				end
+			end
+		end
+		if now >= nextSample then
+			nextSample = now + 0.05
+		end
+		local chosen
+		for i = #PE.pending, 1, -1 do
+			local item = PE.pending[i]
+			if item.track and item.markerAt and item.track.Speed > 0 then
+				item.hitAt = now + (item.markerAt - item.track.TimePosition) / item.track.Speed
+			end
+			if
+				not S.parry.enabled
+				or item.cancelled
+				or not item.attacker
+				or not allowed(item.attacker)
+				or not item.track
+				or not item.track.IsPlaying
+				or item.track.Speed <= 0
+				or now > item.hitAt + 0.025
+			then
+				if item.state then
+					item.state.done[item.strike] = true
+				end
+				table.remove(PE.pending, i)
+			else
+				local eta = item.hitAt - now
+				local lead = (S.parry.leadMs or 55) / 1000
+					+ net
+					- (S.parry.timingOffset or 0)
+					- (S.parry.reactionDelay or 0)
+				if
+					eta <= lead
+					and threatInside(item, math.max(eta, 0))
+					and (not chosen or item.hitAt < chosen.hitAt)
+				then
+					chosen = item
+				end
+			end
+		end
+		if chosen and executeDefense(chosen, now) then
+			chosen.cancelled = true
+			chosen.state.done[chosen.strike] = true
+		end
+	end))
+	function PE.status()
+		local count, active = 0, 0
+		for _ in pairs(models) do
+			count = count + 1
+		end
+		for _ in pairs(tracks) do
+			active = active + 1
+		end
+		return {
+			version = "2.0.0-fourblues-port",
+			enabled = S.parry.enabled,
+			recording = S.parry.recording,
+			catalog = PE.catalogCount,
+			watched = count,
+			activeTracks = active,
+			pending = #PE.pending,
+			recorderEvents = #PE.records,
+			blocking = blockUID ~= nil,
+			attempts = PE.totalBlocks,
+			perfect = PE.perfectBlocks,
+		}
+	end
+	function PE.selfTest()
+		local cases = {}
+		local function check(name, pass)
+			cases[#cases + 1] = { name = name, passed = pass == true }
+		end
+		local lane = parseCue("lane|20|6|0.8", 1)
+		check("per-cue dimensions", lane and lane.range == 20 and lane.width == 6)
+		check("invalid cue rejected", parseCue("lane|x|6|0.8", 1) == nil)
+		check("missing width rejected", parseCue("lane|20|x|0.8", 1) == nil)
+		check("unknown geometry rejected", parseCue("unknown|20|6|0.8", 1) == nil)
+		check("lane inside", inside(lane, 10, 2, 0, 0))
+		check("lane outside", not inside(lane, 10, 8, 0, 0))
+		check("lane behind", not inside(lane, -3, 0, 0, 0))
+		local circle = parseCue("circle|7|0.8|3", 1)
+		check("circle offset", inside(circle, 9, 0, 0, 0) and not inside(circle, -9, 0, 0, 0))
+		local q, enabled = PE.pending, S.parry.enabled
+		PE.pending = {}
+		S.parry.enabled = true
+		local actor = {}
+		enqueueThreat({ attacker = actor, attackId = "a", laneKey = "a", priority = 2, hitAt = 10, source = "A" })
+		enqueueThreat({ attacker = actor, attackId = "a", laneKey = "a", priority = 3, hitAt = 11, source = "B" })
+		check("Fourblues priority upgrade", #PE.pending == 1 and PE.pending[1].hitAt == 11)
+		enqueueThreat({
+			attacker = actor,
+			attackId = "b",
+			laneKey = "b",
+			priority = 2,
+			hitAt = 11.1,
+			source = "Second strike",
+		})
+		check("multi-hit lane preserved", #PE.pending == 2)
+		PE.pending = q
+		S.parry.enabled = enabled
+		local passed = 0
+		for _, c in ipairs(cases) do
+			if c.passed then
+				passed = passed + 1
+			end
+		end
+		return { passed = passed, total = #cases, cases = cases }
+	end
+	regCleanup(function()
+		releaseBlock()
+		if healthConn then
+			healthConn:Disconnect()
+		end
+		for model in pairs(models) do
+			unhookModel(model)
+		end
+		table.clear(PE.pending)
+	end)
+	-- Existing Eldforge-native PowerClash, QteKit and telemetry HUD adapters:
+	-- AUTO POWERCLASH & AUTO QTEKIT SOLVER
+	-- ========================================================================
+	spawnLoop("AutoClash", function()
+		if not S.parry.autoClash or not isLocalAlive() then
+			task.wait(0.25)
+			return
+		end
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local pcGui = pg and pg:FindFirstChild("PowerClashUI")
+		local char = getChar()
+		local isClashing = (pcGui and pcGui.Enabled == true) or (char and char:GetAttribute("PowerClash") == true)
+		if isClashing then
+			local rem = ReplicatedStorage:FindFirstChild("PowerClashRemote")
+			if rem then
+				pcall(function()
+					rem:FireServer("Mash")
+				end)
+				PE.hudDirty = true
+			end
+			local rate = math.clamp(tonumber(S.parry.clashRate) or 24, 5, 45)
+			task.wait(1 / rate)
+		else
+			task.wait(0.15)
+		end
+	end)
 
-    local function spawnTelegraphBox(cf, sizeVec, col, lifeSec, shapeName)
-        if not S.parry.visualizer then return end
-        local part = Instance.new("Part")
-        part.Name = "BeverlyTelegraphViz"
-        part.Anchored = true
-        part.CanCollide = false
-        part.CanQuery = false
-        part.CanTouch = false
-        part.CastShadow = false
-        part.Material = Enum.Material.Neon
-        part.Color = col or Color3.fromRGB(248, 113, 113)
-        part.Transparency = 0.68
-        part.Size = sizeVec
-        part.CFrame = cf
-        if shapeName == "Ball" then
-            part.Shape = Enum.PartType.Ball
-        elseif shapeName == "Cylinder" then
-            part.Shape = Enum.PartType.Cylinder
-        end
-        part.Parent = Workspace
-        table.insert(vizParts, part)
-        task.delay(lifeSec or 0.75, function()
-            pcall(function() part:Destroy() end)
-        end)
-    end
+	-- Wrap RojoClient.QteKit.Run cleanly + restore on Unload
+	do
+		local rc = LocalPlayer.PlayerScripts:FindFirstChild("RojoClient")
+		local qteMod = rc and rc:FindFirstChild("QteKit")
+		if qteMod then
+			local ok, QteKit = pcall(require, qteMod)
+			if ok and type(QteKit) == "table" and type(QteKit.Run) == "function" then
+				local origRun = QteKit.Run
+				QteKit.Run = function(opts)
+					if not isAliveEpoch() or not S.parry.autoQte then
+						return origRun(opts)
+					end
+					local cnt = (type(opts) == "table" and tonumber(opts.Count)) or 3
+					PE.pushLog(
+						"QTE",
+						"QteKit",
+						type(opts) == "table" and tostring(opts.Title or "Prompt") or "Prompt",
+						("Auto x%d"):format(cnt)
+					)
+					if S.parry.qteInstant then
+						if type(opts) == "table" and type(opts.OnStep) == "function" then
+							for i = 1, cnt do
+								pcall(opts.OnStep, i, true)
+								task.wait(0.06)
+							end
+						else
+							task.wait(0.15)
+						end
+						return true
+					end
+					-- Realistic fallback: let QteKit show briefly then solve step callbacks
+					return origRun(opts)
+				end
+				regCleanup(function()
+					pcall(function()
+						QteKit.Run = origRun
+					end)
+				end)
+			end
+		end
+	end
 
-    -- ========================================================================
-    -- THREAT GEOMETRY & RANGE CHECKER
-    -- ========================================================================
-    local function isIncomingThreat(attacker, maxRange, checkFacing)
-        if not attacker or not attacker.Parent or attacker == getChar() then return false, 999 end
-        local hrp = getHRP()
-        local aPos = getModelPos(attacker)
-        if not hrp or not aPos then return false, 999 end
+	-- ========================================================================
+	-- FLOATING DRAGGABLE MILLISECOND COMBAT LOG HUD (BeverlyParryHud)
+	-- ========================================================================
+	local parryHudGui, statsLbl, logLinesFrame, rowLabels = nil, nil, nil, {}
+	local function ensureParryHud()
+		if parryHudGui and parryHudGui.Parent then
+			return parryHudGui
+		end
+		local parent = pcall(function()
+			return CoreGui.Name
+		end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
+		local sg = Instance.new("ScreenGui")
+		sg.Name = "BeverlyParryHud"
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 45
+		sg.Enabled = (S.parry.logHud == true)
+		sg:SetAttribute("BeverlyHubOwner", "Eldforge")
+		sg.Parent = parent
 
-        local range = maxRange or tonumber(S.parry.range) or 26
-        local delta = hrp.Position - aPos
-        local dist = delta.Magnitude
-        if dist > range then return false, dist end
+		local frame = Instance.new("Frame")
+		frame.Name = "Main"
+		frame.Size = UDim2.fromOffset(390, 225)
+		frame.Position = UDim2.new(0, 18, 0.5, -110)
+		frame.BackgroundColor3 = Color3.fromRGB(16, 17, 21)
+		frame.BackgroundTransparency = 0.08
+		frame.BorderSizePixel = 0
+		frame.Parent = sg
+		Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+		local stroke = Instance.new("UIStroke", frame)
+		stroke.Color = Color3.fromRGB(52, 56, 68)
+		stroke.Thickness = 1
 
-        if checkFacing then
-            local aHrp = attacker:IsA("Model") and (attacker:FindFirstChild("HumanoidRootPart") or attacker.PrimaryPart)
-            if aHrp and aHrp:IsA("BasePart") then
-                local flatDelta = Vector3.new(delta.X, 0, delta.Z)
-                local flatLook = Vector3.new(aHrp.CFrame.LookVector.X, 0, aHrp.CFrame.LookVector.Z)
-                if flatDelta.Magnitude > 2.5 and flatLook.Magnitude > 0.05 then
-                    local dot = flatDelta.Unit:Dot(flatLook.Unit)
-                    if dot < -0.25 and dist > 9 then
-                        return false, dist
-                    end
-                end
-            end
-        end
-        return true, dist
-    end
+		local topBar = Instance.new("Frame")
+		topBar.Size = UDim2.new(1, 0, 0, 28)
+		topBar.BackgroundColor3 = Color3.fromRGB(24, 26, 33)
+		topBar.BorderSizePixel = 0
+		topBar.Parent = frame
+		Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 8)
 
-    local function computeEvadeVector(centerPos, dirVec)
-        local hrp = getHRP()
-        if not hrp then return Vector3.new(1, 0, 0) end
-        local away = Vector3.new(hrp.Position.X - centerPos.X, 0, hrp.Position.Z - centerPos.Z)
-        if dirVec and typeof(dirVec) == "Vector3" and Vector3.new(dirVec.X, 0, dirVec.Z).Magnitude > 0.05 then
-            local fwd = Vector3.new(dirVec.X, 0, dirVec.Z).Unit
-            local right = Vector3.new(-fwd.Z, 0, fwd.X)
-            return (away:Dot(right) >= 0) and right or -right
-        end
-        return (away.Magnitude > 0.1) and away.Unit or Vector3.new(1, 0, 0)
-    end
+		local title = Instance.new("TextLabel")
+		title.BackgroundTransparency = 1
+		title.Position = UDim2.fromOffset(10, 0)
+		title.Size = UDim2.new(0.6, 0, 1, 0)
+		title.Font = Enum.Font.GothamBold
+		title.Text = "PARRY TELEMETRY · ELDFORGE"
+		title.TextSize = 11
+		title.TextColor3 = Color3.fromRGB(230, 234, 244)
+		title.TextXAlignment = Enum.TextXAlignment.Left
+		title.Parent = topBar
 
-    -- ========================================================================
-    -- EXECUTE BLOCK / PARRY / DODGE / SMART EVADE
-    -- ========================================================================
-    local function faceModelXZ(attacker)
-        if not S.parry.faceAttacker or not attacker then return end
-        local hrp = getHRP()
-        local aPos = getModelPos(attacker)
-        if not hrp or not aPos then return end
-        local lookAt = Vector3.new(aPos.X, hrp.Position.Y, aPos.Z)
-        if (lookAt - hrp.Position).Magnitude > 0.2 then
-            pcall(function()
-                hrp.CFrame = CFrame.lookAt(hrp.Position, lookAt)
-            end)
-        end
-    end
+		local function mkBtn(txt, xOff, w, cb)
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.fromOffset(w, 20)
+			b.Position = UDim2.new(1, xOff, 0, 4)
+			b.BackgroundColor3 = Color3.fromRGB(38, 42, 52)
+			b.BorderSizePixel = 0
+			b.Font = Enum.Font.GothamMedium
+			b.Text = txt
+			b.TextSize = 10
+			b.TextColor3 = Color3.fromRGB(215, 220, 232)
+			b.Parent = topBar
+			Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+			b.Activated:Connect(cb)
+		end
 
-    local function executeBlock(attacker, reasonTag, animIdStr)
-        local now = os.clock()
-        local minGap = S.parry.multiAttacker and 0.16 or 0.34
-        if (now - lastParryAt) < minGap then return false end
+		mkBtn("Export", -136, 44, function()
+			local ok = PE.saveLogsToFile()
+			if type(setclipboard) == "function" then
+				pcall(setclipboard, PE.exportLogsJSON())
+			end
+			notify("Parry Telemetry", ok and "Exported JSON to workspace + clipboard" or "Copied JSON to clipboard", 3)
+		end)
+		mkBtn("Reset", -88, 42, function()
+			PE.resetCalibrations()
+		end)
+		mkBtn("Clear", -42, 36, function()
+			table.clear(PE.logs)
+			PE.hudDirty = true
+		end)
 
-        local Events = getEvents()
-        if not Events or not Events.Combat then return false end
+		-- Draggable header
+		do
+			local dragging, dragStart, startPos = false, nil, nil
+			regConn(topBar.InputBegan:Connect(function(inp)
+				if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+					dragging = true
+					dragStart = inp.Position
+					startPos = frame.Position
+				end
+			end))
+			regConn(UserInputService.InputChanged:Connect(function(inp)
+				if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+					local d = inp.Position - dragStart
+					frame.Position =
+						UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+				end
+			end))
+			regConn(UserInputService.InputEnded:Connect(function(inp)
+				if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+					dragging = false
+				end
+			end))
+		end
 
-        local uid = getEquippedToolInfo()
-        if not uid then
-            uid = tostring(LocalPlayer:GetAttribute("EqWeapon") or "stone_sword")
-        end
+		statsLbl = Instance.new("TextLabel")
+		statsLbl.Position = UDim2.fromOffset(10, 31)
+		statsLbl.Size = UDim2.new(1, -20, 0, 18)
+		statsLbl.BackgroundTransparency = 1
+		statsLbl.Font = Enum.Font.Code
+		statsLbl.TextSize = 11
+		statsLbl.TextColor3 = Color3.fromRGB(163, 230, 53)
+		statsLbl.TextXAlignment = Enum.TextXAlignment.Left
+		statsLbl.Text = "Blk:0  PerfB:0  Dodg:0  PerfD:0  Cal:0"
+		statsLbl.Parent = frame
 
-        faceModelXZ(attacker)
-        lastParryAt = now
-        parryReleaseTok = parryReleaseTok + 1
-        local myTok = parryReleaseTok
-        lastTriggeredId = animIdStr
-        lastTriggeredClock = now
+		logLinesFrame = Instance.new("ScrollingFrame")
+		logLinesFrame.Position = UDim2.fromOffset(8, 52)
+		logLinesFrame.Size = UDim2.new(1, -16, 1, -60)
+		logLinesFrame.BackgroundColor3 = Color3.fromRGB(12, 13, 16)
+		logLinesFrame.BorderSizePixel = 0
+		logLinesFrame.ScrollBarThickness = 3
+		logLinesFrame.CanvasSize = UDim2.fromOffset(0, 0)
+		logLinesFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		logLinesFrame.Parent = frame
+		Instance.new("UICorner", logLinesFrame).CornerRadius = UDim.new(0, 5)
+		local lay = Instance.new("UIListLayout", logLinesFrame)
+		lay.Padding = UDim.new(0, 2)
 
-        pcall(function()
-            Events.Combat:Fire({ action = "block", content = uid, args = { toggle = true } })
-        end)
+		for i = 1, 14 do
+			local r = Instance.new("TextLabel")
+			r.Size = UDim2.new(1, -6, 0, 15)
+			r.BackgroundTransparency = 1
+			r.Font = Enum.Font.Code
+			r.TextSize = 10
+			r.TextColor3 = Color3.fromRGB(205, 210, 224)
+			r.TextXAlignment = Enum.TextXAlignment.Left
+			r.TextTruncate = Enum.TextTruncate.AtEnd
+			r.Text = ""
+			r.Parent = logLinesFrame
+			rowLabels[i] = r
+		end
 
-        if LocalPlayer:GetAttribute("FS_Summoned") == true then
-            local addonIn = getAddonRemote("AddonInput")
-            if addonIn then pcall(function() addonIn:FireServer("Spirit", "block") end) end
-        end
+		parryHudGui = sg
+		return sg
+	end
 
-        PE.recordOutcome(animIdStr, "BLOCK")
-        PE.pushLog("PARRY", attacker and attacker.Name or "Unknown", reasonTag or "Attack", ("uid=%s"):format(uid))
+	regCleanup(function()
+		if parryHudGui then
+			pcall(function()
+				parryHudGui:Destroy()
+			end)
+		end
+	end)
 
-        local holdSec = math.clamp((tonumber(S.parry.holdMs) or 145) / 1000, 0.08, 0.45)
-        task.delay(holdSec, function()
-            if not isAliveEpoch() or parryReleaseTok ~= myTok then return end
-            pcall(function()
-                Events.Combat:Fire({ action = "block", content = uid, args = { toggle = false } })
-            end)
-        end)
-        return true
-    end
-
-    local function executeDodge(attacker, reasonTag, evadeVec)
-        local now = os.clock()
-        if (now - lastDodgeAt) < 0.38 then return false end
-        local Events = getEvents()
-        if not Events or not Events.Server then return false end
-
-        local hrp = getHRP()
-        if hrp and evadeVec and S.parry.smartEvade then
-            local flat = Vector3.new(evadeVec.X, 0, evadeVec.Z)
-            if flat.Magnitude > 0.05 then
-                pcall(function()
-                    hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flat.Unit)
-                end)
-            end
-        end
-
-        lastDodgeAt = now
-        pcall(function()
-            Events.Server:Fire("CombatServer", "Dash", {})
-        end)
-        -- Safe micro step outside AoE when Smart Evade is active and vector provided
-        if hrp and evadeVec and S.parry.smartEvade then
-            pcall(function()
-                hrp.CFrame = hrp.CFrame + evadeVec.Unit * 6.5
-            end)
-        end
-
-        PE.recordOutcome(nil, "DODGE")
-        PE.pushLog("DODGE", attacker and attacker.Name or "AoE", reasonTag or "Evade", "Dash+Evade")
-        return true
-    end
-
-    local function respondToThreat(attacker, srcName, isHeavy, animIdStr, evadeVec)
-        if not S.parry.enabled or not isLocalAlive() then return end
-        local mode = S.parry.mode
-        local onBlockCd = (os.clock() - lastParryAt) < 0.28
-
-        if mode == "Dodge Only" then
-            executeDodge(attacker, srcName, evadeVec)
-        elseif mode == "Block Then Dodge" then
-            if onBlockCd or isHeavy then
-                executeDodge(attacker, srcName, evadeVec)
-            else
-                executeBlock(attacker, srcName, animIdStr)
-            end
-        elseif mode == "Smart (Cue+Evade)" then
-            if isHeavy and (evadeVec or S.parry.smartEvade) then
-                executeDodge(attacker, srcName, evadeVec)
-            else
-                executeBlock(attacker, srcName, animIdStr)
-            end
-        else -- "Block & Perfect"
-            executeBlock(attacker, srcName, animIdStr)
-        end
-    end
-
-    -- Schedule trigger respecting ping compensation, timing offset & reaction delay
-    local function scheduleDefensiveResponse(attacker, srcName, windupSec, isHeavy, animIdStr, maxRange, evadeVec)
-        if not S.parry.enabled then return end
-        local ping = S.parry.pingComp and getPingSec() or 0
-        local offset = tonumber(S.parry.timingOffset) or 0
-        local react = tonumber(S.parry.reactionDelay) or 0
-        -- Eldforge Perfect Block window is 0.15s before hit; trigger slightly inside active window
-        local waitSec = math.max(0, (windupSec or 0) - 0.07 - (ping * 0.65) + offset + react)
-
-        if S.parry.visualizer and attacker then
-            local aPos = getModelPos(attacker)
-            if aPos then
-                spawnTelegraphBox(CFrame.new(aPos), Vector3.new(10, 4, 10), isHeavy and Color3.fromRGB(249, 115, 22) or Color3.fromRGB(239, 68, 68), math.clamp(waitSec + 0.25, 0.2, 1.5), "Ball")
-            end
-        end
-
-        if waitSec <= 0.025 then
-            local inRange = isIncomingThreat(attacker, maxRange, S.parry.hitboxCheck)
-            if inRange then
-                respondToThreat(attacker, srcName, isHeavy, animIdStr, evadeVec)
-            end
-            return
-        end
-
-        task.delay(waitSec, function()
-            if not isAliveEpoch() or not S.parry.enabled then return end
-            if attacker and attacker.Parent then
-                if attacker.Parent == Workspace:FindFirstChild("Mobs") and not isMobAlive(attacker) then return end
-            end
-            local inRange = isIncomingThreat(attacker, maxRange, S.parry.hitboxCheck)
-            if inRange then
-                respondToThreat(attacker, srcName, isHeavy, animIdStr, evadeVec)
-            end
-        end)
-    end
-
-    -- ========================================================================
-    -- LAYER 1: ANIMATOR.ANIMATIONPLAYED + MOBFX MARKERS HOOK
-    -- ========================================================================
-    local function attachTrack(model, track, isPlayer)
-        if hookedTracks[track] then return end
-        hookedTracks[track] = true
-        if isPlayer and S.parry.ignorePlayers then return end
-        if (not isPlayer) and S.parry.ignoreMobs then return end
-
-        local animIdStr = track.Animation and PE.extractAnimDigits(track.Animation.AnimationId)
-        local entry = animIdStr and PE.animDb[animIdStr] or nil
-        local firedForTrack = false
-
-        local conns = {}
-        -- Listen directly to MobFx strike markers (zero-latency hit cue!)
-        for markerName in pairs(PE.STRIKE_MARKERS) do
-            table.insert(conns, track:GetMarkerReachedSignal(markerName):Connect(function()
-                if firedForTrack or not S.parry.enabled or not isAliveEpoch() then return end
-                local inRange = isIncomingThreat(model, S.parry.range, S.parry.hitboxCheck)
-                if inRange then
-                    firedForTrack = true
-                    respondToThreat(model, (entry and entry.name or "Marker") .. ":" .. markerName, entry and entry.isHeavy or false, animIdStr)
-                end
-            end))
-        end
-
-        -- Early telegraph markers schedule preemptive block right before impact
-        for markerName in pairs(PE.TELEGRAPH_MARKERS) do
-            table.insert(conns, track:GetMarkerReachedSignal(markerName):Connect(function()
-                if firedForTrack or not S.parry.enabled or not isAliveEpoch() then return end
-                local len = (track.Length > 0.05) and track.Length or (entry and entry.defaultLen or 0.9)
-                local rem = math.max(0.08, (len - track.TimePosition) * 0.55)
-                if S.parry.verboseLog then
-                    PE.pushLog("CUE", model.Name, markerName, ("est=%.0fms"):format(rem * 1000))
-                end
-                scheduleDefensiveResponse(model, "Cue:" .. markerName, rem, true, animIdStr, S.parry.range)
-            end))
-        end
-
-        -- Fallback fraction timer if animDb entry exists & marker doesn't fire first
-        if entry then
-            task.spawn(function()
-                local len = track.Length
-                if len <= 0.05 then
-                    task.wait(0.04)
-                    len = track.Length
-                end
-                if len <= 0.05 then len = entry.defaultLen or 0.72 end
-                local frac = PE.learned[animIdStr] or entry.hitFrac or 0.45
-                local targetTime = math.max(0.04, (len * frac) - track.TimePosition)
-                local delayT = math.max(0, targetTime - 0.07 - (S.parry.pingComp and getPingSec() * 0.65 or 0) + (tonumber(S.parry.timingOffset) or 0))
-                task.wait(delayT)
-                if firedForTrack or not isAliveEpoch() or not track.IsPlaying or not S.parry.enabled then return end
-                local inRange = isIncomingThreat(model, S.parry.range, S.parry.hitboxCheck)
-                if inRange then
-                    firedForTrack = true
-                    respondToThreat(model, entry.name, entry.isHeavy, animIdStr)
-                end
-            end)
-        end
-
-        table.insert(conns, track.Stopped:Connect(function()
-            hookedTracks[track] = nil
-            for _, c in ipairs(conns) do
-                pcall(function() c:Disconnect() end)
-            end
-        end))
-    end
-
-    local function hookCombatModel(model, isPlayer)
-        if not model or not model:IsA("Model") or model == getChar() then return end
-        if model.Name:sub(1, 8) == "Hurtbox_" then return end
-
-        local function bindAnimator(animator)
-            if not animator or hookedAnimators[animator] then return end
-            hookedAnimators[animator] = true
-            regConn(animator.AnimationPlayed:Connect(function(tr)
-                attachTrack(model, tr, isPlayer)
-            end))
-        end
-
-        local existing = model:FindFirstChildOfClass("Animator") or model:FindFirstChildWhichIsA("Animator", true)
-        if existing then bindAnimator(existing) end
-        regConn(model.DescendantAdded:Connect(function(d)
-            if d:IsA("Animator") then bindAnimator(d) end
-        end))
-
-        -- Layer 3B: Boss MobCastAt attribute watcher
-        if not isPlayer and not hookedBosses[model] then
-            hookedBosses[model] = true
-            regConn(model:GetAttributeChangedSignal("MobCastAt"):Connect(function()
-                if not S.parry.enabled or not isAliveEpoch() then return end
-                local mt = tostring(model:GetAttribute("MobType") or model.Name)
-                local key = tostring(model:GetAttribute("MobCastKey") or "Skill")
-                local cueTbl = PE.BOSS_CUE_KEYS and PE.BOSS_CUE_KEYS[mt]
-                local isCue = cueTbl and cueTbl[key] == true
-                local inRange = isIncomingThreat(model, (S.parry.range or 26) + 12, false)
-                if inRange then
-                    if S.parry.verboseLog or isCue then
-                        PE.pushLog("CAST", mt, key, isCue and "Heavy Cue" or "Skill Cast")
-                    end
-                    scheduleDefensiveResponse(model, mt .. ":" .. key, isCue and 0.42 or 0.30, isCue, nil, (S.parry.range or 26) + 12, computeEvadeVector(getModelPos(model) or Vector3.zero))
-                end
-            end))
-        end
-    end
-
-    local function initModelHooks()
-        local mobs = Workspace:FindFirstChild("Mobs")
-        if mobs then
-            for _, m in ipairs(mobs:GetChildren()) do hookCombatModel(m, false) end
-            regConn(mobs.ChildAdded:Connect(function(m)
-                task.wait(0.05)
-                if isAliveEpoch() then hookCombatModel(m, false) end
-            end))
-        end
-        local chars = Workspace:FindFirstChild("Characters")
-        if chars then
-            for _, c in ipairs(chars:GetChildren()) do hookCombatModel(c, true) end
-            regConn(chars.ChildAdded:Connect(function(c)
-                task.wait(0.05)
-                if isAliveEpoch() then hookCombatModel(c, true) end
-            end))
-        end
-    end
-    initModelHooks()
-
-    -- ========================================================================
-    -- LAYER 2: ATTACKSTATE REPLICATION WATCHER + PROJECTILE SCANNER
-    -- ========================================================================
-    local seenWindups = {}
-    spawnLoop("ParryRepWatcher", function()
-        if not S.parry.enabled or not isLocalAlive() then
-            task.wait(0.12)
-            return
-        end
-        local hrp = getHRP()
-        local myPos = hrp and hrp.Position
-        local srvNow = Workspace:GetServerTimeNow()
-        local reps = shared and shared.replications
-
-        if myPos and type(reps) == "table" then
-            for profKey, prof in pairs(reps) do
-                if type(prof) == "table" and prof.data and prof.instance ~= getChar() then
-                    local endsAt = tonumber(prof.data["combat.attackWindupEndsAt"]) or 0
-                    local startedAt = tonumber(prof.data["combat.attackStartedAt"]) or 0
-                    if endsAt > srvNow and (endsAt - srvNow) <= 0.22 and seenWindups[profKey] ~= startedAt then
-                        local model = prof.instance
-                        if typeof(model) == "Instance" and model:IsA("Model") then
-                            local isPlr = Players:GetPlayerFromCharacter(model) ~= nil
-                            if (isPlr and not S.parry.ignorePlayers) or ((not isPlr) and not S.parry.ignoreMobs) then
-                                if isIncomingThreat(model, S.parry.range, S.parry.hitboxCheck) then
-                                    seenWindups[profKey] = startedAt
-                                    scheduleDefensiveResponse(model, "Windup", math.max(0.02, endsAt - srvNow), false, nil, S.parry.range)
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        -- Layer 4: Fast projectile watcher in EldforgeAddonsFX
-        local fxFolder = Workspace:FindFirstChild("EldforgeAddonsFX")
-        if fxFolder and myPos then
-            for _, obj in ipairs(fxFolder:GetChildren()) do
-                if obj:IsA("BasePart") then
-                    local vel = obj.AssemblyLinearVelocity
-                    if vel.Magnitude > 18 then
-                        local toMe = myPos - obj.Position
-                        local d = toMe.Magnitude
-                        if d <= 28 and toMe.Magnitude > 0.1 and vel.Unit:Dot(toMe.Unit) > 0.72 then
-                            local eta = d / vel.Magnitude
-                            if eta <= 0.24 then
-                                respondToThreat(obj, "Projectile", false, nil, computeEvadeVector(obj.Position, vel))
-                                break
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        task.wait(0.04)
-    end)
-
-    -- ========================================================================
-    -- LAYER 3A: EVENTS.CLIENT & ADDONFX BOSS TELEGRAPH / OUTCOME HOOKS
-    -- ========================================================================
-    do
-        local Events = getEvents()
-        if Events and Events.Client then
-            pcall(function()
-                regConn(Events.Client:Connect(function(kind, path)
-                    if not isAliveEpoch() then return end
-                    if kind == "Effects" and type(path) == "string" then
-                        if path:find("PerfectBlock", 1, true) then
-                            local frac = nil
-                            if lastTriggeredId and PE.animDb[lastTriggeredId] and (os.clock() - lastTriggeredClock) < 1.5 then
-                                frac = PE.animDb[lastTriggeredId].hitFrac
-                            end
-                            PE.recordOutcome(lastTriggeredId, "PERFECT_BLOCK", frac)
-                            PE.pushLog("PERF-B", "LocalPlayer", "Perfect Block!", "Triggered within 0.15s")
-                        elseif path:find("PerfectDodge", 1, true) then
-                            PE.recordOutcome(nil, "PERFECT_DODGE")
-                            PE.pushLog("PERF-D", "LocalPlayer", "Perfect Dodge!", "Triggered within 0.20s")
-                        elseif path:find("BreakBlock", 1, true) then
-                            PE.recordOutcome(lastTriggeredId, "MISS")
-                            PE.pushLog("BREAK", "LocalPlayer", "Guard Broken", "Durability depleted")
-                        end
-                    end
-                end))
-            end)
-        end
-
-        local addonFx = getAddonRemote("AddonFx")
-        if addonFx and addonFx:IsA("RemoteEvent") then
-            regConn(addonFx.OnClientEvent:Connect(function(kind, actor, sub, tbl)
-                if not isAliveEpoch() then return end
-                if kind == "Skill" and actor == "Boss" and type(tbl) == "table" then
-                    local hrp = getHRP()
-                    if not hrp then return end
-                    local center = tbl.pos or tbl.center or tbl.origin or (typeof(tbl.model) == "Instance" and getModelPos(tbl.model))
-                    local radius = tonumber(tbl.radius or tbl.range or 18) or 18
-                    local warnTime = tonumber(tbl.time or tbl.duration or tbl.delay or 0.75) or 0.75
-                    local dir = tbl.dir or tbl.look
-
-                    if typeof(center) == "Vector3" then
-                        if S.parry.visualizer then
-                            if sub == "warn_line" then
-                                local len = tonumber(tbl.len or tbl.range or 30) or 30
-                                local w = tonumber(tbl.width or 8) or 8
-                                local fwd = (typeof(dir) == "Vector3" and dir.Magnitude > 0.01) and dir.Unit or Vector3.new(0, 0, -1)
-                                spawnTelegraphBox(CFrame.lookAt(center + fwd * (len * 0.5), center + fwd * len), Vector3.new(w, 2, len), Color3.fromRGB(249, 115, 22), warnTime)
-                            else
-                                spawnTelegraphBox(CFrame.new(center), Vector3.new(radius * 2, 2.5, radius * 2), Color3.fromRGB(248, 113, 113), warnTime, "Cylinder")
-                            end
-                        end
-
-                        if S.parry.enabled then
-                            local flatD = Vector3.new(hrp.Position.X - center.X, 0, hrp.Position.Z - center.Z).Magnitude
-                            if flatD <= (radius + 6) then
-                                local evadeV = computeEvadeVector(center, dir)
-                                if S.parry.verboseLog then
-                                    PE.pushLog("TELE", tostring(tbl.name or sub), ("%s r=%.0f"):format(tostring(sub), radius), ("%.2fs"):format(warnTime))
-                                end
-                                scheduleDefensiveResponse(tbl.model, "BossWarn:" .. tostring(sub), warnTime * 0.78, true, nil, radius + 16, evadeV)
-                            end
-                        end
-                    end
-                end
-            end))
-        end
-    end
-
-    -- ========================================================================
-    -- AUTO POWERCLASH & AUTO QTEKIT SOLVER
-    -- ========================================================================
-    spawnLoop("AutoClash", function()
-        if not S.parry.autoClash or not isLocalAlive() then
-            task.wait(0.25)
-            return
-        end
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        local pcGui = pg and pg:FindFirstChild("PowerClashUI")
-        local char = getChar()
-        local isClashing = (pcGui and pcGui.Enabled == true) or (char and char:GetAttribute("PowerClash") == true)
-        if isClashing then
-            local rem = ReplicatedStorage:FindFirstChild("PowerClashRemote")
-            if rem then
-                pcall(function() rem:FireServer("Mash") end)
-                PE.hudDirty = true
-            end
-            local rate = math.clamp(tonumber(S.parry.clashRate) or 24, 5, 45)
-            task.wait(1 / rate)
-        else
-            task.wait(0.15)
-        end
-    end)
-
-    -- Wrap RojoClient.QteKit.Run cleanly + restore on Unload
-    do
-        local rc = LocalPlayer.PlayerScripts:FindFirstChild("RojoClient")
-        local qteMod = rc and rc:FindFirstChild("QteKit")
-        if qteMod then
-            local ok, QteKit = pcall(require, qteMod)
-            if ok and type(QteKit) == "table" and type(QteKit.Run) == "function" then
-                local origRun = QteKit.Run
-                QteKit.Run = function(opts)
-                    if not isAliveEpoch() or not S.parry.autoQte then
-                        return origRun(opts)
-                    end
-                    local cnt = (type(opts) == "table" and tonumber(opts.Count)) or 3
-                    PE.pushLog("QTE", "QteKit", type(opts) == "table" and tostring(opts.Title or "Prompt") or "Prompt", ("Auto x%d"):format(cnt))
-                    if S.parry.qteInstant then
-                        if type(opts) == "table" and type(opts.OnStep) == "function" then
-                            for i = 1, cnt do
-                                pcall(opts.OnStep, i, true)
-                                task.wait(0.06)
-                            end
-                        else
-                            task.wait(0.15)
-                        end
-                        return true
-                    end
-                    -- Realistic fallback: let QteKit show briefly then solve step callbacks
-                    return origRun(opts)
-                end
-                regCleanup(function()
-                    pcall(function() QteKit.Run = origRun end)
-                end)
-            end
-        end
-    end
-
-    -- ========================================================================
-    -- FLOATING DRAGGABLE MILLISECOND COMBAT LOG HUD (BeverlyParryHud)
-    -- ========================================================================
-    local parryHudGui, statsLbl, logLinesFrame, rowLabels = nil, nil, nil, {}
-    local function ensureParryHud()
-        if parryHudGui and parryHudGui.Parent then return parryHudGui end
-        local parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
-        local sg = Instance.new("ScreenGui")
-        sg.Name = "BeverlyParryHud"
-        sg.ResetOnSpawn = false
-        sg.IgnoreGuiInset = true
-        sg.DisplayOrder = 45
-        sg.Enabled = (S.parry.logHud == true)
-        sg:SetAttribute("BeverlyHubOwner", "Eldforge")
-        sg.Parent = parent
-
-        local frame = Instance.new("Frame")
-        frame.Name = "Main"
-        frame.Size = UDim2.fromOffset(390, 225)
-        frame.Position = UDim2.new(0, 18, 0.5, -110)
-        frame.BackgroundColor3 = Color3.fromRGB(16, 17, 21)
-        frame.BackgroundTransparency = 0.08
-        frame.BorderSizePixel = 0
-        frame.Parent = sg
-        Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-        local stroke = Instance.new("UIStroke", frame)
-        stroke.Color = Color3.fromRGB(52, 56, 68)
-        stroke.Thickness = 1
-
-        local topBar = Instance.new("Frame")
-        topBar.Size = UDim2.new(1, 0, 0, 28)
-        topBar.BackgroundColor3 = Color3.fromRGB(24, 26, 33)
-        topBar.BorderSizePixel = 0
-        topBar.Parent = frame
-        Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 8)
-
-        local title = Instance.new("TextLabel")
-        title.BackgroundTransparency = 1
-        title.Position = UDim2.fromOffset(10, 0)
-        title.Size = UDim2.new(0.6, 0, 1, 0)
-        title.Font = Enum.Font.GothamBold
-        title.Text = "PARRY TELEMETRY · ELDFORGE"
-        title.TextSize = 11
-        title.TextColor3 = Color3.fromRGB(230, 234, 244)
-        title.TextXAlignment = Enum.TextXAlignment.Left
-        title.Parent = topBar
-
-        local function mkBtn(txt, xOff, w, cb)
-            local b = Instance.new("TextButton")
-            b.Size = UDim2.fromOffset(w, 20)
-            b.Position = UDim2.new(1, xOff, 0, 4)
-            b.BackgroundColor3 = Color3.fromRGB(38, 42, 52)
-            b.BorderSizePixel = 0
-            b.Font = Enum.Font.GothamMedium
-            b.Text = txt
-            b.TextSize = 10
-            b.TextColor3 = Color3.fromRGB(215, 220, 232)
-            b.Parent = topBar
-            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-            b.Activated:Connect(cb)
-        end
-
-        mkBtn("Export", -136, 44, function()
-            local ok = PE.saveLogsToFile()
-            if type(setclipboard) == "function" then pcall(setclipboard, PE.exportLogsJSON()) end
-            notify("Parry Telemetry", ok and "Exported JSON to workspace + clipboard" or "Copied JSON to clipboard", 3)
-        end)
-        mkBtn("Reset", -88, 42, function() PE.resetCalibrations() end)
-        mkBtn("Clear", -42, 36, function()
-            table.clear(PE.logs)
-            PE.hudDirty = true
-        end)
-
-        -- Draggable header
-        do
-            local dragging, dragStart, startPos = false, nil, nil
-            regConn(topBar.InputBegan:Connect(function(inp)
-                if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-                    dragging = true; dragStart = inp.Position; startPos = frame.Position
-                end
-            end))
-            regConn(UserInputService.InputChanged:Connect(function(inp)
-                if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
-                    local d = inp.Position - dragStart
-                    frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-                end
-            end))
-            regConn(UserInputService.InputEnded:Connect(function(inp)
-                if inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
-            end))
-        end
-
-        statsLbl = Instance.new("TextLabel")
-        statsLbl.Position = UDim2.fromOffset(10, 31)
-        statsLbl.Size = UDim2.new(1, -20, 0, 18)
-        statsLbl.BackgroundTransparency = 1
-        statsLbl.Font = Enum.Font.Code
-        statsLbl.TextSize = 11
-        statsLbl.TextColor3 = Color3.fromRGB(163, 230, 53)
-        statsLbl.TextXAlignment = Enum.TextXAlignment.Left
-        statsLbl.Text = "Blk:0  PerfB:0  Dodg:0  PerfD:0  Cal:0"
-        statsLbl.Parent = frame
-
-        logLinesFrame = Instance.new("ScrollingFrame")
-        logLinesFrame.Position = UDim2.fromOffset(8, 52)
-        logLinesFrame.Size = UDim2.new(1, -16, 1, -60)
-        logLinesFrame.BackgroundColor3 = Color3.fromRGB(12, 13, 16)
-        logLinesFrame.BorderSizePixel = 0
-        logLinesFrame.ScrollBarThickness = 3
-        logLinesFrame.CanvasSize = UDim2.fromOffset(0, 0)
-        logLinesFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        logLinesFrame.Parent = frame
-        Instance.new("UICorner", logLinesFrame).CornerRadius = UDim.new(0, 5)
-        local lay = Instance.new("UIListLayout", logLinesFrame)
-        lay.Padding = UDim.new(0, 2)
-
-        for i = 1, 14 do
-            local r = Instance.new("TextLabel")
-            r.Size = UDim2.new(1, -6, 0, 15)
-            r.BackgroundTransparency = 1
-            r.Font = Enum.Font.Code
-            r.TextSize = 10
-            r.TextColor3 = Color3.fromRGB(205, 210, 224)
-            r.TextXAlignment = Enum.TextXAlignment.Left
-            r.TextTruncate = Enum.TextTruncate.AtEnd
-            r.Text = ""
-            r.Parent = logLinesFrame
-            rowLabels[i] = r
-        end
-
-        parryHudGui = sg
-        return sg
-    end
-
-    regCleanup(function()
-        if parryHudGui then pcall(function() parryHudGui:Destroy() end) end
-    end)
-
-    spawnLoop("ParryHudSync", function()
-        if S.parry.logHud then
-            local hud = ensureParryHud()
-            hud.Enabled = true
-            if PE.hudDirty then
-                PE.hudDirty = false
-                if statsLbl then
-                    statsLbl.Text = ("Blk:%d  PerfB:%d  Dodg:%d  PerfD:%d  Cal:%d  Anims:%d")
-                        :format(PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges, PE.learnedCount, PE.catalogCount)
-                end
-                for i, lbl in ipairs(rowLabels) do
-                    local entry = PE.logs[i]
-                    lbl.Text = entry and PE.formatLogLine(entry) or ""
-                    if entry then
-                        if entry.kind == "PERF-B" or entry.kind == "PERF-D" then
-                            lbl.TextColor3 = Color3.fromRGB(163, 230, 53)
-                        elseif entry.kind == "BREAK" then
-                            lbl.TextColor3 = Color3.fromRGB(248, 113, 113)
-                        elseif entry.kind == "TELE" or entry.kind == "CAST" then
-                            lbl.TextColor3 = Color3.fromRGB(251, 191, 36)
-                        else
-                            lbl.TextColor3 = Color3.fromRGB(205, 210, 224)
-                        end
-                    end
-                end
-            end
-        elseif parryHudGui and parryHudGui.Parent then
-            parryHudGui.Enabled = false
-        end
-        PE.flushCalibrations(false)
-        task.wait(0.12)
-    end)
+	spawnLoop("ParryHudSync", function()
+		if S.parry.logHud then
+			local hud = ensureParryHud()
+			hud.Enabled = true
+			if PE.hudDirty then
+				PE.hudDirty = false
+				if statsLbl then
+					statsLbl.Text = ("Blk:%d  PerfB:%d  Dodg:%d  PerfD:%d  Cal:%d  Anims:%d"):format(
+						PE.totalBlocks,
+						PE.perfectBlocks,
+						PE.totalDodges,
+						PE.perfectDodges,
+						PE.learnedCount,
+						PE.catalogCount
+					)
+				end
+				for i, lbl in ipairs(rowLabels) do
+					local entry = PE.logs[#PE.logs - i + 1]
+					lbl.Text = entry and PE.formatLogLine(entry) or ""
+					if entry then
+						if entry.kind == "PERF-B" or entry.kind == "PERF-D" then
+							lbl.TextColor3 = Color3.fromRGB(163, 230, 53)
+						elseif entry.kind == "BREAK" then
+							lbl.TextColor3 = Color3.fromRGB(248, 113, 113)
+						elseif entry.kind == "TELE" or entry.kind == "CAST" then
+							lbl.TextColor3 = Color3.fromRGB(251, 191, 36)
+						else
+							lbl.TextColor3 = Color3.fromRGB(205, 210, 224)
+						end
+					end
+				end
+			end
+		elseif parryHudGui and parryHudGui.Parent then
+			parryHudGui.Enabled = false
+		end
+		PE.flushCalibrations(false)
+		task.wait(0.12)
+	end)
 end
 
 -- ============================================================================
@@ -4612,15 +5272,22 @@ do
     local function ensureNamecallHook()
         _G.__BeverlyMovementReportState = function()
             local movement = EldforgeHub.Combat and EldforgeHub.Combat.movement
-            local automatic = S.farm.movementGuard and movement and os.clock() < (movement.guardUntil or 0)
+            local glide = type(EldforgeHub.isMoveActive)=="function" and EldforgeHub.isMoveActive() or false
+            local flight = S.player.flyEnabled == true
+            local farmWindow = movement and os.clock() < (movement.guardUntil or 0) or false
+            local automatic = S.farm.movementGuard and (glide or flight or farmWindow)
+            local stats = _G.__BeverlyMovementReportStats
+            if stats then
+                stats.scope = S.player.acReportGuard and "manual" or (automatic and (glide and "glide" or flight and "flight" or "farm-grace") or "inactive")
+            end
             return isAliveEpoch() and (S.player.acReportGuard or automatic)
         end
         if type(filtergc) ~= "function" or type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then return false end
-        if _G.__BeverlyMovementReportHookVersion ~= 2 then
+        if _G.__BeverlyMovementReportHookVersion ~= 4 then
             for fn in pairs(_G.__BeverlyMovementReportHooks or {}) do pcall(restorefunction, fn) end
             _G.__BeverlyMovementReportHooks = {}
             if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.installed = {} end
-            _G.__BeverlyMovementReportHookVersion = 2
+            _G.__BeverlyMovementReportHookVersion = 4
         end
         _G.__BeverlyMovementReportHooks = _G.__BeverlyMovementReportHooks or {}
         _G.__BeverlyMovementReportStats = _G.__BeverlyMovementReportStats or { blocked = 0, byScript = {}, installed = {} }
@@ -4631,6 +5298,11 @@ do
             { "report", "StandStillK2511p", "report" },
             { "skipChar", "StandStillK2511p", "skip" },
             { "report", "WeaponFloatGuardK2511j", "weapon" },
+            -- Verified DriftGuard paths: skip prevents the local velocity latch; reports are local-character scoped.
+            { "skipChar", "DriftGuardK2511j", "character-skip" },
+            { "report", "DriftGuardK2511j", "character-report" },
+            { "reportStuck", "DriftGuardK2511j", "character-report" },
+            { "reportGhost", "DriftGuardK2511j", "character-report" },
         }) do
             local name, guardName, mode = entry[1], entry[2], entry[3]
             local ok, err = pcall(function()
@@ -4640,11 +5312,18 @@ do
                         original = hookfunction(fn, function(...)
                             local state = _G.__BeverlyMovementReportState
                             local owner = mode == "weapon" and select(1, ...) or nil
-                            if type(state) == "function" and state() and (mode ~= "weapon" or owner == LocalPlayer) then
+                            local characterScoped = mode == "character-skip" or mode == "character-report"
+                            local currentChar = LocalPlayer.Character
+                            local ownCharacter = not characterScoped or (currentChar ~= nil and select(1, ...) == currentChar)
+                            if type(state) == "function" and state() and ownCharacter and (mode ~= "weapon" or owner == LocalPlayer) then
                                 stats.blocked = stats.blocked + 1
                                 local key = guardName .. "/" .. name
                                 stats.byScript[key] = (stats.byScript[key] or 0) + 1
-                                if mode == "skip" then return true end
+                                if mode == "skip" or mode == "character-skip" then
+                                    stats.pullChecksBypassed = (stats.pullChecksBypassed or 0) + 1
+                                    return true
+                                end
+                                stats.reportsSuppressed = (stats.reportsSuppressed or 0) + 1
                                 return nil
                             end
                             if type(original) == "function" then return original(...) end
@@ -4662,8 +5341,14 @@ do
             end)
             if not ok then stats.lastError = tostring(err) end
         end
+        stats.advancedReady = stats.installed["DriftGuardK2511j/skipChar"] == true
+            and stats.installed["DriftGuardK2511j/report"] == true
+            and stats.installed["DriftGuardK2511j/reportStuck"] == true
+            and stats.installed["DriftGuardK2511j/reportGhost"] == true
+        stats.lastScan = os.clock()
+        stats.ready = stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
         EldforgeHub.MovementReportStats = stats
-        return stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true
+        return stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
     end
     EldforgeHub.ensureNamecallHook = ensureNamecallHook
 
@@ -4701,6 +5386,65 @@ do
             end
         end
     end))
+
+    -- SNAPBACK PHYSICS BRIDGE: preserve the existing target path without the ground solver pushing it away.
+    local function updateSnapbackPhysicsBridge()
+        local combat=EldforgeHub.Combat
+        local movement=combat and combat.movement
+        local ownsTarget=combat and (combat.holdTarget~=nil or combat.holdCF~=nil or combat.retreatCF~=nil)
+        local active=isAliveEpoch() and S.farm.movementGuard and isLocalAlive()
+            and (S.farm.enabled or S.quests.autoStoryQuest) and ownsTarget
+            and not combat.playerGuardPaused and not S.player.flyEnabled
+            and not isMoveActive() and not (movement and movement.blocked)
+        -- Use the existing reference-counted ownership helpers; never touch another feature's owner.
+        setPhysicsHold("SnapbackGuard",active==true)
+        setNoclipOwner("SnapbackGuard",active==true)
+        local stats=_G.__BeverlyMovementReportStats
+        if stats then stats.physicsBridgeActive=active==true end
+    end
+    -- END SNAPBACK PHYSICS BRIDGE FUNCTION
+    regConn(RunService.PreSimulation:Connect(updateSnapbackPhysicsBridge))
+    regCleanup(function()
+        setPhysicsHold("SnapbackGuard",false)
+        setNoclipOwner("SnapbackGuard",false)
+        if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.physicsBridgeActive=false end
+    end)
+
+    -- Pre-arm only the identified local guard closures. No CFrame/speed/target writer is changed.
+    ensureNamecallHook()
+    function EldforgeHub.getSnapbackGuardStatus()
+        local stats=_G.__BeverlyMovementReportStats or {}
+        local active=type(_G.__BeverlyMovementReportState)=="function" and _G.__BeverlyMovementReportState() or false
+        return {version=_G.__BeverlyMovementReportHookVersion,ready=stats.ready==true,active=active,
+            scope=stats.scope,installed=stats.installed,advancedReady=stats.advancedReady==true,physicsBridgeActive=stats.physicsBridgeActive==true,
+            driftChecksBypassed=stats.byScript and stats.byScript["DriftGuardK2511j/skipChar"] or 0,
+            pullChecksBypassed=stats.pullChecksBypassed or 0,
+            reportsSuppressed=stats.reportsSuppressed or 0,lastError=stats.lastError,lastScan=stats.lastScan}
+    end
+    regConn(LocalPlayer.CharacterAdded:Connect(function()
+        task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
+    end))
+    local guardScripts = LocalPlayer:FindFirstChild("PlayerScripts")
+    guardScripts = guardScripts and guardScripts:FindFirstChild("RojoClient")
+    if guardScripts then
+        regConn(guardScripts.ChildAdded:Connect(function(child)
+            if child.Name=="MoveWatchK2611h" or child.Name=="StandStillK2511p" or child.Name=="WeaponFloatGuardK2511j" or child.Name=="DriftGuardK2511j" then
+                task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
+            end
+        end))
+    end
+    spawnLoop("SnapbackGuardRefresh",function()
+        -- No repeated GC scans once all known closures are installed.
+        local stats=EldforgeHub.MovementReportStats
+        local installed=stats and stats.installed or {}
+        if not installed["MoveWatchK2611h/send"] or not installed["StandStillK2511p/skipChar"]
+            or not installed["StandStillK2511p/report"] or not installed["WeaponFloatGuardK2511j/report"]
+            or not installed["DriftGuardK2511j/skipChar"] or not installed["DriftGuardK2511j/report"]
+            or not installed["DriftGuardK2511j/reportStuck"] or not installed["DriftGuardK2511j/reportGhost"] then
+            ensureNamecallHook()
+        end
+        task.wait(2)
+    end)
 
     -- ========================================================================
     -- 2. WALKSPEED, JUMPHEIGHT, FLIGHT, NOCLIP, STAMINA, NO DASH CD, ZOOM/FOV
@@ -5714,7 +6458,8 @@ do
 
     -- Track screen FPS smoothly for footer readout
     local curFps = 60
-    EldforgeHub.regConn(RunService.RenderStepped:Connect(function(dt)
+    if EldforgeHub.UIFpsConnection then EldforgeHub.UIFpsConnection:Disconnect() end
+    EldforgeHub.UIFpsConnection = EldforgeHub.regConn(RunService.RenderStepped:Connect(function(dt)
         if dt > 0.001 then
             curFps = curFps * 0.9 + (1 / dt) * 0.1
         end
@@ -5743,6 +6488,7 @@ do
         ToggleKeybind          = Enum.KeyCode.RightShift,
     })
     EldforgeHub.Window = Window
+    EldforgeHub.UIRevision = "compact-1"
     applyTheme(S.ui.theme)
 
     if Library.ScreenGui then
@@ -5750,41 +6496,107 @@ do
     end
     pcall(function() Window:SetScriptStatus("Running", "Initialized") end)
 
-    -- Shared multi-dropdown helper
-    local function bindMulti(box, id, text, tbl, key, keysOrder, tooltip)
-        local defMap = {}
-        for _, k in ipairs(keysOrder) do
-            if tbl[key][k] then defMap[k] = true end
+    -- Translate old toggle profiles into compact dropdowns. New-format values win.
+    local legacyIds = {
+        FarmOptions = { "FarmSkyHeal", "FarmBossRoute", "BowAutoAim", "InstaKillVis" },
+        FarmActions = { "AutoEquipWep", "AutoAttackM1", "AutoHeavy", "AutoSkills", "AutoWeaponArt", "AutoRaceSkill", "AutoSpirit" },
+        ParryAssists = { "ParryFaceAttacker", "ParryPingComp", "AutoClash", "AutoQte", "QteInstant" },
+        ParryTargets = { "ParryIgnoreMobs", "ParryIgnorePlrs" },
+        RecorderOptions = { "ParryLearnHits", "ParryLogHud", "ParryVerbose" },
+        LockAssists = { "LockCamLock", "LockFaceTarget", "LockSkillAim", "LockPredict", "LockPingComp" },
+        LockFilters = { "LockLOS", "LockIgnFriends", "LockIgnGuild" },
+        LockOverlays = { "LockHighlight", "LockReticle", "LockTracer", "LockFovCircle", "LockBanner" },
+        QuestSteps = { "AutoAcceptQ", "AutoInteractSp", "AutoTurnIn", "AutoMiniEv", "FallbackGuild" },
+        GuildTasks = { "AutoGuildBoard", "AutoAcceptPromo", "AutoBossBounty" },
+        GatherTargets = { "GatherTrees", "GatherOres", "GatherHerbs", "GatherChests", "GatherRelics" },
+        GatherTravel = { "GatherGlide", "GatherStealth" }, FishSteps = { "FishEquip", "FishCast", "FishReel" },
+        EspTargets = { "EspPlayers", "EspFarPlrs", "EspMobs", "EspBosses", "EspChests", "EspResources", "EspNPCs" },
+        EspDetails = { "EspBoxes", "EspNames", "EspHP", "EspDist", "EspTracers", "EspChams" },
+        WorldOverlays = { "BossNotifier", "RadarHud" },
+        CameraOptions = { "FullBright", "NoShake", "FovEnabled", "InfZoom" },
+        MovementOverrides = { "WsEnabled", "JhEnabled" },
+        MovementExtras = { "Noclip", "InfStam", "NoDashCd", "InstPrompt", "ClickTp", "TpDeath" },
+        PlayerProtection = { "NoFallDmg", "AntiAfk" },
+    }
+    local legacyBindings = {}
+    local function migrateCompactConfig(decoded)
+        if type(decoded) ~= "table" or type(decoded.objects) ~= "table" then return decoded end
+        local present, merged = {}, {}
+        for _, object in ipairs(decoded.objects) do present[object.idx] = true end
+        for _, object in ipairs(decoded.objects) do
+            local binding = legacyBindings[object.idx]
+            if binding and object.type == "Toggle" and not present[binding.id] then
+                local selected = merged[binding.id]
+                if not selected then
+                    selected = {}
+                    for label, active in pairs(Library.Options[binding.id].Value) do selected[label] = active end
+                    merged[binding.id] = selected
+                end
+                local active = object.value == true
+                if binding.inverse then active = not active end
+                selected[binding.label] = active or nil
+            elseif object.idx == "SafeGlide" and not present.TravelStyle then
+                table.insert(decoded.objects, { type = "Dropdown", idx = "TravelStyle", value = object.value and "Glide" or "Direct", multi = false })
+                present.TravelStyle = true
+            end
         end
-        return box:AddDropdown(id, {
-            Text    = text,
-            Values  = keysOrder,
-            Default = defMap,
-            Multi   = true,
-            Tooltip = tooltip,
-            Callback = function(valMap)
-                if type(valMap) ~= "table" then return end
-                for _, k in ipairs(keysOrder) do
-                    tbl[key][k] = (valMap[k] == true)
+        for id, selected in pairs(merged) do
+            table.insert(decoded.objects, { type = "Dropdown", idx = id, value = selected, multi = true })
+        end
+        return decoded
+    end
+    -- END COMPACT CONFIG MIGRATION
+
+    -- Compact multi-selects. BeverlyLIB expects an array for Default, a map for Value.
+    local function bindFlags(box, id, text, state, entries, tooltip)
+        local values, defaults = {}, {}
+        for _, entry in ipairs(entries) do
+            table.insert(values, entry[1])
+            local enabled = state[entry[2]] == true
+            if entry[3] then enabled = not enabled end
+            if enabled then table.insert(defaults, entry[1]) end
+        end
+        local ready = false
+        local option = box:AddDropdown(id, {
+            Text = text, Values = values, Default = defaults, Multi = true, Tooltip = tooltip,
+            Callback = function(selected)
+                if not ready or type(selected) ~= "table" then return end
+                for _, entry in ipairs(entries) do
+                    local enabled = selected[entry[1]] == true
+                    if entry[3] then enabled = not enabled end
+                    if state[entry[2]] ~= enabled then
+                        state[entry[2]] = enabled
+                        if entry[4] then entry[4](enabled) end
+                    end
                 end
             end,
         })
+        for index, oldId in ipairs(legacyIds[id] or {}) do
+            legacyBindings[oldId] = { id = id, label = entries[index][1], inverse = entries[index][3] }
+        end
+        ready = true
+        return option
+    end
+
+    local function bindMulti(box, id, text, tbl, key, keysOrder, tooltip)
+        local entries = {}
+        for _, keyName in ipairs(keysOrder) do table.insert(entries, { keyName, keyName }) end
+        return bindFlags(box, id, text, tbl[key], entries, tooltip)
     end
 
     -- Categories matching Four Blues sleek organization
     local catCombat   = Window:AddCategory("Combat")
     local catWorld    = Window:AddCategory("World")
-    local catVisuals  = Window:AddCategory("Visuals")
-    local catPlayer   = Window:AddCategory("Character")
+    local catPlayer   = Window:AddCategory("Player")
     local catSettings = Window:AddCategory("Settings")
 
     -- ========================================================================
     -- TAB 1: FARM (COMBAT -> FARM)
     -- ========================================================================
-    local tabFarm = catCombat:AddTab("Farm", "sword", "Mob & Boss Auto Farm, Weapon Rotation & InstaKill")
-    local gbFarmMain   = tabFarm:AddLeftGroupbox("Mob & Boss Farm")
-    local gbFarmAction = tabFarm:AddRightGroupbox("Combat Rotation & Skills")
-    local gbInstaKill  = tabFarm:AddRightGroupbox("InstaKill & Ownership")
+    local tabFarm = catCombat:AddTab("Farm", "sword", "Targets & attacks")
+    local gbFarmMain   = tabFarm:AddLeftGroupbox("Farm")
+    local gbFarmAction = tabFarm:AddRightGroupbox("Attacks")
+    local gbInstaKill  = tabFarm:AddRightGroupbox("InstaKill")
 
     local tgFarm = gbFarmMain:AddToggle("FarmEnabled", {
         Text = "Auto Farm", Default = S.farm.enabled,
@@ -5801,7 +6613,7 @@ do
     EldforgeHub.Toggles.FarmEnabled = tgFarm
 
     local ddFarmMode = gbFarmMain:AddDropdown("FarmMode", {
-        Text = "Target Mode",
+        Text = "Target",
         Default = S.farm.mode,
         Values = { "Nearest Mob", "Specific Mob", "Selected Zone", "Bosses Only", "Guild Hunt / Bounty" },
         Callback = function(v) S.farm.mode = v end,
@@ -5822,60 +6634,35 @@ do
     local depZone = gbFarmMain:AddDependencyBox()
     depZone:SetupDependencies({ { ddFarmMode, "Selected Zone" } })
     depZone:AddDropdown("FarmSelectedZone", {
-        Text = "Zone Filter",
+        Text = "Zone",
         Default = S.farm.selectedZone,
         Values = zoneNames,
         Callback = function(v) S.farm.selectedZone = v end,
     })
 
     gbFarmMain:AddDropdown("FarmPosMode", {
-        Text = "Attack Position",
+        Text = "Position",
         Default = S.farm.posMode,
         Values = { "Behind", "Above", "Below", "Stand Front" },
         Callback = function(v) S.farm.posMode = v end,
     })
     gbFarmMain:AddSlider("FarmDist", {
-        Text = "Offset Distance", Default = S.farm.dist, Min = 2, Max = 30, Rounding = 1, Suffix = " studs",
+        Text = "Distance", Default = S.farm.dist, Min = 2, Max = 30, Rounding = 1, Suffix = " studs",
         Callback = function(v) S.farm.dist = v end,
     })
-    gbFarmMain:AddSlider("FarmScanRange", {
-        Text = "Scan Radius", Default = S.farm.scanRange, Min = 50, Max = 2500, Rounding = 0, Suffix = " studs",
-        Callback = function(v) S.farm.scanRange = v end,
-    })
 
-    gbFarmMain:AddDivider()
-    local tgSkyHeal = gbFarmMain:AddToggle("FarmSkyHeal", {
-        Text = "Sky Retreat Heal", Default = S.farm.skyHeal,
-        Tooltip = "Glides safely into the sky when HP gets low until healed",
-        Callback = function(v) S.farm.skyHeal = v end,
-    })
-    local depSky = gbFarmMain:AddDependencyBox()
-    depSky:SetupDependencies({ { tgSkyHeal, true } })
-    depSky:AddSlider("FarmHealPct",   { Text = "Retreat Below", Default = S.farm.healPct, Min = 10, Max = 75, Rounding = 0, Suffix = "%", Callback = function(v) S.farm.healPct = v end })
-    depSky:AddSlider("FarmResumePct", { Text = "Resume Above",  Default = S.farm.resumePct, Min = 40, Max = 100, Rounding = 0, Suffix = "%", Callback = function(v) S.farm.resumePct = v end })
-
-    gbFarmMain:AddDivider()
     local bossNameList = {}
     for _, b in ipairs(ELD.BOSSES) do table.insert(bossNameList, b.name) end
-    gbFarmMain:AddToggle("FarmBossRoute", {
-        Text = "Auto Boss Route", Default = S.farm.bossRoute,
-        Tooltip = "Travels automatically to selected boss spawns when no mob in range",
-        Callback = function(v) S.farm.bossRoute = v end,
-    })
-    bindMulti(gbFarmMain, "FarmBossTargets", "Boss Route Targets", S.farm, "bossTargets", bossNameList, "Select bosses to cycle")
+    bindFlags(gbFarmAction, "FarmOptions", "Options", S.farm, { { "Heal retreat", "skyHeal" }, { "Boss route", "bossRoute" }, { "Bow aim", "bowAutoAim" }, { "Ownership colors", "instaKillVis" } })
+    bindMulti(gbFarmMain, "FarmBossTargets", "Bosses", S.farm, "bossTargets", bossNameList, "Select bosses to cycle")
 
-    local lblFarmStatus = gbFarmMain:AddLabel("Status: Idle", true)
-    gbFarmMain:AddToggle("FarmMovementGuard", {
-        Text = "Automatic Movement Report Guard", Default = S.farm.movementGuard,
-        Tooltip = "Scopes client movement-report suppression to auto movement and a short stop grace; not a server-side guarantee",
-        Callback = function(v) S.farm.movementGuard = v end,
-    })
+    local lblFarmStatus = gbFarmMain:AddLabel("Idle", true)
+    gbFarmMain:AddLabel("Movement guard · Always on", true)
 
     -- Combat Rotation Right Box
-    gbFarmAction:AddToggle("AutoEquipWep",  { Text = "Auto Equip Weapon", Default = S.farm.autoEquip, Callback = function(v) S.farm.autoEquip = v end })
-    gbFarmAction:AddToggle("AutoAttackM1",  { Text = "Auto Primary Attack", Default = S.farm.autoAttack, Callback = function(v) S.farm.autoAttack = v end })
+    bindFlags(gbFarmAction, "FarmActions", "Attacks", S.farm, { { "Equip weapon", "autoEquip" }, { "Primary", "autoAttack" }, { "Heavy", "autoHeavy" }, { "Skills", "autoSkills" }, { "Weapon art", "autoWeaponArt" }, { "Race skill", "autoRaceSkill" }, { "Spirit", "autoSpirit" } })
     local tgFastM1 = gbFarmAction:AddToggle("FastM1", {
-        Text = "Fast M1 / Rapid Fire", Default = S.farm.fastM1,
+        Text = "Fast M1", Default = S.farm.fastM1,
         Tooltip = "Pulses melee/bow/staff attacks rapidly even manually",
         Callback = function(v)
             S.farm.fastM1 = v
@@ -5883,98 +6670,61 @@ do
         end,
     })
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
-    gbFarmAction:AddSlider("FastM1Rate", { Text = "Rapid Interval", Default = S.farm.fastM1Rate, Min = 0.06, Max = 0.50, Rounding = 2, Suffix = " s", Callback = function(v) S.farm.fastM1Rate = v end })
-    gbFarmAction:AddToggle("BowAutoAim", {
-        Text = "Bow Auto Aim", Default = S.farm.bowAutoAim,
-        Tooltip = "Aims bow shots at combat targets, including when Lock-On is off",
-        Callback = function(v) S.farm.bowAutoAim = v end,
-    })
-    gbFarmAction:AddSlider("BowChargeSec", {
-        Text = "Bow Charge Duration", Default = S.farm.bowChargeSec,
-        Min = 0.45, Max = 1.50, Rounding = 2, Suffix = " s",
-        Tooltip = "Hold duration before firing; around 1.40 s reaches full charge",
-        Callback = function(v) S.farm.bowChargeSec = v end,
-    })
-    gbFarmAction:AddToggle("AutoHeavy",     { Text = "Auto Heavy / Special", Default = S.farm.autoHeavy, Callback = function(v) S.farm.autoHeavy = v end })
-    gbFarmAction:AddToggle("AutoSkills",    { Text = "Auto Class & Weapon Skills", Default = S.farm.autoSkills, Callback = function(v) S.farm.autoSkills = v end })
-    gbFarmAction:AddToggle("AutoWeaponArt", { Text = "Auto Weapon Art", Default = S.farm.autoWeaponArt, Callback = function(v) S.farm.autoWeaponArt = v end })
-    gbFarmAction:AddToggle("AutoRaceSkill", { Text = "Auto Race Skill", Default = S.farm.autoRaceSkill, Callback = function(v) S.farm.autoRaceSkill = v end })
-    gbFarmAction:AddToggle("AutoSpirit",    { Text = "Auto Forge Spirit Attack", Default = S.farm.autoSpirit, Callback = function(v) S.farm.autoSpirit = v end })
-
     -- InstaKill Box
     gbInstaKill:AddToggle("InstaKillEnabled", {
-        Text = "InstaKill (Net-Owned Mobs)", Default = S.farm.instaKill,
+        Text = "InstaKill", Default = S.farm.instaKill,
         Tooltip = "Forces net-owned mobs to die or void instantly",
         Callback = function(v) S.farm.instaKill = v end,
     })
     gbInstaKill:AddDropdown("InstaKillMode", {
-        Text = "Kill Method", Default = S.farm.instaKillMode,
+        Text = "Method", Default = S.farm.instaKillMode,
         Values = { "Hybrid", "HP Zero", "Void Drop" },
         Callback = function(v) S.farm.instaKillMode = v end,
     })
-    gbInstaKill:AddToggle("InstaKillVis", {
-        Text = "Ownership Visualizer", Default = S.farm.instaKillVis,
-        Tooltip = "Green = Owned (instant), Red = Unowned",
-        Callback = function(v) S.farm.instaKillVis = v end,
-    })
-
     -- ========================================================================
     -- TAB 2: PARRY (COMBAT -> PARRY)
     -- ========================================================================
-    local tabParry = catCombat:AddTab("Parry", "shield", "4-Layer Auto Parry, Dodge, PowerClash, QTE Solver & Telemetry")
-    local gbParryCore   = tabParry:AddLeftGroupbox("Defense Engine")
-    local gbParryTuning = tabParry:AddRightGroupbox("Timing & Filtering")
-    local gbParryClash  = tabParry:AddRightGroupbox("PowerClash & QTE Automation")
+    local tabParry = catCombat:AddTab("Parry", "shield", "Defense & recording")
+    local gbParryCore   = tabParry:AddLeftGroupbox("Defense")
 
     local tgParry = gbParryCore:AddToggle("ParryEnabled", {
-        Text = "Auto Parry / Dodge", Default = S.parry.enabled,
-        Tooltip = "Blocks (0.15s Perfect Window) or Dodges (0.20s Perfect Window) incoming attacks",
+        Text = "Auto Parry", Default = S.parry.enabled,
+        Tooltip = "Uses observed strike cues; exact server hitboxes are not verified.",
         Callback = function(v) S.parry.enabled = v end,
     })
     tgParry:AddKeyPicker("ParryKey", { Default = "None", Mode = "Toggle", Text = "Auto Parry", Callback = function(v) tgParry:SetValue(v) end })
 
     gbParryCore:AddDropdown("ParryMode", {
-        Text = "Defense Style", Default = S.parry.mode,
-        Values = { "Block & Perfect", "Dodge Only", "Block Then Dodge", "Smart (Cue+Evade)" },
+        Text = "Style", Default = S.parry.mode,
+        Values = { "Block & Perfect", "Dodge Only" },
         Callback = function(v) S.parry.mode = v end,
     })
-    gbParryCore:AddSlider("ParryRange", { Text = "Detection Range", Default = S.parry.range, Min = 10, Max = 70, Rounding = 0, Suffix = " studs", Callback = function(v) S.parry.range = v end })
-    gbParryCore:AddToggle("ParryFaceAttacker", { Text = "Face Attacker on Block", Default = S.parry.faceAttacker, Callback = function(v) S.parry.faceAttacker = v end })
-    gbParryCore:AddToggle("ParrySmartEvade",   { Text = "Smart Evade Boss AoEs", Default = S.parry.smartEvade, Callback = function(v) S.parry.smartEvade = v end })
-    gbParryCore:AddToggle("ParryVisualizer",   { Text = "3D Telegraph Visualizer", Default = S.parry.visualizer, Callback = function(v) S.parry.visualizer = v end })
-    gbParryCore:AddToggle("ParryLogHud",       { Text = "Floating Telemetry HUD", Default = S.parry.logHud, Callback = function(v) S.parry.logHud = v end })
-    gbParryCore:AddToggle("ParryVerbose",      { Text = "Verbose Cue Logs", Default = S.parry.verboseLog, Callback = function(v) S.parry.verboseLog = v end })
-    local lblParryStats = gbParryCore:AddLabel("AnimDB: 0 | PerfB: 0 | PerfD: 0", true)
+    gbParryCore:AddSlider("ParryRange", { Text = "Range", Default = S.parry.range, Min = 10, Max = 70, Rounding = 0, Suffix = " studs", Callback = function(v) S.parry.range = v end })
+    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Ping compensation", "pingComp" }, { "Clash", "autoClash" }, { "QTE", "autoQte" }, { "Instant QTE", "qteInstant" } })
+    bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } })
+    local gbRecorder = tabParry:AddRightGroupbox("Recorder")
+    gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Callback=function(v) S.parry.recording=v end})
+    bindFlags(gbRecorder, "RecorderOptions", "Options", S.parry, { { "Damage samples", "learnFromHits" }, { "HUD", "logHud" }, { "Detailed logs", "verboseLog" } }, "Damage samples are observations, not verified server hitboxes.")
+    gbRecorder:AddButton({Text="Clear recording",Func=function() table.clear(PE.records); PE.recordSeq=0 end})
+    local lblRecorder=gbRecorder:AddLabel("Recorder starting",true)
+    local lblParryStats = gbParryCore:AddLabel("No defenses yet", true)
 
-    gbParryTuning:AddSlider("ParryOffset", { Text = "Timing Offset", Default = S.parry.timingOffset, Min = -0.18, Max = 0.18, Rounding = 2, Suffix = " s", Callback = function(v) S.parry.timingOffset = v end })
-    gbParryTuning:AddSlider("ParryReact",  { Text = "Humanize Delay", Default = S.parry.reactionDelay, Min = 0.00, Max = 0.15, Rounding = 2, Suffix = " s", Callback = function(v) S.parry.reactionDelay = v end })
-    gbParryTuning:AddSlider("ParryHoldMs", { Text = "Block Hold Duration", Default = S.parry.holdMs, Min = 90, Max = 260, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.holdMs = v end })
-    gbParryTuning:AddToggle("ParryPingComp",  { Text = "Ping Compensation", Default = S.parry.pingComp, Callback = function(v) S.parry.pingComp = v end })
-    gbParryTuning:AddToggle("ParryHitboxChk", { Text = "Angle & Range Filter", Default = S.parry.hitboxCheck, Callback = function(v) S.parry.hitboxCheck = v end })
-    gbParryTuning:AddToggle("ParryMultiAtk",  { Text = "Multi-Attacker Fast Reset", Default = S.parry.multiAttacker, Callback = function(v) S.parry.multiAttacker = v end })
-    gbParryTuning:AddToggle("ParryIgnoreMobs",{ Text = "Ignore Mobs", Default = S.parry.ignoreMobs, Callback = function(v) S.parry.ignoreMobs = v end })
-    gbParryTuning:AddToggle("ParryIgnorePlrs",{ Text = "Ignore Players", Default = S.parry.ignorePlayers, Callback = function(v) S.parry.ignorePlayers = v end })
-    gbParryTuning:AddButton({ Text = "Export Calibration & Logs", Func = function()
+    gbRecorder:AddButton({ Text = "Export recording", Func = function()
         local ok = PE.saveLogsToFile()
         if type(setclipboard) == "function" then pcall(setclipboard, PE.exportLogsJSON()) end
-        notify("Parry Logs", ok and "Saved JSON + copied clipboard!" or "Copied JSON to clipboard!", 3)
+        notify("Recording", ok and "Saved; clipboard copy attempted." or "File save unavailable; clipboard copy attempted.", 3)
     end })
-    gbParryTuning:AddButton({ Text = "Reset Learned Calibration", DoubleClick = true, Func = function() PE.resetCalibrations() end })
-
-    gbParryClash:AddToggle("AutoClash", { Text = "Auto PowerClash Mash", Default = S.parry.autoClash, Callback = function(v) S.parry.autoClash = v end })
-    gbParryClash:AddSlider("ClashRate", { Text = "Clash Mash Rate", Default = S.parry.clashRate, Min = 8, Max = 40, Rounding = 0, Suffix = "/s", Callback = function(v) S.parry.clashRate = v end })
-    gbParryClash:AddToggle("AutoQte",   { Text = "Auto Complete QTEs", Default = S.parry.autoQte, Tooltip = "Solves QteKit prompts (Fishing, Ambush, Boss QTE)", Callback = function(v) S.parry.autoQte = v end })
-    gbParryClash:AddToggle("QteInstant",{ Text = "Instant QTE Solve", Default = S.parry.qteInstant, Callback = function(v) S.parry.qteInstant = v end })
+    gbRecorder:AddButton({ Text = "Reset samples", DoubleClick = true, Func = function() PE.resetCalibrations() end })
 
     -- ========================================================================
     -- TAB 3: LOCK-ON (COMBAT -> LOCK-ON)
     -- ========================================================================
-    local tabLock = catCombat:AddTab("Lock-On", "crosshair", "Camera Lock, Bow/Staff/Skill Aim Redirect & Reticle")
-    local gbLockCore = tabLock:AddLeftGroupbox("Targeting & Prediction")
-    local gbLockVis  = tabLock:AddRightGroupbox("Filters & Visuals")
+    local tabLock = catCombat:AddTab("Lock-On", "crosshair", "Aim & tracking")
+    local gbLockCore = tabLock:AddLeftGroupbox("Targeting")
+    local gbLockVis  = tabLock:AddRightGroupbox("Display & filters")
 
     local tgLock = gbLockCore:AddToggle("LockEnabled", {
-        Text = "Enable Lock-On", Default = S.lockon.enabled,
+        Text = "Lock-On", Default = S.lockon.enabled,
         Callback = function(v)
             S.lockon.enabled = v
             if not v and EldforgeHub.LockState then EldforgeHub.LockState.target = nil end
@@ -5983,39 +6733,26 @@ do
     EldforgeHub.Toggles.LockEnabled = tgLock
     tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On Toggle", Callback = function() EldforgeHub.toggleLockOnTarget() end })
 
-    gbLockCore:AddToggle("LockCamLock",    { Text = "Camera Lock", Default = S.lockon.camLock, Callback = function(v) S.lockon.camLock = v end })
-    gbLockCore:AddToggle("LockFaceTarget", { Text = "Face Character to Target", Default = S.lockon.faceTarget, Callback = function(v) S.lockon.faceTarget = v end })
-    gbLockCore:AddToggle("LockSkillAim",   { Text = "Bow / Staff / Skill Aim", Default = S.lockon.skillAim, Tooltip = "Hooks MouseHitUtil so arrows, beams & skills home onto target", Callback = function(v) S.lockon.skillAim = v end })
-    gbLockCore:AddDropdown("LockPool",     { Text = "Target Pool", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Callback = function(v) S.lockon.pool = v end })
+    bindFlags(gbLockCore, "LockAssists", "Assists", S.lockon, { { "Camera lock", "camLock" }, { "Face target", "faceTarget" }, { "Skill aim", "skillAim" }, { "Prediction", "predict" }, { "Ping lead", "pingComp" } })
+    gbLockCore:AddDropdown("LockPool",     { Text = "Targets", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Callback = function(v) S.lockon.pool = v end })
     gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Callback = function(v) S.lockon.priority = v end })
-    gbLockCore:AddDropdown("LockAimPart",  { Text = "Aim Part", Default = S.lockon.aimPart, Values = { "HumanoidRootPart", "Head", "Torso" }, Callback = function(v) S.lockon.aimPart = v end })
-    gbLockCore:AddSlider("LockSmooth",     { Text = "Camera Smoothness", Default = S.lockon.smooth, Min = 0.08, Max = 1.0, Rounding = 2, Callback = function(v) S.lockon.smooth = v end })
-    gbLockCore:AddSlider("LockMaxDist",    { Text = "Max Lock Distance", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Callback = function(v) S.lockon.maxDist = v end })
-    gbLockCore:AddSlider("LockFovRadius",  { Text = "Cursor FOV Radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Callback = function(v) S.lockon.fovRadius = v end })
+    gbLockCore:AddSlider("LockMaxDist",    { Text = "Range", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Callback = function(v) S.lockon.maxDist = v end })
+    gbLockCore:AddSlider("LockFovRadius",  { Text = "FOV radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Callback = function(v) S.lockon.fovRadius = v end })
 
-    gbLockVis:AddToggle("LockPredict",    { Text = "Velocity Prediction", Default = S.lockon.predict, Callback = function(v) S.lockon.predict = v end })
-    gbLockVis:AddToggle("LockPingComp",   { Text = "Ping Lead", Default = S.lockon.pingComp, Callback = function(v) S.lockon.pingComp = v end })
-    gbLockVis:AddToggle("LockLOS",        { Text = "Line of Sight Check", Default = S.lockon.losCheck, Callback = function(v) S.lockon.losCheck = v end })
-    gbLockVis:AddToggle("LockIgnFriends", { Text = "Ignore Friends", Default = S.lockon.ignoreFriends, Callback = function(v) S.lockon.ignoreFriends = v end })
-    gbLockVis:AddToggle("LockIgnGuild",   { Text = "Ignore Same Guild", Default = S.lockon.ignoreGuild, Callback = function(v) S.lockon.ignoreGuild = v end })
-    gbLockVis:AddDivider()
-    gbLockVis:AddToggle("LockHighlight",  { Text = "Target Highlight", Default = S.lockon.showHighlight, Callback = function(v) S.lockon.showHighlight = v end })
-    gbLockVis:AddToggle("LockReticle",    { Text = "Screen Reticle", Default = S.lockon.showReticle, Callback = function(v) S.lockon.showReticle = v end })
-    gbLockVis:AddToggle("LockTracer",     { Text = "Lock Tracer Line", Default = S.lockon.showTracer, Callback = function(v) S.lockon.showTracer = v end })
-    gbLockVis:AddToggle("LockFovCircle",  { Text = "Show FOV Circle", Default = S.lockon.showFov, Callback = function(v) S.lockon.showFov = v end })
-    gbLockVis:AddToggle("LockBanner",     { Text = "Target HP Banner", Default = S.lockon.showBanner, Callback = function(v) S.lockon.showBanner = v end })
+    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, { { "Line of sight", "losCheck" }, { "Ignore friends", "ignoreFriends" }, { "Ignore guild", "ignoreGuild" } })
+    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, { { "Highlight", "showHighlight" }, { "Reticle", "showReticle" }, { "Tracer", "showTracer" }, { "FOV circle", "showFov" }, { "HP banner", "showBanner" } })
 
     -- ========================================================================
     -- TAB 4: QUESTS & STORY PROGRESSION (WORLD -> QUESTS)
     -- ========================================================================
-    local tabQuests = catWorld:AddTab("Quests", "scroll", "Auto Story Quests (Tutorial + 27 Side Quests), Guild Board, Boss Bounties & Stats")
-    local gbStory = tabQuests:AddLeftGroupbox("Auto Story & Main Quests")
-    local gbGuild = tabQuests:AddLeftGroupbox("Guild Board & Boss Bounties")
-    local gbProg  = tabQuests:AddRightGroupbox("Character Progression & Consumables")
+    local tabQuests = catWorld:AddTab("Quests", "scroll", "Story & guild")
+    local gbStory = tabQuests:AddLeftGroupbox("Story")
+    local gbGuild = tabQuests:AddLeftGroupbox("Guild")
+    local gbProg  = tabQuests:AddRightGroupbox("Progression")
 
     gbStory:AddToggle("AutoStoryQuest", {
-        Text = "Auto Story / Side Quests", Default = S.quests.autoStoryQuest,
-        Tooltip = "Otomatis jalankan Tutorial, 27 Side/Story Quests berurutan, Objective Spots, Kill & Turn-In",
+        Text = "Auto Quest", Default = S.quests.autoStoryQuest,
+        Tooltip = "Runs quest objectives, combat and turn-in.",
         Callback = function(v)
             S.quests.autoStoryQuest = v
             if v then EldforgeHub.resetCombatMovement() end
@@ -6026,200 +6763,162 @@ do
         end,
     })
     gbStory:AddDropdown("StoryMode", {
-        Text = "Quest Flow Mode", Default = S.quests.storyMode,
+        Text = "Flow", Default = S.quests.storyMode,
         Values = { "Auto All (Tutorial + Story + Guild)", "Story / Side Quests Only", "Tutorial Only", "Guild Hunts Only" },
         Callback = function(v) S.quests.storyMode = v end,
     })
-    gbStory:AddToggle("AutoAcceptQ",    { Text = "Auto Talk & Accept NPC Quests", Default = S.quests.autoAcceptQuests, Callback = function(v) S.quests.autoAcceptQuests = v end })
-    gbStory:AddToggle("AutoInteractSp", { Text = "Auto Interact Quest Spots", Default = S.quests.autoInteractSpots, Callback = function(v) S.quests.autoInteractSpots = v end })
-    gbStory:AddToggle("AutoTurnIn",     { Text = "Auto Turn-In / Next NPC", Default = S.quests.autoTurnIn, Callback = function(v) S.quests.autoTurnIn = v end })
-    gbStory:AddToggle("AutoMiniEv",     { Text = "Auto Start Story Events (Begin)", Default = S.quests.autoMiniEvents, Callback = function(v) S.quests.autoMiniEvents = v end })
-    gbStory:AddToggle("FallbackGuild",  { Text = "Level-Up via Guild Hunts if Locked", Default = S.quests.fallbackGuildLvl, Callback = function(v) S.quests.fallbackGuildLvl = v end })
+    bindFlags(gbStory, "QuestSteps", "Steps", S.quests, { { "Accept", "autoAcceptQuests" }, { "Interact", "autoInteractSpots" }, { "Turn in", "autoTurnIn" }, { "Story events", "autoMiniEvents" }, { "Guild fallback", "fallbackGuildLvl" } })
 
     local storyOpts = EldforgeHub.getStoryQuestOptions()
     if #storyOpts == 0 then storyOpts = { "01. [Lv.1] SlimeI (SlimeI)" } end
     local selStoryOpt = storyOpts[1]
     gbStory:AddDropdown("SelectStoryQuest", {
-        Text = "Pick Story Quest (1-27)", Default = selStoryOpt, Values = storyOpts, Searchable = true,
+        Text = "Quest", Default = selStoryOpt, Values = storyOpts, Searchable = true,
         Callback = function(v) selStoryOpt = v end,
     })
-    gbStory:AddButton({ Text = "Go To Giver & Accept Selected Quest", Func = function() task.spawn(EldforgeHub.acceptSpecificStoryQuest, selStoryOpt) end })
-    gbStory:AddButton({ Text = "Advance Tutorial Step (Register / Done)", Func = function() task.spawn(EldforgeHub.completeTutorialStepNow) end })
+    gbStory:AddButton({ Text = "Accept quest", Func = function() task.spawn(EldforgeHub.acceptSpecificStoryQuest, selStoryOpt) end })
+    gbStory:AddButton({ Text = "Advance tutorial", Func = function() task.spawn(EldforgeHub.completeTutorialStepNow) end })
     local lblStoryStatus = gbStory:AddLabel("Story: Idle | Done: 0/27", true)
 
-    gbGuild:AddToggle("AutoGuildBoard",  { Text = "Auto Accept Guild Hunts", Default = S.quests.autoGuildBoard, Tooltip = "Polls GuildBoardFn, accepts hunts & feeds target to Farm mode 'Guild Hunt / Bounty'", Callback = function(v) S.quests.autoGuildBoard = v end })
-    gbGuild:AddToggle("AutoAcceptPromo", { Text = "Auto Accept Promotion Trial", Default = S.quests.autoAcceptPromo, Callback = function(v) S.quests.autoAcceptPromo = v end })
-    gbGuild:AddDropdown("PreferHuntType",{ Text = "Hunt Preference", Default = S.quests.preferHuntType, Values = { "All Available", "Non-Boss Only", "Boss Only" }, Callback = function(v) S.quests.preferHuntType = v end })
-    gbGuild:AddToggle("AutoBossBounty",  { Text = "Auto Boss Bounty (Accept/Claim)", Default = S.quests.autoBossBounty, Callback = function(v) S.quests.autoBossBounty = v end })
+    bindFlags(gbGuild, "GuildTasks", "Tasks", S.quests, { { "Hunts", "autoGuildBoard" }, { "Promotion", "autoAcceptPromo" }, { "Bounties", "autoBossBounty" } })
+    gbGuild:AddDropdown("PreferHuntType",{ Text = "Hunts", Default = S.quests.preferHuntType, Values = { "All Available", "Non-Boss Only", "Boss Only" }, Callback = function(v) S.quests.preferHuntType = v end })
     local lblQuestStatus = gbGuild:AddLabel("Guild: ? | Hunt: None | Bounty: None", true)
 
-    gbProg:AddToggle("AutoStats", { Text = "Auto Assign Stat Points", Default = S.prog.autoStats, Callback = function(v) S.prog.autoStats = v end })
-    gbProg:AddDropdown("StatPriority", { Text = "Stat Priority", Default = S.prog.statPriority, Values = { "Balanced", "Strength", "Stamina", "Intellect", "Agility", "Spirit" }, Callback = function(v) S.prog.statPriority = v end })
-    gbProg:AddSlider("StatReserve", { Text = "Keep Unspent Points", Default = S.prog.statReserve, Min = 0, Max = 50, Rounding = 0, Callback = function(v) S.prog.statReserve = v end })
+    gbProg:AddToggle("AutoStats", { Text = "Auto Stats", Default = S.prog.autoStats, Callback = function(v) S.prog.autoStats = v end })
+    gbProg:AddDropdown("StatPriority", { Text = "Build", Default = S.prog.statPriority, Values = { "Balanced", "Strength", "Stamina", "Intellect", "Agility", "Spirit" }, Callback = function(v) S.prog.statPriority = v end })
     gbProg:AddDivider()
-    gbProg:AddToggle("AutoHealItem", { Text = "Auto Use Food / QuickSlot", Default = S.prog.autoHealItem, Callback = function(v) S.prog.autoHealItem = v end })
-    gbProg:AddSlider("HealItemPct",  { Text = "Use Item Below HP%", Default = S.prog.healItemPct, Min = 15, Max = 85, Rounding = 0, Suffix = "%", Callback = function(v) S.prog.healItemPct = v end })
+    gbProg:AddToggle("AutoHealItem", { Text = "Auto Heal", Default = S.prog.autoHealItem, Callback = function(v) S.prog.autoHealItem = v end })
 
     -- ========================================================================
     -- TAB 5: GATHER & FISHING (WORLD -> GATHER)
     -- ========================================================================
-    local tabGather = catWorld:AddTab("Gather & Fish", "pickaxe", "Auto Trees, Ores, Herbs, Coin Chests, Relics & Auto Fishing")
-    local gbGather = tabGather:AddLeftGroupbox("World Gather & Coin Chests")
+    local tabGather = catWorld:AddTab("Gather & Fish", "pickaxe", "Resources & fishing")
+    local gbGather = tabGather:AddLeftGroupbox("Gather")
     local gbFish   = tabGather:AddRightGroupbox("Auto Fishing")
 
-    gbGather:AddToggle("AutoGather",   { Text = "Auto Gather & Loot", Default = S.gather.enabled, Callback = function(v) S.gather.enabled = v end })
-    gbGather:AddToggle("GatherTrees",  { Text = "Chop Trees", Default = S.gather.trees, Callback = function(v) S.gather.trees = v end })
-    gbGather:AddToggle("GatherOres",   { Text = "Mine Ores & Rocks", Default = S.gather.ores, Callback = function(v) S.gather.ores = v end })
-    gbGather:AddToggle("GatherHerbs",  { Text = "Collect Herbs", Default = S.gather.herbs, Callback = function(v) S.gather.herbs = v end })
-    gbGather:AddToggle("GatherChests", { Text = "Open Ready Coin Chests", Default = S.gather.coinChests, Callback = function(v) S.gather.coinChests = v end })
-    gbGather:AddToggle("GatherRelics", { Text = "Collect Relics & Satchel Drops", Default = S.gather.relicsDrops, Callback = function(v) S.gather.relicsDrops = v end })
-    gbGather:AddToggle("GatherGlide",  { Text = "Smooth Glide Between Nodes", Default = S.gather.glideNodes, Callback = function(v) S.gather.glideNodes = v end })
-    gbGather:AddToggle("GatherStealth",{ Text = "Underground Offset (Chests/Herbs)", Default = S.gather.stealthUnder, Callback = function(v) S.gather.stealthUnder = v end })
-    gbGather:AddSlider("GatherRange",  { Text = "Gather Radius", Default = S.gather.scanRange, Min = 100, Max = 3500, Rounding = 0, Suffix = " studs", Callback = function(v) S.gather.scanRange = v end })
-    gbGather:AddButton({ Text = "Sweep All Ready Coin Chests Now", Func = function() task.spawn(EldforgeHub.collectAllReadyCoinChestsNow) end })
+    gbGather:AddToggle("AutoGather",   { Text = "Auto Gather", Default = S.gather.enabled, Callback = function(v) S.gather.enabled = v end })
+    bindFlags(gbGather, "GatherTargets", "Resources", S.gather, { { "Trees", "trees" }, { "Ores", "ores" }, { "Herbs", "herbs" }, { "Chests", "coinChests" }, { "Relics & drops", "relicsDrops" } })
+    bindFlags(gbGather, "GatherTravel", "Travel", S.gather, { { "Smooth glide", "glideNodes" }, { "Underground", "stealthUnder" } })
+    gbGather:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(EldforgeHub.collectAllReadyCoinChestsNow) end })
 
-    gbFish:AddToggle("AutoFish",    { Text = "Enable Auto Fishing", Default = S.fish.enabled, Callback = function(v) S.fish.enabled = v end })
-    gbFish:AddToggle("FishEquip",   { Text = "Auto Equip Rod", Default = S.fish.autoEquipRod, Callback = function(v) S.fish.autoEquipRod = v end })
-    gbFish:AddToggle("FishCast",    { Text = "Auto Cast Into Water", Default = S.fish.autoCast, Callback = function(v) S.fish.autoCast = v end })
-    gbFish:AddToggle("FishReel",    { Text = "Auto Reel on Bite", Default = S.fish.autoReel, Callback = function(v) S.fish.autoReel = v end })
-    gbFish:AddDropdown("FishSpot",  { Text = "Fallback Water Spot", Default = S.fish.locationMode, Values = { "Nearest Water", "Hearthvale Dock", "Jade Lake" }, Callback = function(v) S.fish.locationMode = v end })
+    gbFish:AddToggle("AutoFish",    { Text = "Auto Fish", Default = S.fish.enabled, Callback = function(v) S.fish.enabled = v end })
+    bindFlags(gbFish, "FishSteps", "Steps", S.fish, { { "Equip rod", "autoEquipRod" }, { "Cast", "autoCast" }, { "Reel", "autoReel" } })
+    gbFish:AddDropdown("FishSpot",  { Text = "Water spot", Default = S.fish.locationMode, Values = { "Nearest Water", "Hearthvale Dock", "Jade Lake" }, Callback = function(v) S.fish.locationMode = v end })
     local lblFishStats = gbFish:AddLabel("Status: Idle | Catches: 0", true)
 
     -- ========================================================================
     -- TAB 6: TELEPORTS (WORLD -> TELEPORTS)
     -- ========================================================================
-    local tabTP = catWorld:AddTab("Teleports", "compass", "Zones, Landmarks, Town Services, Bosses & Live NPCs")
-    local gbTpLeft  = tabTP:AddLeftGroupbox("World Zones, Places & Bosses")
-    local gbTpRight = tabTP:AddRightGroupbox("Services, NPCs & Navigation Mode")
+    local tabTP = catWorld:AddTab("Travel", "compass", "Destinations")
+    local gbTpLeft  = tabTP:AddLeftGroupbox("Destination")
+    local gbTpRight = tabTP:AddRightGroupbox("Movement")
 
-    local selZoneTP = ELD.ZONES[1].name
-    gbTpLeft:AddDropdown("TpZoneSel", { Text = "Zone", Default = selZoneTP, Values = zoneNames, Callback = function(v) selZoneTP = v end })
-    gbTpLeft:AddButton({ Text = "Travel to Zone", Func = function() task.spawn(EldforgeHub.teleportToPlace, selZoneTP) end })
-
-    local placeNames = {}
-    for _, p in ipairs(ELD.PLACES) do table.insert(placeNames, p.name) end
-    local selPlaceTP = placeNames[1]
-    gbTpLeft:AddDropdown("TpPlaceSel", { Text = "Landmark", Default = selPlaceTP, Values = placeNames, Searchable = true, Callback = function(v) selPlaceTP = v end })
-    gbTpLeft:AddButton({ Text = "Travel to Landmark", Func = function() task.spawn(EldforgeHub.teleportToPlace, selPlaceTP) end })
-
-    local selBossTP = bossNameList[1]
-    gbTpLeft:AddDropdown("TpBossSel", { Text = "Boss Arena", Default = selBossTP, Values = bossNameList, Searchable = true, Callback = function(v) selBossTP = v end })
-    gbTpLeft:AddButton({ Text = "Travel to Boss", Func = function() task.spawn(EldforgeHub.teleportToPlace, selBossTP) end })
-
-    local svcNames = {}
-    for _, sv in ipairs(ELD.SERVICES) do table.insert(svcNames, sv.name) end
-    local selSvcTP = svcNames[1]
-    gbTpRight:AddDropdown("TpSvcSel", { Text = "Guild / Shop Service", Default = selSvcTP, Values = svcNames, Searchable = true, Callback = function(v) selSvcTP = v end })
-    gbTpRight:AddButton({ Text = "Travel to Service", Func = function() task.spawn(EldforgeHub.teleportToPlace, selSvcTP) end })
-
-    local npcNames = EldforgeHub.getNPCList()
-    if #npcNames == 0 then npcNames = { "Bram the Guildmaster", "Sutz the Blacksmith", "Nils Netmender" } end
-    local selNpcTP = npcNames[1]
-    local ddNpc = gbTpRight:AddDropdown("TpNpcSel", { Text = "World NPC", Default = selNpcTP, Values = npcNames, Searchable = true, Callback = function(v) selNpcTP = v end })
-    gbTpRight:AddButton({ Text = "Travel to NPC", Func = function() task.spawn(EldforgeHub.teleportToNPC, selNpcTP) end })
-    gbTpRight:AddButton({ Text = "Refresh NPC List", Func = function()
-        local fresh = EldforgeHub.getNPCList()
-        if #fresh > 0 and ddNpc and ddNpc.SetValues then
-            ddNpc:SetValues(fresh)
-            notify("NPCs", ("Found %d streamed NPCs"):format(#fresh), 2.5)
-        end
+    local destinations = { Zone = zoneNames, Landmark = {}, Boss = bossNameList, Service = {}, NPC = EldforgeHub.getNPCList() }
+    for _, place in ipairs(ELD.PLACES) do table.insert(destinations.Landmark, place.name) end
+    for _, service in ipairs(ELD.SERVICES) do table.insert(destinations.Service, service.name) end
+    if #destinations.NPC == 0 then destinations.NPC = { "Bram the Guildmaster", "Sutz the Blacksmith", "Nils Netmender" } end
+    local travelKind, travelDestination = "Zone", zoneNames[1]
+    local ddDestination
+    gbTpLeft:AddDropdown("TravelKind", {
+        Text = "Category", Default = travelKind, Values = { "Zone", "Landmark", "Boss", "Service", "NPC" },
+        Callback = function(value)
+            travelKind = value
+            travelDestination = destinations[value][1]
+            if ddDestination then
+                ddDestination:SetValues(destinations[value])
+                ddDestination:SetValue(travelDestination)
+            end
+        end,
+    })
+    ddDestination = gbTpLeft:AddDropdown("TravelDestination", {
+        Text = "Destination", Default = travelDestination, Values = destinations.Zone, Searchable = true,
+        Callback = function(value) travelDestination = value end,
+    })
+    gbTpLeft:AddButton({ Text = "Travel", Func = function()
+        if not travelDestination then return end
+        task.spawn(travelKind == "NPC" and EldforgeHub.teleportToNPC or EldforgeHub.teleportToPlace, travelDestination)
     end })
-    gbTpRight:AddDivider()
-    gbTpRight:AddToggle("SafeGlide", { Text = "AC-Safe CFrame Glide", Default = S.ui.safeGlide, Tooltip = "Smoothly glides instead of huge instant teleports", Callback = function(v) S.ui.safeGlide = v end })
-    gbTpRight:AddSlider("GlideSpeed", { Text = "Glide Speed", Default = S.ui.glideSpeed, Min = 50, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
+    gbTpLeft:AddButton({ Text = "Refresh NPCs", Func = function()
+        destinations.NPC = EldforgeHub.getNPCList()
+        if travelKind == "NPC" then
+            ddDestination:SetValues(destinations.NPC)
+            ddDestination:SetValue(destinations.NPC[1])
+        end
+        notify("NPCs", ("%d nearby"):format(#destinations.NPC), 2.5)
+    end })
+    gbTpRight:AddDropdown("TravelStyle", {
+        Text = "Travel style", Default = S.ui.safeGlide and "Glide" or "Direct", Values = { "Glide", "Direct" },
+        Callback = function(value) S.ui.safeGlide = value == "Glide" end,
+    })
+    gbTpRight:AddSlider("GlideSpeed", { Text = "Speed", Default = S.ui.glideSpeed, Min = 50, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
 
     -- ========================================================================
     -- TAB 7: ESP & VISUALS (VISUALS -> ESP)
     -- ========================================================================
-    local tabESP = catVisuals:AddTab("ESP & Visuals", "eye", "Streaming-Proof Drawing ESP, Boss Alerts, Radar & World Lighting")
-    local gbEspMain  = tabESP:AddLeftGroupbox("ESP Overlay")
-    local gbEspWorld = tabESP:AddRightGroupbox("Visual Enhancers & Radar HUD")
+    local tabESP = catPlayer:AddTab("Visuals", "eye", "ESP & camera")
+    local gbEspMain  = tabESP:AddLeftGroupbox("ESP")
+    local gbEspWorld = tabESP:AddRightGroupbox("World & camera")
 
-    gbEspMain:AddToggle("EspEnabled",   { Text = "Master ESP", Default = S.esp.enabled, Callback = function(v) S.esp.enabled = v end })
-    gbEspMain:AddToggle("EspPlayers",   { Text = "Players", Default = S.esp.players, Callback = function(v) S.esp.players = v end })
-    gbEspMain:AddToggle("EspFarPlrs",   { Text = "Far Players (>180m)", Default = S.esp.farPlayers, Callback = function(v) S.esp.farPlayers = v end })
-    gbEspMain:AddToggle("EspMobs",      { Text = "Mobs", Default = S.esp.mobs, Callback = function(v) S.esp.mobs = v end })
-    gbEspMain:AddToggle("EspBosses",    { Text = "Bosses", Default = S.esp.bosses, Callback = function(v) S.esp.bosses = v end })
-    gbEspMain:AddToggle("EspChests",    { Text = "Goblin Coin Chests (Ready/CD)", Default = S.esp.chests, Callback = function(v) S.esp.chests = v end })
-    gbEspMain:AddToggle("EspResources", { Text = "Herbs & Ores", Default = S.esp.resources, Callback = function(v) S.esp.resources = v end })
-    gbEspMain:AddToggle("EspNPCs",      { Text = "NPCs", Default = S.esp.npcs, Callback = function(v) S.esp.npcs = v end })
-    gbEspMain:AddDivider()
-    gbEspMain:AddToggle("EspBoxes",     { Text = "2D Boxes", Default = S.esp.boxes, Callback = function(v) S.esp.boxes = v end })
-    gbEspMain:AddToggle("EspNames",     { Text = "Names & Levels", Default = S.esp.names, Callback = function(v) S.esp.names = v end })
-    gbEspMain:AddToggle("EspHP",        { Text = "Health Bars", Default = S.esp.healthBar, Callback = function(v) S.esp.healthBar = v end })
-    gbEspMain:AddToggle("EspDist",      { Text = "Distance", Default = S.esp.distance, Callback = function(v) S.esp.distance = v end })
-    gbEspMain:AddToggle("EspTracers",   { Text = "Tracers", Default = S.esp.tracers, Callback = function(v) S.esp.tracers = v end })
-    gbEspMain:AddToggle("EspChams",     { Text = "Player Chams", Default = S.esp.chams, Callback = function(v) S.esp.chams = v end })
-    gbEspMain:AddSlider("EspMaxDist",   { Text = "Max Render Distance", Default = S.esp.maxDist, Min = 150, Max = 4000, Rounding = 0, Suffix = " studs", Callback = function(v) S.esp.maxDist = v end })
+    gbEspMain:AddToggle("EspEnabled",   { Text = "ESP", Default = S.esp.enabled, Callback = function(v) S.esp.enabled = v end })
+    bindFlags(gbEspMain, "EspTargets", "Show", S.esp, { { "Players", "players" }, { "Distant players", "farPlayers" }, { "Mobs", "mobs" }, { "Bosses", "bosses" }, { "Chests", "chests" }, { "Resources", "resources" }, { "NPCs", "npcs" } })
+    bindFlags(gbEspMain, "EspDetails", "Details", S.esp, { { "Boxes", "boxes" }, { "Names", "names" }, { "Health", "healthBar" }, { "Distance", "distance" }, { "Tracers", "tracers" }, { "Chams", "chams" } })
+    gbEspMain:AddSlider("EspMaxDist",   { Text = "Range", Default = S.esp.maxDist, Min = 150, Max = 4000, Rounding = 0, Suffix = " studs", Callback = function(v) S.esp.maxDist = v end })
 
-    gbEspWorld:AddToggle("BossNotifier", { Text = "Boss & Drop Spawn Alerts", Default = S.esp.bossNotifier, Callback = function(v) S.esp.bossNotifier = v end })
-    gbEspWorld:AddToggle("RadarHud",     { Text = "Floating Player/Boss Radar", Default = S.esp.radarHud, Callback = function(v) S.esp.radarHud = v end })
-    gbEspWorld:AddSlider("RadarRange",   { Text = "Radar Range", Default = S.esp.radarRange, Min = 150, Max = 2000, Rounding = 0, Suffix = " studs", Callback = function(v) S.esp.radarRange = v end })
+    bindFlags(gbEspWorld, "WorldOverlays", "HUD", S.esp, { { "Spawn alerts", "bossNotifier" }, { "Radar", "radarHud" } })
     gbEspWorld:AddDivider()
-    gbEspWorld:AddToggle("FullBright", { Text = "Full Bright", Default = S.vis.fullBright, Callback = function(v) EldforgeHub.setFullBrightEnabled(v) end })
-    gbEspWorld:AddToggle("NoShake",    { Text = "No Camera Shake", Default = S.vis.noShake, Callback = function(v) S.vis.noShake = v end })
-    gbEspWorld:AddToggle("FovEnabled", { Text = "Custom FOV", Default = S.vis.fovEnabled, Callback = function(v) S.vis.fovEnabled = v end })
-    gbEspWorld:AddSlider("FovVal",     { Text = "Field of View", Default = S.vis.fov, Min = 45, Max = 120, Rounding = 0, Callback = function(v) S.vis.fov = v end })
-    gbEspWorld:AddToggle("InfZoom",    { Text = "Infinite Camera Zoom", Default = S.vis.infZoom, Callback = function(v) S.vis.infZoom = v end })
-    gbEspWorld:AddButton({ Text = "Run FPS Booster (DisableFX/Textures)", Func = function() EldforgeHub.runFPSBoost() end })
+    bindFlags(gbEspWorld, "CameraOptions", "Camera", S.vis, {
+        { "Full bright", "fullBright", false, function(v) EldforgeHub.setFullBrightEnabled(v) end },
+        { "No shake", "noShake" }, { "Custom FOV", "fovEnabled" }, { "Infinite zoom", "infZoom" },
+    })
+    gbEspWorld:AddSlider("FovVal",     { Text = "FOV", Default = S.vis.fov, Min = 45, Max = 120, Rounding = 0, Callback = function(v) S.vis.fov = v end })
+    gbEspWorld:AddButton({ Text = "FPS boost", Func = function() EldforgeHub.runFPSBoost() end })
 
     -- ========================================================================
     -- TAB 8: PLAYER & SAFETY (CHARACTER -> PLAYER)
     -- ========================================================================
-    local tabPlayer = catPlayer:AddTab("Player & Safety", "user", "Movement, Stamina/AC Safety, PlayerGuard & Staff Detection")
-    local gbMove   = tabPlayer:AddLeftGroupbox("Movement & Character Mods")
-    local gbSafety = tabPlayer:AddRightGroupbox("Anti-Cheat & Player Safety")
+    local tabPlayer = catPlayer:AddTab("Movement", "user", "Movement & safety")
+    local gbMove   = tabPlayer:AddLeftGroupbox("Movement")
+    local gbSafety = tabPlayer:AddRightGroupbox("Safety")
 
-    gbMove:AddToggle("WsEnabled", { Text = "WalkSpeed Override", Default = S.player.wsEnabled, Callback = function(v) S.player.wsEnabled = v end })
-    gbMove:AddSlider("WsVal",     { Text = "WalkSpeed", Default = S.player.walkSpeed, Min = 16, Max = 140, Rounding = 0, Callback = function(v) S.player.walkSpeed = v end })
-    gbMove:AddToggle("JhEnabled", { Text = "JumpHeight Override", Default = S.player.jhEnabled, Callback = function(v) S.player.jumpHeight = v; S.player.jhEnabled = v end })
-    gbMove:AddSlider("JhVal",     { Text = "JumpHeight", Default = S.player.jumpHeight, Min = 7, Max = 90, Rounding = 0, Callback = function(v) S.player.jumpHeight = v end })
+    bindFlags(gbMove, "MovementOverrides", "Overrides", S.player, { { "Walk speed", "wsEnabled" }, { "Jump height", "jhEnabled" } })
+    gbMove:AddSlider("WsVal",     { Text = "Walk speed", Default = S.player.walkSpeed, Min = 16, Max = 140, Rounding = 0, Callback = function(v) S.player.walkSpeed = v end })
+    gbMove:AddSlider("JhVal",     { Text = "Jump height", Default = S.player.jumpHeight, Min = 7, Max = 90, Rounding = 0, Callback = function(v) S.player.jumpHeight = v end })
 
-    local tgFly = gbMove:AddToggle("FlyEnabled", { Text = "AC-Safe Flight (CFrame)", Default = S.player.flyEnabled, Tooltip = "Uses PlatformStand + CFrame without banned BodyVelocity/LinearVelocity movers", Callback = function(v) S.player.flyEnabled = v end })
+    local tgFly = gbMove:AddToggle("FlyEnabled", { Text = "Fly", Default = S.player.flyEnabled,  Callback = function(v) S.player.flyEnabled = v end })
     tgFly:AddKeyPicker("FlyKey", { Default = "None", Mode = "Toggle", Text = "Flight", Callback = function(v) tgFly:SetValue(v) end })
-    gbMove:AddSlider("FlySpeed",  { Text = "Flight Speed", Default = S.player.flySpeed, Min = 20, Max = 320, Rounding = 0, Callback = function(v) S.player.flySpeed = v end })
-    gbMove:AddToggle("Noclip",    { Text = "Noclip", Default = S.player.noclip, Callback = function(v) S.player.noclip = v end })
-    gbMove:AddToggle("InfStam",   { Text = "Infinite Stamina", Default = S.player.infStamina, Callback = function(v) S.player.infStamina = v end })
-    gbMove:AddToggle("NoDashCd",  { Text = "No Dash Cooldown", Default = S.player.noDashCd, Callback = function(v) S.player.noDashCd = v end })
-    gbMove:AddToggle("InstPrompt",{ Text = "Instant Prompts (Non-Gather)", Default = S.player.instantPrompts, Callback = function(v) S.player.instantPrompts = v end })
-    gbMove:AddToggle("ClickTp",   { Text = "Click TP (Ctrl + LMB)", Default = S.player.clickTp, Callback = function(v) S.player.clickTp = v end })
-    gbMove:AddToggle("TpDeath",   { Text = "Return to Death Position", Default = S.player.tpBackOnDeath, Callback = function(v) S.player.tpBackOnDeath = v end })
+    gbMove:AddSlider("FlySpeed",  { Text = "Fly speed", Default = S.player.flySpeed, Min = 20, Max = 320, Rounding = 0, Callback = function(v) S.player.flySpeed = v end })
+    bindFlags(gbMove, "MovementExtras", "Extras", S.player, { { "Noclip", "noclip" }, { "Stamina", "infStamina" }, { "No dash cooldown", "noDashCd" }, { "Instant prompts", "instantPrompts" }, { "Ctrl + click TP", "clickTp" }, { "Return on death", "tpBackOnDeath" } })
 
-    gbSafety:AddToggle("NoFallDmg",     { Text = "No Fall Damage", Default = S.player.noFallDmg, Callback = function(v) S.player.noFallDmg = v end })
-    gbSafety:AddToggle("AcReportGuard", { Text = "Movement Report Guard (Manual)", Default = S.player.acReportGuard, Tooltip = "Suppresses the known client MoveWatch/StandStill report emitters while enabled; no global namecall hook", Callback = function(v)
-        S.player.acReportGuard = v
-        if v and type(EldforgeHub.ensureNamecallHook) == "function" then
-            EldforgeHub.ensureNamecallHook()
-        end
-    end })
-    gbSafety:AddToggle("AntiAfk",       { Text = "Anti-AFK", Default = S.player.antiAfk, Callback = function(v) S.player.antiAfk = v end })
+    bindFlags(gbSafety, "PlayerProtection", "Protection", S.player, { { "No fall damage", "noFallDmg" }, { "Anti-AFK", "antiAfk" } })
+    gbSafety:AddLabel("Movement guard · Always on", true)
+    gbSafety:AddLabel("Client guard only; server corrections can still occur.", true)
     gbSafety:AddDivider()
-    gbSafety:AddToggle("PlayerGuard",   { Text = "PlayerGuard (Pause Farm Near Players)", Default = S.guard.playerGuard, Callback = function(v) S.guard.playerGuard = v end })
-    gbSafety:AddSlider("GuardRange",    { Text = "PlayerGuard Radius", Default = S.guard.guardRange, Min = 25, Max = 300, Rounding = 0, Suffix = " studs", Callback = function(v) S.guard.guardRange = v end })
-    gbSafety:AddToggle("NearbyRetreat", { Text = "Nearby Player Retreat", Default = S.guard.nearbyRetreat, Callback = function(v) S.guard.nearbyRetreat = v end })
-    gbSafety:AddDropdown("RetreatAct",  { Text = "Retreat Action", Default = S.guard.retreatAction, Values = { "Sky Retreat", "Hearthvale Safe", "Server Hop" }, Callback = function(v) S.guard.retreatAction = v end })
-    gbSafety:AddToggle("StaffDetect",   { Text = "Staff & Admin Detector", Default = S.guard.staffDetect, Callback = function(v) S.guard.staffDetect = v end })
-    gbSafety:AddDropdown("StaffAct",    { Text = "On Staff Join", Default = S.guard.staffAction, Values = { "Notify", "Sky Hide", "Server Hop" }, Callback = function(v) S.guard.staffAction = v end })
+    gbSafety:AddToggle("PlayerGuard",   { Text = "Pause near players", Default = S.guard.playerGuard, Callback = function(v) S.guard.playerGuard = v end })
+    gbSafety:AddToggle("NearbyRetreat", { Text = "Retreat near players", Default = S.guard.nearbyRetreat, Callback = function(v) S.guard.nearbyRetreat = v end })
+    gbSafety:AddDropdown("RetreatAct",  { Text = "Retreat to", Default = S.guard.retreatAction, Values = { "Sky Retreat", "Hearthvale Safe", "Server Hop" }, Callback = function(v) S.guard.retreatAction = v end })
+    gbSafety:AddToggle("StaffDetect",   { Text = "Staff alerts", Default = S.guard.staffDetect, Callback = function(v) S.guard.staffDetect = v end })
+    gbSafety:AddDropdown("StaffAct",    { Text = "Staff action", Default = S.guard.staffAction, Values = { "Notify", "Sky Hide", "Server Hop" }, Callback = function(v) S.guard.staffAction = v end })
 
     -- ========================================================================
     -- TAB 9: UTILITY (CHARACTER -> UTILITY)
     -- ========================================================================
-    local tabUtil = catPlayer:AddTab("Utility", "wrench", "Server Hop, Promo Codes & Discord Webhook Alerts")
-    local gbSrv   = tabUtil:AddLeftGroupbox("Server & Promo Codes")
-    local gbHook  = tabUtil:AddRightGroupbox("Discord Webhook Alerts")
+    local tabCfg = catSettings:AddTab("Settings", "settings", "Profiles & tools")
+    local tabUtil = tabCfg
+    local gbSrv   = tabUtil:AddLeftGroupbox("Server")
+    local gbHook  = tabUtil:AddRightGroupbox("Webhook")
 
-    gbSrv:AddButton({ Text = "Hop to Another Public Server", Func = function() EldforgeHub.hopServer() end })
-    gbSrv:AddButton({ Text = "Rejoin Current Server", Func = function() EldforgeHub.rejoinServer() end })
+    gbSrv:AddButton({ Text = "Server hop", Func = function() EldforgeHub.hopServer() end })
+    gbSrv:AddButton({ Text = "Rejoin", Func = function() EldforgeHub.rejoinServer() end })
     gbSrv:AddDivider()
     local customCode = "RELEASE"
-    gbSrv:AddInput("CodeInput", { Text = "Promo Code", Default = "RELEASE", Placeholder = "Enter code...", Finished = false, Callback = function(v) customCode = v end })
-    gbSrv:AddButton({ Text = "Redeem Input Code", Func = function() EldforgeHub.redeemCode(customCode) end })
-    gbSrv:AddButton({ Text = "Redeem Known Codes (RELEASE / SORRYFORBUG)", Func = function() task.spawn(EldforgeHub.redeemAllKnownCodes) end })
+    gbSrv:AddInput("CodeInput", { Text = "Code", Default = "RELEASE", Placeholder = "Enter code...", Finished = false, Callback = function(v) customCode = v end })
+    gbSrv:AddButton({ Text = "Redeem code", Func = function() EldforgeHub.redeemCode(customCode) end })
+    gbSrv:AddButton({ Text = "Redeem known codes", Func = function() task.spawn(EldforgeHub.redeemAllKnownCodes) end })
 
-    gbHook:AddToggle("WebhookEnabled", { Text = "Enable Discord Webhook", Default = S.guard.webhookEnabled, Callback = function(v) S.guard.webhookEnabled = v end })
+    gbHook:AddToggle("WebhookEnabled", { Text = "Webhook", Default = S.guard.webhookEnabled, Callback = function(v) S.guard.webhookEnabled = v end })
     gbHook:AddInput("WebhookUrl", { Text = "Webhook URL", Default = S.guard.webhookUrl, Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v) S.guard.webhookUrl = v end })
-    bindMulti(gbHook, "WebhookEvents", "Notify Events", S.guard, "webhookEvents", { "Staff", "Boss", "Death", "Drop" }, "Choose alerts sent to Discord")
-    gbHook:AddButton({ Text = "Send Test Webhook", Func = function()
+    bindMulti(gbHook, "WebhookEvents", "Events", S.guard, "webhookEvents", { "Staff", "Boss", "Death", "Drop" }, "Choose alerts sent to Discord")
+    gbHook:AddButton({ Text = "Test webhook", Func = function()
         local prev = S.guard.webhookEnabled
         S.guard.webhookEnabled = true
         local ok = EldforgeHub.sendWebhook("Beverly Hub · Test", "Eldforge webhook connection verified!", 65380)
@@ -6230,27 +6929,18 @@ do
     -- ========================================================================
     -- TAB 10: SETTINGS (SETTINGS -> SETTINGS)
     -- ========================================================================
-    local tabCfg = catSettings:AddTab("Settings", "settings", "Color Themes, SaveManager Profiles, Account Telemetry & Unload")
-    local gbUiCfg  = tabCfg:AddLeftGroupbox("Appearance & Unload")
-    local gbProf   = tabCfg:AddRightGroupbox("Account Telemetry & Controls")
+    local gbUiCfg  = tabCfg:AddLeftGroupbox("Interface")
+    local gbProf   = tabCfg:AddRightGroupbox("Account")
 
     local themeNames = {}
     for k in pairs(THEMES) do table.insert(themeNames, k) end
     table.sort(themeNames)
 
     gbUiCfg:AddDropdown("ThemeSelect", {
-        Text = "UI Theme", Default = S.ui.theme, Values = themeNames,
+        Text = "Theme", Default = S.ui.theme, Values = themeNames,
         Callback = function(v) applyTheme(v) end,
     })
-    gbUiCfg:AddDropdown("NotifySide", {
-        Text = "Notification Side", Default = S.ui.notifySide, Values = { "Right", "Left" },
-        Callback = function(v) S.ui.notifySide = v; pcall(function() Library:SetNotifySide(v) end) end,
-    })
-    gbUiCfg:AddButton({ Text = "Toggle Floating HUDs (Parry / Radar)", Func = function()
-        S.parry.logHud = not S.parry.logHud
-        S.esp.radarHud = not S.esp.radarHud
-    end })
-    gbUiCfg:AddButton({ Text = "Unload Beverly Hub Cleanly", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() EldforgeHub.Unload() end })
+    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() EldforgeHub.Unload() end })
 
     local lblAccount = gbProf:AddLabel("Level: ? | Class: ? | Weapon: None", true)
     local lblStats   = gbProf:AddLabel("Race: ? | SkillPoints: 0 | Ping: 0ms", true)
@@ -6260,17 +6950,39 @@ do
         pcall(function()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
-            SaveManager:SetFolder("BeverlyHub/Eldforge")
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "AcReportGuard", "TravelKind", "TravelDestination" })
+            if type(SaveManager.LoadJSON) == "function" then
+                local originalLoadJSON = SaveManager.__CompactOriginalLoadJSON or SaveManager.LoadJSON
+                SaveManager.__CompactOriginalLoadJSON = originalLoadJSON
+                SaveManager.LoadJSON = function(self, content)
+                    local ok, decoded = pcall(HttpService.JSONDecode, HttpService, content)
+                    if ok and type(decoded) == "table" and type(decoded.objects) == "table" then
+                        content = HttpService:JSONEncode(migrateCompactConfig(decoded))
+                    end
+                    return originalLoadJSON(self, content)
+                end
+            end
+            SaveManager:SetFolder("BeverlyHub/Eldforge/FourbluesPort")
             SaveManager:BuildConfigSection(tabCfg)
-            SaveManager:LoadAutoloadConfig()
+            if not EldforgeHub.SkipUIAutoload then SaveManager:LoadAutoloadConfig() end
         end)
     end
+
+    -- Always-on client guard policy; do not globally hold PlatformStand/noclip.
+    local function enableAlwaysOnGuard()
+        S.player.acReportGuard=true
+        local toggle=Library.Toggles and Library.Toggles.AcReportGuard
+        if toggle and type(toggle.SetValue)=="function" then toggle:SetValue(true) end
+        if type(EldforgeHub.ensureNamecallHook)=="function" then EldforgeHub.ensureNamecallHook() end
+    end
+    -- END ALWAYS-ON GUARD POLICY
+    enableAlwaysOnGuard()
 
     -- ========================================================================
     -- LIVE HEARTBEAT & TELEMETRY REFRESH LOOP
     -- ========================================================================
-    spawnLoop("UIHeartbeat", function()
+    if EldforgeHub.UIHeartbeatThread then pcall(task.cancel, EldforgeHub.UIHeartbeatThread) end
+    EldforgeHub.UIHeartbeatThread = spawnLoop("UIHeartbeat", function()
         if not isAliveEpoch() then return end
 
         local lv  = tostring(getStatVal("Level") or 0)
@@ -6298,12 +7010,13 @@ do
                 end
             end
 
-            lblParryStats:SetText(("AnimDB: %d | Blk: %d (Perf: %d) | Dodg: %d (Perf: %d)")
+            lblRecorder:SetText(("%s | Events: %d | Timing sets: %d"):format(S.parry.recording and "Recording" or "Paused", #PE.records, PE.learnedCount))
+            lblParryStats:SetText(("%d animations · Block %d/%d perfect · Dodge %d/%d perfect")
                 :format(PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))
 
             local qs = EldforgeHub.QuestsState
             if qs then
-                lblStoryStatus:SetText(("Quest: %s (%s) | Side: %d/%d | Tut: %s")
+                lblStoryStatus:SetText(("Quest: %s (%s) · %d/%d · Tutorial %s")
                     :format(qs.storyQuestName, qs.storyObjText, qs.storyDoneCount, qs.storyTotalCount, qs.tutorialStep))
                 lblQuestStatus:SetText(("Rank %s (%d/%d) | Hunt: %s | Bounty: %s")
                     :format(qs.guildRank, qs.guildDone, qs.guildTotal, qs.activeHuntText, qs.bountyText))

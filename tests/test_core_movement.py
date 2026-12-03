@@ -255,18 +255,54 @@ class CoreMovementTests(unittest.TestCase):
         self.assertFalse(self.world.char.hum.PlatformStand)
         self.assertTrue(self.world.char.parts[1].CanCollide)
 
-    def test_timeout_returns_false_without_teleport(self):
+    def test_long_travel_does_not_stop_at_eighteen_seconds(self):
         a = self.world.start(self.world, self.cf.new(10000, 0, 0), False)
-        self.world.finish(self.world, a)
-        self.assertFalse(a.result)
-        self.assertLess(self.world.hrp.Position.X, 3000)
+        self.world.finish(self.world, a, 6000)
+        self.assertTrue(a.result)
+        self.assertAlmostEqual(self.world.hrp.Position.X, 10000)
+        self.assertGreater(self.world.time, 18)
         self.assertFalse(self.world.char.hum.PlatformStand)
-        self.assertTrue(self.world.char.parts[1].CanCollide)
         for write in self.world.hrp.writes.values():
             before, after = write.before.Position, write.after.Position
-            distance = sum((after[k] - before[k]) ** 2 for k in ("X", "Y", "Z")) ** 0.5
-            self.assertLessEqual(distance, 145 / 60 + 1e-6)
-            self.assertAlmostEqual(write.after.UpVector.Y, 1)
+            distance = sum((after[k]-before[k])**2 for k in ("X","Y","Z"))**0.5
+            self.assertLessEqual(distance,145/60+1e-6)
+
+    def test_repeated_snapbacks_keep_same_goal_then_arrive(self):
+        a = self.world.start(self.world, self.cf.new(1000,0,0),False)
+        for i in range(1400):
+            if i % 10 == 0:
+                self.world.hrp.CFrame=self.cf.new(0,0,0)
+            self.world.resume(self.world,a)
+        self.assertIsNone(a.result)
+        self.assertTrue(self.api.isMoveActive())
+        self.assertGreater(self.world.time,18)
+        self.world.finish(self.world,a,1500)
+        self.assertTrue(a.result)
+        self.assertAlmostEqual(self.world.hrp.Position.X,1000)
+
+    def test_manual_cancel_still_stops_during_snapback_retry(self):
+        a=self.world.start(self.world,self.cf.new(1000,0,0),False)
+        for _ in range(60):
+            self.world.hrp.CFrame=self.cf.new(0,0,0)
+            self.world.resume(self.world,a)
+        self.api.cancelMove()
+        self.world.resume(self.world,a)
+        self.assertFalse(a.result)
+        self.assertFalse(self.api.isMoveActive())
+        self.assertFalse(self.world.char.hum.PlatformStand)
+        self.assertTrue(self.world.char.parts[1].CanCollide)
+
+    def test_correction_during_arrival_settle_resumes_same_goal(self):
+        a=self.world.start(self.world,self.cf.new(10,0,0),False)
+        for _ in range(10):
+            if abs(self.world.hrp.Position.X-10)<1e-6:
+                break
+            self.world.resume(self.world,a)
+        self.assertIsNone(a.result)
+        self.world.hrp.CFrame=self.cf.new(0,0,0)
+        self.world.finish(self.world,a,100)
+        self.assertTrue(a.result)
+        self.assertAlmostEqual(self.world.hrp.Position.X,10)
 
     def test_forced_instant_handoff_cancels_old_coroutine(self):
         a = self.world.start(self.world, self.cf.new(100, 0, 0), False)

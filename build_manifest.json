@@ -1,0 +1,249 @@
+{
+  "version": "2.0.0-fb",
+  "target": "C:\\Users\\bevan\\Documents\\BeverlyHub\\eldforge\\main.lua",
+  "baseAdapterCommit": "f3c2491bcca67e0823a8741c9360ba8e6ccae964",
+  "fourbluesSourcesUnmodified": true,
+  "fourbluesNormalizedSHA256": {
+    "03_parry_anim_db.lua": "b9db629458d3604df9122f01e46e7063fea665a16a17538c1b1b6fb58fc7cde8",
+    "04_parry_runtime.lua": "2aaad5b17de53859e923419de4eab7f8cc5a52f4cf7b5e138cce3a7222e6077b"
+  },
+  "files": {
+    "src\\01_core_state.lua": "d67f671667e0e1bd878d015f6f48061632754397de7c58e2ace05b4daa329c71",
+    "src\\02_combat_farm.lua": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
+    "src\\03_parry_anim_db.lua": "5988f92def5f98eada9a50c12655b770a11fe095e10d70c1ab1f0ba2a51a7e2f",
+    "src\\04_parry_runtime.lua": "b8e98a60cf73c306af9449c4299d836f2e2817c62c0549ffb870cd993a135f0f",
+    "src\\05_lockon_progression.lua": "8e07d0ab331b0b9c3266b9358d7043f388c9f3094c7007cb8a4f900f850ebf1d",
+    "src\\06_quests_activities.lua": "ba317759a3180e5f3ddf4c6a986dda46f7e28d6347345bdd4b749263c0cdeacc",
+    "src\\07_world_fishing.lua": "287793d778bdf9cd22d718265cdd98b9fd1e19f658417ce639063b813e583dcd",
+    "src\\08_player_esp_safety.lua": "cc67668c65cff8ff75bc05c2ff4f41eaeea91bc389ae4ba63a5f20dd79bf85d4",
+    "src\\09_huds_unload.lua": "eb15b2bd26da8ba945af960ea552b20152ccac45d2ef937900b498c12383a457",
+    "src\\10_ui_builder.lua": "020d8622e773ed163b20606a98207a06d551473f6411ec1c6b0df4153bcf6d99"
+  },
+  "mainSHA256": "70cea37df448c9681082127ce499e95e94aa0aef20208ebf0d82a7e50f384451",
+  "checks": {
+    "movement": {
+      "passed": 31,
+      "total": 31
+    },
+    "queueCueLogic": {
+      "passed": 10,
+      "total": 10
+    },
+    "recorderIntegration": {
+      "passed": 4,
+      "total": 4,
+      "packetChecksSkipped": 7
+    },
+    "movementReportGuard": {
+      "passed": 44,
+      "total": 44
+    },
+    "physicsBridge": {
+      "passed": 12,
+      "total": 12
+    },
+    "alwaysOnStartup": {
+      "passed": 5,
+      "total": 5
+    }
+  },
+  "claims": {
+    "universalMoveCoverage": false,
+    "verifiedLiveSnapbackImmunity": false,
+    "verifiedNewEngineBlockPacket": false,
+    "verifiedLiveClientGuardInstallation": true,
+    "verified20SecondFarmTrialWithoutNewCorrections": true
+  },
+  "snapbackGuardPatch": {
+    "date": "2026-12-03",
+    "timezone": "Asia/Bangkok",
+    "preservation": {
+      "before": {
+        "src\\01_core_state.lua": "b26f5806ea862d8af7813e57b1150465d8a73a949c57a9c5a2ede90502b59a2c",
+        "src\\02_combat_farm.lua": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
+        "src\\03_parry_anim_db.lua": "5988f92def5f98eada9a50c12655b770a11fe095e10d70c1ab1f0ba2a51a7e2f",
+        "src\\04_parry_runtime.lua": "b8e98a60cf73c306af9449c4299d836f2e2817c62c0549ffb870cd993a135f0f",
+        "src\\05_lockon_progression.lua": "8e07d0ab331b0b9c3266b9358d7043f388c9f3094c7007cb8a4f900f850ebf1d",
+        "src\\06_quests_activities.lua": "ba317759a3180e5f3ddf4c6a986dda46f7e28d6347345bdd4b749263c0cdeacc",
+        "src\\07_world_fishing.lua": "287793d778bdf9cd22d718265cdd98b9fd1e19f658417ce639063b813e583dcd",
+        "src\\08_player_esp_safety.lua": "cc8478677703f96df3280f75752655fa675d99a0cbdfa14da993a05a13e3e9d3",
+        "src\\09_huds_unload.lua": "eb15b2bd26da8ba945af960ea552b20152ccac45d2ef937900b498c12383a457",
+        "src\\10_ui_builder.lua": "fbe5d135be341144fc8dcaf6f626d9b034025d40e0a2b10fde8839d48758a813"
+      },
+      "after": {
+        "src\\01_core_state.lua": "b26f5806ea862d8af7813e57b1150465d8a73a949c57a9c5a2ede90502b59a2c",
+        "src\\02_combat_farm.lua": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
+        "src\\03_parry_anim_db.lua": "5988f92def5f98eada9a50c12655b770a11fe095e10d70c1ab1f0ba2a51a7e2f",
+        "src\\04_parry_runtime.lua": "b8e98a60cf73c306af9449c4299d836f2e2817c62c0549ffb870cd993a135f0f",
+        "src\\05_lockon_progression.lua": "8e07d0ab331b0b9c3266b9358d7043f388c9f3094c7007cb8a4f900f850ebf1d",
+        "src\\06_quests_activities.lua": "ba317759a3180e5f3ddf4c6a986dda46f7e28d6347345bdd4b749263c0cdeacc",
+        "src\\07_world_fishing.lua": "287793d778bdf9cd22d718265cdd98b9fd1e19f658417ce639063b813e583dcd",
+        "src\\08_player_esp_safety.lua": "afe4b8287eb620f0829f6f8551314c17efb8e618f1df03518eb7f74f261978cd",
+        "src\\09_huds_unload.lua": "eb15b2bd26da8ba945af960ea552b20152ccac45d2ef937900b498c12383a457",
+        "src\\10_ui_builder.lua": "fbe5d135be341144fc8dcaf6f626d9b034025d40e0a2b10fde8839d48758a813"
+      },
+      "changed": [
+        "src\\08_player_esp_safety.lua"
+      ],
+      "unchanged": [
+        "src\\01_core_state.lua",
+        "src\\02_combat_farm.lua",
+        "src\\03_parry_anim_db.lua",
+        "src\\04_parry_runtime.lua",
+        "src\\05_lockon_progression.lua",
+        "src\\06_quests_activities.lua",
+        "src\\07_world_fishing.lua",
+        "src\\09_huds_unload.lua",
+        "src\\10_ui_builder.lua"
+      ]
+    },
+    "liveToolText": "[client=561ab028-eeb4-44e8-bff9-ef9222a59e1f place=Eldforge job=33c41d43-c028-4244-980f-2ce4fbdc2dbb]\n{{corrections=8,farm=true,target=\"Slime\",ui=true,guard={lastScan=8419.8804152,reportsSuppressed=1068,pullChecksBypassed=4353,active=true,scope=\"farm-grace\",installed={WeaponFloatGuardK2511j=true,MoveWatchK2611h=true,[\"StandStillK2511p/report\"]=true,[\"WeaponFloatGuardK2511j/report\"]=true,StandStillK2511p=true,[\"StandStillK2511p/skipChar\"]=true,[\"MoveWatchK2611h/send\"]=true},version=3,ready=true},blocked=false},n=1}",
+    "tests": {
+      "guard": {
+        "passed": 36,
+        "total": 36
+      },
+      "movement": {
+        "passed": 31,
+        "total": 31
+      }
+    },
+    "verifiedServerSnapbackImmunity": false,
+    "residualCorrectionsObserved": {
+      "before": 2,
+      "after": 8,
+      "cause": "UNATTRIBUTED_EXTERNAL_POSITION_CORRECTIONS"
+    },
+    "lastConnectionState": "No Roblox clients are currently connected."
+  },
+  "advancedSnapbackV4": {
+    "date": "2026-12-03",
+    "timezone": "Asia/Bangkok",
+    "placeVersion": 8092,
+    "target": "C:\\Users\\bevan\\Documents\\BeverlyHub\\eldforge\\main.lua",
+    "changedRuntime": [
+      "src\\08_player_esp_safety.lua"
+    ],
+    "unchangedRuntimeModules": 9,
+    "beforeSHA256": {
+      "src\\01_core_state.lua": "b26f5806ea862d8af7813e57b1150465d8a73a949c57a9c5a2ede90502b59a2c",
+      "src\\02_combat_farm.lua": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
+      "src\\03_parry_anim_db.lua": "5988f92def5f98eada9a50c12655b770a11fe095e10d70c1ab1f0ba2a51a7e2f",
+      "src\\04_parry_runtime.lua": "b8e98a60cf73c306af9449c4299d836f2e2817c62c0549ffb870cd993a135f0f",
+      "src\\05_lockon_progression.lua": "8e07d0ab331b0b9c3266b9358d7043f388c9f3094c7007cb8a4f900f850ebf1d",
+      "src\\06_quests_activities.lua": "ba317759a3180e5f3ddf4c6a986dda46f7e28d6347345bdd4b749263c0cdeacc",
+      "src\\07_world_fishing.lua": "287793d778bdf9cd22d718265cdd98b9fd1e19f658417ce639063b813e583dcd",
+      "src\\08_player_esp_safety.lua": "afe4b8287eb620f0829f6f8551314c17efb8e618f1df03518eb7f74f261978cd",
+      "src\\09_huds_unload.lua": "eb15b2bd26da8ba945af960ea552b20152ccac45d2ef937900b498c12383a457",
+      "src\\10_ui_builder.lua": "fbe5d135be341144fc8dcaf6f626d9b034025d40e0a2b10fde8839d48758a813"
+    },
+    "afterSHA256": {
+      "src\\01_core_state.lua": "b26f5806ea862d8af7813e57b1150465d8a73a949c57a9c5a2ede90502b59a2c",
+      "src\\02_combat_farm.lua": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
+      "src\\03_parry_anim_db.lua": "5988f92def5f98eada9a50c12655b770a11fe095e10d70c1ab1f0ba2a51a7e2f",
+      "src\\04_parry_runtime.lua": "b8e98a60cf73c306af9449c4299d836f2e2817c62c0549ffb870cd993a135f0f",
+      "src\\05_lockon_progression.lua": "8e07d0ab331b0b9c3266b9358d7043f388c9f3094c7007cb8a4f900f850ebf1d",
+      "src\\06_quests_activities.lua": "ba317759a3180e5f3ddf4c6a986dda46f7e28d6347345bdd4b749263c0cdeacc",
+      "src\\07_world_fishing.lua": "287793d778bdf9cd22d718265cdd98b9fd1e19f658417ce639063b813e583dcd",
+      "src\\08_player_esp_safety.lua": "cc67668c65cff8ff75bc05c2ff4f41eaeea91bc389ae4ba63a5f20dd79bf85d4",
+      "src\\09_huds_unload.lua": "eb15b2bd26da8ba945af960ea552b20152ccac45d2ef937900b498c12383a457",
+      "src\\10_ui_builder.lua": "fbe5d135be341144fc8dcaf6f626d9b034025d40e0a2b10fde8839d48758a813"
+    },
+    "mechanics": {
+      "driftGuard": {
+        "source": "Players.GaringKriuks.PlayerScripts.RojoClient.DriftGuardK2511j",
+        "observed": "Heartbeat drift latch; PreSimulation horizontal velocity clamp; separate report/reportStuck/reportGhost helpers",
+        "patch": "Version 4 exact-source, current-character-scoped skip/report wrappers"
+      },
+      "terrainCorrection": {
+        "displacementStuds": 8.2086610794067,
+        "expectedHeightAboveFloor": -3.5871810913086,
+        "actualHeightAboveFloor": 3.754150390625,
+        "floor": "Workspace.Map.Model.Overworld.Model.Part",
+        "nearestRecordedDamageSeconds": 3.5837553000001,
+        "interpretation": "Consistent with terrain/Humanoid collision resolution; not proof of server-authoritative anti-cheat correction"
+      },
+      "physicsBridge": {
+        "owner": "SnapbackGuard",
+        "changes": "Scoped PlatformStand and CanCollide ownership during hub-controlled farm/quest following only",
+        "doesNotChange": [
+          "CFrame writer",
+          "movement step function",
+          "speed",
+          "distance",
+          "farm mode",
+          "UI"
+        ],
+        "restoresOn": [
+          "farm/quest stop",
+          "dead character",
+          "player-guard pause",
+          "flight/glide handoff",
+          "unload"
+        ]
+      }
+    },
+    "settings": {
+      "speed": 145,
+      "mode": "Behind",
+      "distance": 7,
+      "flySpeed": 80
+    },
+    "trials": [
+      {
+        "name": "v3_baseline",
+        "seconds": 8.2264192999992,
+        "deltaCorrections": 0
+      },
+      {
+        "name": "v4_drift_scope",
+        "seconds": 8.3639211999998,
+        "deltaCorrections": 1
+      },
+      {
+        "name": "v4_physics_bridge",
+        "seconds": 8.1966871000004,
+        "deltaCorrections": 0
+      },
+      {
+        "name": "v4_bridge_extended",
+        "seconds": 0.24953639999876,
+        "samples": 0,
+        "abortedReason": "Low HP; not a valid successful movement trial"
+      },
+      {
+        "name": "v4_bridge_extended_retry",
+        "seconds": 20.245428099999,
+        "samples": 77,
+        "activeFarmSamples": 77,
+        "bridgeSamples": 76,
+        "beforeCorrections": 9,
+        "afterCorrections": 9,
+        "deltaCorrections": 0,
+        "restored": true,
+        "manualStopRespected": true
+      }
+    ],
+    "checks": {
+      "movement": 31,
+      "scopedGuard": 44,
+      "physicsBridge": 12,
+      "totalPassed": 87,
+      "total": 87
+    },
+    "verifiedAllServerSnapbackImmunity": false,
+    "liveEvidence": "[client=bf090c53-4cd8-4538-aaba-6654a2f5de69 place=Eldforge job=545c4b5c-5cfa-4275-9ee6-7acdc81126cc]\n{{trials={{seconds=8.2264192999992,bridgeSamples=0,samples=33,delta=0,before=0,name=\"v3_baseline\",activeSamples=0,restored=true,settings={speed=145,mode=\"Behind\",flySpeed=80,dist=7},after=0,health=150},{seconds=8.3639211999998,bridgeSamples=0,samples=32,delta=1,before=0,name=\"v4_drift_scope\",activeSamples=0,restored=true,settings={speed=145,mode=\"Behind\",flySpeed=80,dist=7},after=1,health=134.94111633301},{seconds=8.1966871000004,bridgeSamples=0,samples=32,delta=0,before=9,name=\"v4_physics_bridge\",activeSamples=0,restored=true,settings={speed=145,mode=\"Behind\",flySpeed=80,dist=7},after=9,health=94.64183807373},{seconds=0.24953639999876,bridgeSamples=0,samples=0,delta=0,manualStop=false,before=9,name=\"v4_bridge_extended\",activeSamples=0,restored=true,settings={speed=145,mode=\"Behind\",flySpeed=80,dist=7},health=21.288097381592,after=9},{manualStopRespected=true,seconds=20.245428099999,bridgeSamples=76,samples=77,delta=0,manualStop=false,before=9,name=\"v4_bridge_extended_retry\",activeSamples=77,restored=true,settings={speed=145,mode=\"Behind\",flySpeed=80,dist=7},health=160,after=9}},farm=false,hp=153.19262695312,guard={lastScan=9424.4164075,advancedReady=true,active=false,scope=\"inactive\",driftChecksBypassed=4620,installed={WeaponFloatGuardK2511j=true,[\"DriftGuardK2511j/report\"]=true,StandStillK2511p=true,MoveWatchK2611h=true,[\"WeaponFloatGuardK2511j/report\"]=true,[\"StandStillK2511p/skipChar\"]=true,[\"DriftGuardK2511j/skipChar\"]=true,[\"StandStillK2511p/report\"]=true,[\"DriftGuardK2511j/reportStuck\"]=true,[\"MoveWatchK2611h/send\"]=true,[\"DriftGuardK2511j/reportGhost\"]=true,DriftGuardK2511j=true},reportsSuppressed=1293,version=4,physicsBridgeActive=false,pullChecksBypassed=9605,ready=true},platformStand=false},n=1}"
+  },
+  "alwaysOnGuard": {
+    "date": "2026-12-03",
+    "defaultEnabled": true,
+    "ignoredConfigKey": "AcReportGuard",
+    "startupForceOnAfterAutoload": true,
+    "canBeExplicitlyDisabledByUser": true,
+    "physicsPermanentlyEnabled": false,
+    "movementBlockSHA256": "a8b840903ba1f86c517e7d400ba9fd3a0934f8f26d6f555c242beb3ed7c0037c",
+    "combatSourceSHA256": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
+    "testsPassed": 92,
+    "liveEvidence": "[client=bf090c53-4cd8-4538-aaba-6654a2f5de69 place=Eldforge job=545c4b5c-5cfa-4275-9ee6-7acdc81126cc]\n{{farm=false,platformStand=false,guard={lastScan=10158.9391462,advancedReady=true,active=true,scope=\"manual\",driftChecksBypassed=8929,installed={WeaponFloatGuardK2511j=true,[\"DriftGuardK2511j/report\"]=true,StandStillK2511p=true,MoveWatchK2611h=true,[\"WeaponFloatGuardK2511j/report\"]=true,[\"StandStillK2511p/skipChar\"]=true,[\"DriftGuardK2511j/skipChar\"]=true,[\"StandStillK2511p/report\"]=true,[\"DriftGuardK2511j/reportStuck\"]=true,[\"MoveWatchK2611h/send\"]=true,[\"DriftGuardK2511j/reportGhost\"]=true,DriftGuardK2511j=true},reportsSuppressed=1324,version=4,physicsBridgeActive=false,pullChecksBypassed=18223,ready=true},quest=false,gather=false,alwaysOn=true},n=1}"
+  }
+}

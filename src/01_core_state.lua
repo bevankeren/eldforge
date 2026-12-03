@@ -6,6 +6,12 @@ if not PlaceCheck then
     warn(("[BeverlyHub Eldforge] Unexpected GameId/PlaceId (%s / %s); proceeding cautiously."):format(tostring(game.GameId), tostring(game.PlaceId)))
 end
 
+-- Remove the previous standalone experiment before loading the new full hub.
+do
+    local e = type(getgenv)=="function" and getgenv() or _G
+    if type(e.EldforgeParry)=="table" and type(e.EldforgeParry.Unload)=="function" then pcall(function() e.EldforgeParry:Unload() end) end
+    e.EldforgeParry=nil
+end
 -- Unload previous instance cleanly if re-executed
 do
     local prev = rawget(_G, "EldforgeHub") or rawget(shared, "EldforgeHub")
@@ -47,6 +53,7 @@ end
 local function purgeOrphanGuis()
     local names = {
         BeverlyParryHud = true,
+        BeverlyEldforgeParry = true,
         BeverlyRadarGui = true,
         BeverlyLockBanner = true,
         BeverlyBossAlert = true,
@@ -106,7 +113,7 @@ end
 -- GLOBAL HUB TABLE & LIFECYCLE MANAGEMENT
 -- ============================================================================
 local EldforgeHub = {
-    Version     = "1.0.0",
+    Version     = "2.0.0-fb",
     Epoch       = EPOCH,
     Unloaded    = false,
     Connections = {},
@@ -156,7 +163,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "1.0.0",
+    version = "2.0.0-fb",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -194,15 +201,16 @@ local S = {
         timingOffset   = 0.00,
         reactionDelay  = 0.00,
         holdMs         = 145,
+        recordRange = 100, leadMs = 55, recording = true, learnFromHits = false, hitboxPadding = 1, verticalTolerance = 8,
         smartEvade     = true,
         faceAttacker   = true,
         multiAttacker  = true,
         predictVel     = true,
         pingComp       = true,
         hitboxCheck    = true,
-        autoClash      = true,
+        autoClash      = false,
         clashRate      = 24,
-        autoQte        = true,
+        autoQte        = false,
         qteInstant     = true,
         visualizer     = false,
         logHud         = false,
@@ -285,7 +293,7 @@ local S = {
         infStamina     = true,
         noDashCd       = false,
         noFallDmg      = true,
-        acReportGuard  = false,
+        acReportGuard  = true,
         instantPrompts = false,
         clickTp        = false,
         tpBackOnDeath  = false,
@@ -731,6 +739,7 @@ local _physicsOwners, _physicsBaselines = {}, {}
 local _noclipOwners, _noclipBaselines = {}, {}
 
 local function clearMovementOwners()
+    if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CHARACTER_OR_UNLOAD" end
     _moveToken = _moveToken + 1
     _moveActive = false
     for hum, state in pairs(_physicsBaselines) do
@@ -824,6 +833,7 @@ local function isMoveActive()
 end
 
 local function cancelMove()
+    if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CANCELLED" end
     _moveToken = _moveToken + 1
     _moveActive = false
     setPhysicsHold("Glide", false)
@@ -902,8 +912,9 @@ local function moveToCFrame(targetCF, forceInstant)
     end
     _moveActive = true
     local completed = false
-    local t0 = os.clock()
-    local lastT = t0
+    local lastT = os.clock()
+    local lastCommandedCF, stableArrivalAt = nil, nil
+    EldforgeHub.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0}
 
     while isAliveEpoch() and tok == _moveToken do
         char = getChar()
@@ -921,21 +932,28 @@ local function moveToCFrame(targetCF, forceInstant)
 
         local diff = targetCF.Position - hrp.Position
         local rem = diff.Magnitude
-        if rem <= 0.0001 then
-            completed = true
-            break
+        if lastCommandedCF then
+            local correction=(hrp.Position-lastCommandedCF.Position).Magnitude
+            if correction>0.5 then
+                EldforgeHub.MovementStatus.corrections=EldforgeHub.MovementStatus.corrections+1
+                EldforgeHub.MovementStatus.lastCorrection=correction
+                stableArrivalAt=nil
+            end
         end
-        if (now - t0) >= 18 then break end
+        if rem<=0.0001 then
+            stableArrivalAt=stableArrivalAt or now
+            if now-stableArrivalAt>=0.25 then completed=true; break end
+        else
+            stableArrivalAt=nil
+        end
         hrp.CFrame = stepMovementCF(hrp.CFrame, targetCF, dt, speed)
-        if (targetCF.Position - hrp.Position).Magnitude <= 0.0001 then
-            completed = true
-            break
-        end
+        lastCommandedCF = hrp.CFrame
         RunService.Heartbeat:Wait()
     end
 
     -- A cancelled coroutine must never restore over its replacement's state.
     if tok == _moveToken then
+        if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false end
         _moveActive = false
         setPhysicsHold("Glide", false)
         setNoclipOwner("Glide", false)

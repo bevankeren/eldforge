@@ -122,14 +122,17 @@ class CombatMovementTests(unittest.TestCase):
     def test_sky_heal_uses_same_bounded_writer(self):
         self.check("hum.Health=20;waits=0;task.wait=function()for i=1,6 do render(1/60)end;waits=waits+1;if waits==3 then hum.Health=90 end end;local before=hrp.Position;assert(TEST.heal());assert(maxWrite<=80/60+1e-8);assert((hrp.Position-before).Magnitude<30);assert(hum.PlatformStand);assert(CombatState.retreatRecovering);assert(not CombatState.inSkyHeal)")
 
-    def test_external_correction_pauses_without_snapback(self):
-        self.check("m=newMob(0,0,0);TEST.step(m);render(1/60);hrp.CFrame=CFrame.new(hrp.Position+vec(20,0,0));local before=writes;render(1/60);assert(writes==before);assert(CombatState.movement.blocked);assert(CombatState.movement.corrections==1);assert(not S.farm.enabled);assert(not S.farm.fastM1);assert(not S.quests.autoStoryQuest);for i=1,10 do render(1/60)end;assert(writes==before)")
+    def test_external_correction_continues_and_preserves_feature_flags(self):
+        self.check("S.farm.fastM1=true;S.quests.autoStoryQuest=true;m=newMob(0,0,0);TEST.step(m);render(1/60);hrp.CFrame=CFrame.new(hrp.Position+vec(20,0,0));local actual=hrp.Position;local before=writes;render(1/60);assert(writes==before+1);assert(not CombatState.movement.blocked);assert(CombatState.movement.corrections==1);assert(S.farm.enabled and S.farm.fastM1 and S.quests.autoStoryQuest);assert(CombatState.holdTarget==m);assert((hrp.Position-actual).Magnitude<=80/60+1e-8)")
 
     def test_small_physics_drift_does_not_pause(self):
         self.check("m=newMob(0,0,0);TEST.step(m);render(1/60);hrp.CFrame=CFrame.new(hrp.Position+vec(1,0,0));render(1/60);assert(not CombatState.movement.blocked)")
 
-    def test_resume_requires_explicit_reset(self):
-        self.check("m=newMob(0,0,0);TEST.step(m);render(1/60);hrp.CFrame=CFrame.new(hrp.Position+vec(20,0,0));render(1/60);S.farm.enabled=true;assert(not TEST.step(m));TEST.reset();assert(TEST.step(m));render(1/60);assert(not CombatState.movement.blocked)")
+    def test_repeated_corrections_continue_without_reset(self):
+        self.check("m=newMob(0,0,0);TEST.step(m);render(1/60);for i=1,20 do hrp.CFrame=CFrame.new(hrp.Position+vec(20,0,0));local actual=hrp.Position;local before=writes;render(1/60);assert(writes==before+1);assert((hrp.Position-actual).Magnitude<=80/60+1e-8);assert(not CombatState.movement.blocked);assert(S.farm.enabled);assert(CombatState.holdTarget==m) end;assert(CombatState.movement.corrections==20)")
+
+    def test_manual_stop_still_stops_after_correction(self):
+        self.check("m=newMob(0,0,0);TEST.step(m);render(1/60);hrp.CFrame=CFrame.new(hrp.Position+vec(20,0,0));render(1/60);S.farm.enabled=false;S.quests.autoStoryQuest=false;local before=writes;render(1/60);assert(writes==before);assert(not physics.Combat);assert(not noclip.Combat)")
 
     def test_glide_owner_prevents_competing_combat_writer(self):
         self.check("m=newMob(0,0,0);TEST.step(m);render(1/60);EldforgeHub.setPhysicsHold('Glide',true);moving=true;local before=writes;render(1/60);assert(writes==before);assert(hum.PlatformStand);assert(not physics.Combat);assert(physics.Glide);assert(not TEST.step(m))")
