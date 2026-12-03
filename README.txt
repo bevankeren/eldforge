@@ -235,3 +235,16 @@ weapon drawn after sheathing. Exactly one equip attempt; five repeats made no mo
 attempts. Numeric skill Tools remained in Backpack. Farm/Quest states preserved.
 20 new equip regressions, 161 total tests passed. Build/UTF-8 checks passed.
 Core movement and safety modules are byte-identical to the pre-equip-fix baseline.
+
+FLUFFY HUB LOGO
+Original user-supplied pink cat: assets/fluffy-logo.png (1254 x 1254 PNG).
+Original pixels/background are unchanged. SHA-256 is recorded in build_manifest.json.
+09_logo_asset.lua resolves a packaged or cached PNG, otherwise downloads the repo
+asset and registers it through getcustomasset (getsynasset fallback). Executors need
+custom-image/filesystem support; unsupported/offline failures keep the default icon
+instead of breaking the UI. No personal Downloads path is embedded in the script.
+10_ui_builder.lua uses it for the header and the existing menu button. Image tint
+is white and only the logo's theme color binding is removed, preserving pink across
+themes without changing other UI elements. Images are loaded/cached once, not polled.
+11 branding tests and 172 total regressions passed; main.lua builds from 11 modules.
+Live in-game visual verification was unavailable: no MCP client connected.

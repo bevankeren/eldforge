@@ -78,3 +78,5 @@ WEAPON EQUIP FIX 2026-12-03
 [client=20a0415f-3534-4dc8-8925-4d205d151103 place=Eldforge job=8ed97f7e-6225-412a-8d23-3ce66135a5aa]
 {{epoch=5,verification={farmPreserved=true,sheathed=true,selected="iron_sword",quest=false,beforeUID="iron_sword",questPreserved=true,keybind="E",done=true,afterSheathe="iron_sword",status="READY",uid="iron_sword",actualHeld="iron_sword",farm=false,attempts=1,beforeAttempts=0,afterRepeatedAttempts=1,ready=true},patch={version=1,epoch=5,selectedUID="iron_sword",keybind="E"},farm=false,status={state="READY",expectedUID="iron_sword",keybind="E",uid="iron_sword",attempts=1},heldTools={},quest=false,guard=true},n=1}
 Offline: test_weapon_equip.py 20 passed; total suite 161 passed. Build block check OK, exit 0. Native equip uses the same Humanoid:EquipTool path as the game's E weapon handler; no numerical skill keys or synthetic E presses.
+
+BRANDING: original PNG copied unchanged; SHA256=bdfc4474ae1a0367b00fec2e969ae5d9440b6f6babcfd6b89c630bd634b02e44; bytes=1218431. Header/menu bindings and cache/theme/fallback tests: 11 passed. Full suite: 172 passed. Build block check OK. No live Roblox client; visual test not run.

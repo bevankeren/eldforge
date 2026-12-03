@@ -30,8 +30,11 @@ do
         end
     end))
 
+    local brandLogo = type(EldforgeHub.resolveBrandLogo) == "function" and EldforgeHub.resolveBrandLogo() or nil
     local Window = Library:CreateWindow({
         Title                  = "Fluffy Hub",
+        Icon                   = brandLogo,
+        IconSize               = UDim2.fromOffset(30, 30),
         Version                = "Eldforge",
         TabLayout              = "Side",
         Username               = true,
@@ -47,13 +50,16 @@ do
         Center                 = true,
         AutoShow               = true,
         CornerRadius           = 10,
-        ToggleButtonIcon       = "layout-grid",
+        ToggleButtonIcon       = brandLogo or "layout-grid",
         Resizable              = true,
         NotifySide             = S.ui.notifySide or "Right",
         ToggleKeybind          = Enum.KeyCode.RightShift,
     })
     EldforgeHub.Window = Window
     applyTheme(S.ui.theme)
+    if type(EldforgeHub.styleBrandLogoImages) == "function" then
+        EldforgeHub.styleBrandLogoImages(brandLogo)
+    end
 
     if Library.ScreenGui then
         pcall(function() Library.ScreenGui:SetAttribute("FluffyHubOwner", "Eldforge") end)

@@ -17,9 +17,10 @@
     "src\\07_world_fishing.lua": "9740a7bb380d425fe3a5cd0482665aefaec3bdcd755f034e16014bfefd76c0df",
     "src\\08_player_esp_safety.lua": "6b304a5d2024bbace39b6744bb47bbcef8a4c4de32d59f450bd8e1a8c177a39f",
     "src\\09_huds_unload.lua": "be00707a10d9fe186889f0ef52d464d6215457083409bd3b4cb392202fb41693",
-    "src\\10_ui_builder.lua": "20388eb07fb1205bb522edc52a929e9fcf83fe30fdacede2538346b21843bae4"
+    "src\\09_logo_asset.lua": "d16b54d6ef96dffdef8e50407b862655f3e05647a9ddd15304c5f826a99140c5",
+    "src\\10_ui_builder.lua": "60eb011adc06d175baf393fb93b85f03043fedd0df1a7e14298bf494eec81142"
   },
-  "mainSHA256": "0c2463911c44884a3940c1e50446ed6fddfc8859ebf99a13d2b6e1a66b26f727",
+  "mainSHA256": "94d6767e3419e365ad5c47c78d4b946beef963a8337c888261def202b053126a",
   "checks": {
     "movement": {
       "passed": 31,
@@ -382,5 +383,26 @@
     "liveStateVersion": "1.0",
     "liveParryStatusVersion": "1.0",
     "internalGuardVersionUnchanged": 4
+  },
+  "branding": {
+    "asset": "assets/fluffy-logo.png",
+    "sha256": "bdfc4474ae1a0367b00fec2e969ae5d9440b6f6babcfd6b89c630bd634b02e44",
+    "bytes": 1218431,
+    "dimensions": [
+      1254,
+      1254
+    ],
+    "originalPreserved": true,
+    "placements": [
+      "Window header Icon",
+      "ToggleButtonIcon"
+    ],
+    "url": "https://raw.githubusercontent.com/bevankeren/eldforge/main/assets/fluffy-logo.png",
+    "cache": "BeverlyHub/Eldforge/assets/fluffy-logo-bdfc4474ae1a.png",
+    "pinkThemeTintPreserved": true,
+    "testsPassed": 11,
+    "suitePassed": 172,
+    "liveVisualVerification": "NOT_RUN_NO_CONNECTED_ROBLOX_CLIENT",
+    "otherExistingModulesPreserved": 9
   }
 }
