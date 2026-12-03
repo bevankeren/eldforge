@@ -178,7 +178,8 @@ do
             scope=stats.scope,installed=stats.installed,advancedReady=stats.advancedReady==true,physicsBridgeActive=stats.physicsBridgeActive==true,
             driftChecksBypassed=stats.byScript and stats.byScript["DriftGuardK2511j/skipChar"] or 0,
             pullChecksBypassed=stats.pullChecksBypassed or 0,
-            reportsSuppressed=stats.reportsSuppressed or 0,lastError=stats.lastError,lastScan=stats.lastScan}
+            reportsSuppressed=stats.reportsSuppressed or 0,lastError=stats.lastError,lastScan=stats.lastScan,
+            flight=EldforgeHub.FlightMovementStatus,physicsPhase="PreSimulation"}
     end
     regConn(LocalPlayer.CharacterAdded:Connect(function()
         task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
@@ -214,10 +215,19 @@ do
     regCleanup(function() setCharNoclip(false) end)
 
     local prevFlyOn = false
+    local flightRoot, flightCommand, flightStartedAt = nil, nil, nil
+    local flightStats = { active = false, corrections = 0, maxCorrection = 0, history = {} }
+    EldforgeHub.FlightMovementStatus = flightStats
     local function stopFlightCleanly()
         local hrp = getHRP()
         setPhysicsHold("Fly", false)
-        if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
+        setNoclipOwner("Fly", false)
+        flightRoot, flightCommand, flightStartedAt = nil, nil, nil
+        flightStats.active = false
+        if hrp then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end
     end
     regCleanup(stopFlightCleanly)
 
@@ -249,6 +259,80 @@ do
         end
     end
     regCleanup(restoreLighting)
+
+    -- FLIGHT PHYSICS WRITER: one bounded CFrame step per simulation frame.
+    -- No timed ground/state spoofing and no extra catch-up teleport after a correction.
+    local function updateFlightMovement(dt)
+        if not isAliveEpoch() then
+            if prevFlyOn then prevFlyOn = false; stopFlightCleanly() end
+            return
+        end
+        local char = getChar()
+        local hum = getHum(char)
+        local hrp = getHRP(char)
+        local cam = Workspace.CurrentCamera
+        if S.player.flyEnabled and hrp and hum and hum.Health > 0 and cam then
+            if not prevFlyOn then
+                EldforgeHub.cancelMove()
+            end
+            prevFlyOn = true
+            releaseFallExemption()
+            setPhysicsHold("Fly", true)
+            setNoclipOwner("Fly", true)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+
+            local dir = Vector3.zero
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
+                dir = dir + Vector3.yAxis
+            end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
+                dir = dir - Vector3.yAxis
+            end
+
+            local spd = math.clamp(tonumber(S.player.flySpeed) or 80, 15, 350)
+            local stepDt = tonumber(dt) or 0
+            if stepDt ~= stepDt then stepDt = 0 end
+            stepDt = math.clamp(stepDt, 0, 0.06)
+            if flightRoot ~= hrp then
+                flightRoot, flightCommand, flightStartedAt = hrp, nil, os.clock()
+            end
+            if flightCommand then
+                local displacement = (hrp.Position - flightCommand.Position).Magnitude
+                if displacement > math.max(2, spd * stepDt * 1.5) then
+                    flightStats.corrections = flightStats.corrections + 1
+                    flightStats.maxCorrection = math.max(flightStats.maxCorrection, displacement)
+                    table.insert(flightStats.history, { time = os.clock(), displacement = displacement })
+                    if #flightStats.history > 16 then table.remove(flightStats.history, 1) end
+                    flightStats.lastAction = "REBASE_CONTINUE"
+                end
+            end
+            flightStats.active = true
+            flightStats.airSeconds = os.clock() - flightStartedAt
+            flightStats.speed = spd
+            local stepPos = hrp.Position
+            if dir.Magnitude > 0.05 then
+                stepPos = stepPos + dir.Unit * (spd * stepDt)
+            end
+            local flatCam = cam.CFrame.LookVector
+            local flatDir = Vector3.new(flatCam.X, 0, flatCam.Z)
+            local lookGoal = (flatDir.Magnitude > 0.05) and (stepPos + flatDir) or (stepPos + Vector3.new(0, 0, -1))
+            hrp.CFrame = CFrame.lookAt(stepPos, lookGoal)
+            flightCommand = hrp.CFrame
+        else
+            if prevFlyOn then
+                prevFlyOn = false
+                stopFlightCleanly()
+            end
+        end
+        setCharNoclip(S.player.noclip == true)
+    end
+    -- END FLIGHT PHYSICS WRITER
+    regConn(RunService.PreSimulation:Connect(updateFlightMovement))
 
     local BIND_PLAYER = "BeverlyEldforgePlayer_" .. tostring(EldforgeHub.Epoch)
     RunService:BindToRenderStep(BIND_PLAYER, Enum.RenderPriority.Character.Value + 1, function(dt)
@@ -285,47 +369,6 @@ do
                 local dashNode = myCd:FindFirstChild("Dash")
                 if dashNode then pcall(function() dashNode:Destroy() end) end
             end
-        end
-
-        -- AC-Safe CFrame Flight (Zero banned BodyVelocity/LinearVelocity movers!)
-        if S.player.flyEnabled and hrp and hum and cam then
-            if not prevFlyOn then
-                EldforgeHub.cancelMove()
-            end
-            prevFlyOn = true
-            releaseFallExemption()
-            setPhysicsHold("Fly", true)
-            setCharNoclip(true)
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
-
-            local dir = Vector3.zero
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
-                dir = dir + Vector3.yAxis
-            end
-            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
-                dir = dir - Vector3.yAxis
-            end
-
-            local spd = math.clamp(tonumber(S.player.flySpeed) or 80, 15, 350)
-            local stepPos = hrp.Position
-            if dir.Magnitude > 0.05 then
-                stepPos = stepPos + dir.Unit * (spd * math.min(dt, 0.06))
-            end
-            local flatCam = cam.CFrame.LookVector
-            local flatDir = Vector3.new(flatCam.X, 0, flatCam.Z)
-            local lookGoal = (flatDir.Magnitude > 0.05) and (stepPos + flatDir) or (stepPos + Vector3.new(0, 0, -1))
-            hrp.CFrame = CFrame.lookAt(stepPos, lookGoal)
-        else
-            if prevFlyOn then
-                prevFlyOn = false
-                stopFlightCleanly()
-            end
-            setCharNoclip(S.player.noclip == true)
         end
 
         -- Visuals: FOV, Zoom, FullBright, No Screen Shake

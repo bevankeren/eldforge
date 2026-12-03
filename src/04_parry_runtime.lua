@@ -150,17 +150,6 @@ do
 		if now < nextDefense or manualF then
 			return false
 		end
-		local info, uid
-		local ok, tool = pcall(function()
-			return require(ReplicatedStorage.Modules.Shared.Managers.ToolManager).getEquippedTool(LocalPlayer)
-		end)
-		if ok and type(tool) == "table" then
-			info = tool
-			uid = tool.uid
-		end
-		if not uid then
-			return false
-		end
 		local action = item.actionType
 		if S.parry.mode == "Dodge Only" then
 			action = "Dodge"
@@ -186,6 +175,17 @@ do
 				{ animId = item.animId, hb = item.geometrySource, note = "Eldforge Dash packet" }
 			)
 		else
+			local info, uid
+			local ok, tool = pcall(function()
+				return require(ReplicatedStorage.Modules.Shared.Managers.ToolManager).getEquippedTool(LocalPlayer)
+			end)
+			if ok and type(tool) == "table" then
+				info = tool
+				uid = tool.uid
+			end
+			if not uid then
+				return false
+			end
 			if char:GetAttribute("Block") == true and not blockUID then
 				return false
 			end
@@ -199,7 +199,7 @@ do
 			end
 			blockUID, blockChar = uid, char
 			lastPress = now
-			releaseAt = now + math.clamp((S.parry.holdMs or 145) / 1000, 0.08, 0.25)
+			releaseAt = now + math.clamp((S.parry.holdMs or 200) / 1000, 0.06, 0.38)
 			nextDefense = now + 0.16
 			PE.recordOutcome(item.animId, "BLOCK")
 			local c = coordinates(item.attacker) or {}
@@ -435,6 +435,29 @@ do
 		return false
 	end
 	PE.insideCue = inside
+	local function parseStrikeValue(hit, scale)
+		local raw = type(hit and hit.value) == "string" and hit.value or ""
+		local marker = tostring(hit and hit.marker or "")
+		local p = string.split(raw, "|")
+		local n2 = tonumber(p[2])
+		local n3 = tonumber(p[3])
+		local s = scale or 1
+
+		if n2 and n2 > 0 then
+			if n3 and n3 > 0 and n3 <= 360 then
+				return { shape = "cone", range = n2 * s + 1.5, angle = n3, offset = 0 }
+			end
+			if p[3] == "arrow" or marker == "Throw" or marker == "Shoot" or marker == "Fire" then
+				return { shape = "lane", range = n2 * s, width = 4.5 * s, offset = 0 }
+			end
+			if marker == "Slam" or marker == "Roar" or marker == "Stomp" or marker == "Shatter" or marker == "Spin" then
+				return { shape = "circle", range = math.max(n2 * s, 5.5), offset = 0 }
+			end
+			return { shape = "cone", range = math.max(n2 * s + 3.0, 8.5), angle = 145, offset = 0 }
+		end
+		return { shape = "cone", range = 9.0 * s, angle = 140, offset = 0 }
+	end
+
 	local function threatInside(item, eta)
 		if not allowed(item.attacker) then
 			return false
@@ -451,8 +474,11 @@ do
 		if not item.origin then
 			delta = delta - a.AssemblyLinearVelocity * horizon
 		end
-		if delta.Magnitude > (S.parry.range or 26) + item.geometry.range then
+		if delta.Magnitude > (S.parry.range or 26) + ((item.geometry and item.geometry.range) or 0) then
 			return false
+		end
+		if S.parry.hitboxCheck == false then
+			return math.abs(delta.Y) <= (S.parry.verticalTolerance or 8)
 		end
 		return inside(item.geometry, delta:Dot(forward), delta:Dot(right), delta.Y, S.parry.hitboxPadding or 1)
 	end
@@ -461,10 +487,16 @@ do
 			return
 		end
 		local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
-		local g = parseCue(hit.telegraph, scale)
+		local g = hit.geo
+		local geoSrc = "BOSS_TIMING_TABLE"
 		if not g then
-			return
-		end -- No arbitrary front box / hit fraction for unknown moves.
+			g = parseCue(hit.telegraph, scale)
+			geoSrc = "CLIENT_TELEGRAPH_CUE"
+		end
+		if not g then
+			g = parseStrikeValue(hit, scale)
+			geoSrc = "MARKER_VALUE_GEO"
+		end
 		local speed = state.track.Speed
 		if speed <= 0 then
 			return
@@ -482,25 +514,103 @@ do
 			attackId = key,
 			laneKey = key,
 			hitAt = os.clock() + eta,
-			priority = 2,
+			priority = (geoSrc == "CLIENT_TELEGRAPH_CUE" or geoSrc == "BOSS_TIMING_TABLE") and 3 or 2,
 			hasGroundGeo = true,
 			range = g.range,
 			source = state.name .. ":" .. hit.marker,
-			actionType = "Block",
+			actionType = hit.actionType or "Block",
+			forceDodge = hit.forceDodge == true,
 		})
 		if item then
 			item.state, item.strike, item.markerAt = state, index, hit.at
-			item.geometry, item.geometrySource = g, "CLIENT_TELEGRAPH_CUE"
+			item.geometry, item.geometrySource = g, geoSrc
+		end
+	end
+	local function enqueueFallback(state)
+		if not S.parry.enabled or state.done["fb"] then
+			return
+		end
+		local speed = state.track.Speed
+		if speed <= 0 then
+			return
+		end
+		local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
+		local ownerName = owner(state.actor)
+		local castKey = state.actor:GetAttribute("MobCastKey")
+		local learnedAt = PE.getLearnedMedian(ownerName, castKey, state.id)
+		local targetAt, prio, geoSrc, isFb
+		if learnedAt then
+			targetAt = learnedAt
+			prio = 2
+			geoSrc = "EMPIRICAL_LEARNED"
+			isFb = false
+		else
+			local isPlr = Players:GetPlayerFromCharacter(state.actor) ~= nil
+			local entry = PE.animDb[state.id]
+			if not isPlr and (not entry or (entry.category ~= "Weapons" and entry.category ~= "Skill")) then
+				return
+			end
+			local len = state.track.Length
+			if not len or len <= 0.1 then
+				len = 0.55
+			end
+			targetAt = math.clamp(len * 0.42, 0.18, 0.55)
+			prio = 1
+			geoSrc = "PLAYER_FALLBACK"
+			isFb = true
+		end
+		local eta = (targetAt - state.track.TimePosition) / speed
+		if eta < -0.025 then
+			return
+		end
+		local key = tostring(state.serial) .. "|fb"
+		local g = { shape = "cone", range = 10.0 * scale, angle = 140, offset = 0 }
+		local item = enqueueThreat({
+			attacker = state.actor,
+			track = state.track,
+			animId = state.id,
+			animName = state.name,
+			attackId = key,
+			laneKey = key,
+			hitAt = os.clock() + eta,
+			priority = prio,
+			isFallback = isFb,
+			hasGroundGeo = true,
+			range = g.range,
+			source = state.name .. ":" .. (isFb and "fb" or "cal"),
+			actionType = "Block",
+		})
+		if item then
+			item.state, item.strike, item.markerAt = state, "fb", targetAt
+			item.geometry, item.geometrySource = g, geoSrc
 		end
 	end
 	local function hookTrack(model, track)
 		if tracks[track] or not track.Animation then
 			return
 		end
-		local id = PE.extractAnimDigits(track.Animation.AnimationId)
-		local entry = id and PE.animDb[id]
-		if not id or not entry then
+		local prio = track.Priority
+		if prio == Enum.AnimationPriority.Core or prio == Enum.AnimationPriority.Idle or prio == Enum.AnimationPriority.Movement then
 			return
+		end
+		local id = PE.extractAnimDigits(track.Animation.AnimationId)
+		if not id or id == "0" or (PE.passiveIds and PE.passiveIds[id]) then
+			return
+		end
+		local entry = PE.animDb[id]
+		if not entry then
+			local trackName = tostring(track.Name or "")
+			local animName = tostring(track.Animation.Name or "")
+			if PE.isPassiveAnimName and (PE.isPassiveAnimName(trackName) or PE.isPassiveAnimName(animName)) then
+				PE.passiveIds[id] = true
+				return
+			end
+			local resolvedName = (trackName ~= "" and trackName ~= "Animation") and trackName or (animName ~= "" and animName or "Attack")
+			local isPlr = Players:GetPlayerFromCharacter(model) ~= nil
+			if not isPlr and model.Parent ~= Workspace:FindFirstChild("Mobs") and model:GetAttribute("NPC") ~= true then
+				return
+			end
+			entry = { name = resolvedName, owner = owner(model), category = isPlr and "Weapons" or "Mobs" }
 		end
 		PE.nextTrackId = PE.nextTrackId + 1
 		local state = {
@@ -652,11 +762,23 @@ do
 				end
 			end
 		end
+		local cand = candidates[1]
+		local dMs = nil
+		if PE.lastDefendCtx and (os.clock() - PE.lastDefendCtx.at) < 1.2 and type(PE.lastDefendCtx.impactAt) == "number" then
+			dMs = (os.clock() - PE.lastDefendCtx.impactAt) * 1000
+		end
 		PE.pushLog(
 			kind == "DAMAGE" and "HIT" or kind,
-			"LocalPlayer",
-			kind,
-			{ note = tostring(amount or "") .. " candidates=" .. #candidates }
+			cand and cand.owner or "LocalPlayer",
+			cand and cand.castKey or kind,
+			{
+				animId = cand and cand.animId or "-",
+				tPos = cand and cand.tPos or nil,
+				tLen = cand and cand.tLen or nil,
+				dist = cand and cand.dist or nil,
+				deltaMs = dMs,
+				note = tostring(amount or "") .. " cand=" .. #candidates,
+			}
 		)
 	end
 	local function watchHealth(char)
@@ -741,11 +863,242 @@ do
 			PE.capture("MANUAL_GUARD", { pressed = false })
 		end
 	end))
+	-- 3D LIVE PARRY HITBOX VISUALIZER (View Hitbox)
+	local vizFolder, vizParts, vizLabels = nil, {}, {}
+	local function clearHitboxViz()
+		PE.vizCount = 0
+		if vizFolder then
+			pcall(function() vizFolder:Destroy() end)
+			vizFolder = nil
+		end
+		table.clear(vizParts)
+		table.clear(vizLabels)
+	end
+	PE.clearHitboxViz = clearHitboxViz
+
+	local function ensureVizFolder()
+		local cam = Workspace.CurrentCamera
+		if not cam then return nil end
+		if vizFolder and vizFolder.Parent == cam then return vizFolder end
+		local ex = cam:FindFirstChild("FluffyHitboxViz")
+		if ex then pcall(function() ex:Destroy() end) end
+		vizFolder = Instance.new("Folder")
+		vizFolder.Name = "FluffyHitboxViz"
+		vizFolder.Parent = cam
+		table.clear(vizParts)
+		table.clear(vizLabels)
+		return vizFolder
+	end
+
+	local function acquireVizPart(idx, shapeEnum, cf, size, color, trans)
+		local folder = ensureVizFolder()
+		if not folder then return nil end
+		local p = vizParts[idx]
+		if not p or not p.Parent then
+			p = Instance.new("Part")
+			p.Name = "HB_" .. tostring(idx)
+			p.Anchored = true
+			p.CanCollide = false
+			p.CanTouch = false
+			p.CanQuery = false
+			p.CastShadow = false
+			p.Material = Enum.Material.ForceField
+			p.TopSurface = Enum.SurfaceType.Smooth
+			p.BottomSurface = Enum.SurfaceType.Smooth
+			local sb = Instance.new("SelectionBox")
+			sb.Name = "Outline"
+			sb.LineThickness = 0.04
+			sb.SurfaceTransparency = 1
+			sb.Adornee = p
+			sb.Parent = p
+			p.Parent = folder
+			vizParts[idx] = p
+		end
+		if p.Shape ~= shapeEnum then p.Shape = shapeEnum end
+		p.Size = size
+		p.CFrame = cf
+		p.Color = color
+		p.Transparency = trans
+		local sb = p:FindFirstChild("Outline")
+		if sb then
+			sb.Color3 = color
+			sb.Transparency = 0.15
+		end
+		return p
+	end
+
+	local function acquireVizLabel(idx, worldPos, text, color)
+		local folder = ensureVizFolder()
+		if not folder then return nil end
+		local h = vizLabels[idx]
+		if not h or not h.Parent then
+			h = Instance.new("Part")
+			h.Name = "HBL_" .. tostring(idx)
+			h.Anchored = true
+			h.CanCollide = false
+			h.CanTouch = false
+			h.CanQuery = false
+			h.CastShadow = false
+			h.Transparency = 1
+			h.Size = Vector3.new(0.2, 0.2, 0.2)
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "Tag"
+			bb.Size = UDim2.fromOffset(240, 24)
+			bb.StudsOffset = Vector3.new(0, 2.4, 0)
+			bb.AlwaysOnTop = true
+			bb.MaxDistance = 140
+			local lbl = Instance.new("TextLabel")
+			lbl.Name = "Txt"
+			lbl.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
+			lbl.BackgroundTransparency = 0.35
+			lbl.Size = UDim2.fromScale(1, 1)
+			lbl.Font = Enum.Font.GothamBold
+			lbl.TextSize = 11
+			lbl.TextStrokeTransparency = 0.4
+			lbl.Parent = bb
+			local cor = Instance.new("UICorner")
+			cor.CornerRadius = UDim.new(0, 4)
+			cor.Parent = lbl
+			bb.Parent = h
+			h.Parent = folder
+			vizLabels[idx] = h
+		end
+		h.Position = worldPos
+		local bb = h:FindFirstChild("Tag")
+		local lbl = bb and bb:FindFirstChild("Txt")
+		if bb and lbl then
+			bb.Enabled = true
+			lbl.Text = text
+			lbl.TextColor3 = color
+		end
+		return h
+	end
+
+	local function renderHitboxVisualizer(now)
+		if not S.parry.visualizer then
+			if vizFolder then clearHitboxViz() end
+			return
+		end
+		local myHrp = getHRP()
+		if not myHrp then
+			if vizFolder then clearHitboxViz() end
+			return
+		end
+		local entries = {}
+		local seenTracks = {}
+		for _, item in ipairs(PE.pending) do
+			if not item.cancelled and item.geometry and allowed(item.attacker) then
+				if item.track then seenTracks[item.track] = true end
+				table.insert(entries, {
+					attacker = item.attacker,
+					origin = item.origin,
+					direction = item.direction,
+					geometry = item.geometry,
+					eta = item.hitAt - now,
+					label = tostring(item.source or item.animName or "Attack"),
+				})
+			end
+		end
+		for track, state in pairs(tracks) do
+			if not seenTracks[track] and track.IsPlaying and track.Speed > 0 and allowed(state.actor) then
+				local overrideHits = PE.getBossOverrideHits and PE.getBossOverrideHits(state.id, state.actor)
+				local clip = PE.clips[state.id]
+				local hit = (overrideHits and overrideHits[1]) or (clip and clip.hits and clip.hits[1])
+				local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
+				local g, eta, lbl
+				if hit then
+					g = hit.geo or parseCue(hit.telegraph, scale) or parseStrikeValue(hit, scale)
+					eta = (hit.at - track.TimePosition) / track.Speed
+					lbl = state.name .. ":" .. hit.marker
+				else
+					local med = PE.getLearnedMedian(owner(state.actor), state.actor:GetAttribute("MobCastKey"), state.id)
+					if med then
+						g = { shape = "cone", range = 10 * scale, angle = 140, offset = 0 }
+						eta = (med - track.TimePosition) / track.Speed
+						lbl = state.name .. ":cal"
+					end
+				end
+				if g and eta and eta >= -0.1 and eta <= 3.0 then
+					table.insert(entries, {
+						attacker = state.actor,
+						geometry = g,
+						eta = eta,
+						label = lbl,
+					})
+				end
+			end
+		end
+
+		local pIdx, lIdx = 0, 0
+		local pad = tonumber(S.parry.hitboxPadding) or 1
+		local maxVisRange = (S.parry.range or 26) + 25
+		local drawCap = math.min(#entries, 12)
+		for i = 1, drawCap do
+			local e = entries[i]
+			local a, f = root(e.attacker), facing(e.attacker)
+			if a and f then
+				local origin = e.origin or a.Position
+				local forward = e.direction or f
+				local dist = (myHrp.Position - origin).Magnitude
+				local g = e.geometry
+				if dist <= maxVisRange + g.range then
+					local right = Vector3.new(-forward.Z, 0, forward.X)
+					local delta = myHrp.Position - origin
+					local inHitbox = S.parry.hitboxCheck == false and (math.abs(delta.Y) <= (S.parry.verticalTolerance or 8) and dist <= g.range + pad)
+						or inside(g, delta:Dot(forward), delta:Dot(right), delta.Y, pad)
+					local color = inHitbox and Color3.fromRGB(255, 65, 65)
+						or (e.eta <= 0.55 and Color3.fromRGB(255, 175, 45) or Color3.fromRGB(60, 235, 130))
+					local r = math.max(1, g.range + pad)
+					if g.shape == "circle" then
+						local center = origin + forward * (g.offset or 0) - Vector3.new(0, 1.8, 0)
+						pIdx = pIdx + 1
+						acquireVizPart(pIdx, Enum.PartType.Cylinder, CFrame.new(center) * CFrame.Angles(0, 0, math.rad(90)), Vector3.new(0.45, r * 2, r * 2), color, 0.72)
+					elseif g.shape == "lane" then
+						local w = (g.width or 6) + pad * 2
+						local center = origin + forward * (r * 0.5) - Vector3.new(0, 1.4, 0)
+						pIdx = pIdx + 1
+						acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(center, center + forward), Vector3.new(w, 1.0, r), color, 0.72)
+					else
+						local halfAng = math.rad(math.clamp(g.angle or 135, 25, 300) * 0.5)
+						local stepAng = halfAng * 0.62
+						local stripW = math.max(1.8, r * 0.36)
+						for _, ang in ipairs({ -stepAng, 0, stepAng }) do
+							local dir = (CFrame.Angles(0, ang, 0) * forward)
+							local center = origin + dir * (r * 0.5) - Vector3.new(0, 1.6, 0)
+							pIdx = pIdx + 1
+							acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(center, center + dir), Vector3.new(stripW, 0.45, r), color, 0.75)
+						end
+					end
+					lIdx = lIdx + 1
+					local msLeft = math.max(0, math.floor((e.eta or 0) * 1000))
+					local tag = ("%s | %s r%.0f | %dms | %s"):format(e.label, g.shape, r, msLeft, inHitbox and "IN" or "OUT")
+					acquireVizLabel(lIdx, origin + Vector3.new(0, 3.5, 0), tag, color)
+				end
+			end
+		end
+		PE.vizCount = lIdx
+		for k = pIdx + 1, #vizParts do
+			local p = vizParts[k]
+			if p and p.Parent then
+				p.Transparency = 1
+				local sb = p:FindFirstChild("Outline")
+				if sb then sb.Transparency = 1 end
+			end
+		end
+		for k = lIdx + 1, #vizLabels do
+			local h = vizLabels[k]
+			local bb = h and h:FindFirstChild("Tag")
+			if bb then bb.Enabled = false end
+		end
+	end
+
 	regConn(RunService.RenderStepped:Connect(function()
+		local now = os.clock()
+		renderHitboxVisualizer(now)
 		if not faceTarget then
 			return
 		end
-		if manualF or not S.parry.enabled or os.clock() >= faceUntil then
+		if manualF or not S.parry.enabled or now >= faceUntil then
 			releaseFace()
 			return
 		end
@@ -776,11 +1129,18 @@ do
 					table.clear(state.done)
 				end
 				state.lastPos = track.TimePosition
+				local overrideHits = PE.getBossOverrideHits and PE.getBossOverrideHits(state.id, state.actor)
 				local clip = PE.clips[state.id]
-				if clip then
+				if overrideHits and #overrideHits > 0 then
+					for i, hit in ipairs(overrideHits) do
+						enqueue(state, hit, i)
+					end
+				elseif clip and clip.hits and #clip.hits > 0 then
 					for i, hit in ipairs(clip.hits) do
 						enqueue(state, hit, i)
 					end
+				else
+					enqueueFallback(state)
 				end
 				if S.parry.recording and now >= nextSample then
 					local c = context(state)
@@ -842,7 +1202,7 @@ do
 			active = active + 1
 		end
 		return {
-			version = "2.0.0-fourblues-port",
+			version = S.version,
 			enabled = S.parry.enabled,
 			recording = S.parry.recording,
 			catalog = PE.catalogCount,
@@ -898,6 +1258,7 @@ do
 	end
 	regCleanup(function()
 		releaseBlock()
+		clearHitboxViz()
 		if healthConn then
 			healthConn:Disconnect()
 		end

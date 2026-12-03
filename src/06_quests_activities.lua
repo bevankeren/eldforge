@@ -276,6 +276,50 @@ do
     local lastGuildPoll = 0
     local lastBountyPoll = 0
 
+    local function formatHuntOption(h)
+        local id = tostring(h.Id or "")
+        local mob = tostring(h.Mob or h.Target or id)
+        local lv = tonumber(h.Level)
+        local tag = h.Boss and ("Boss Lv." .. tostring(lv or "?")) or ("Lv." .. tostring(lv or "?"))
+        return ("%s · %s (%s)"):format(id, mob, tag)
+    end
+
+    local function buildHuntOptionsFromList(hunts)
+        local opts = { "Auto (Easiest)" }
+        local seen = { ["Auto (Easiest)"] = true }
+        for _, h in ipairs(type(hunts) == "table" and hunts or {}) do
+            if type(h) == "table" and h.Id and h.Status ~= "locked" and h.Status ~= "soon" and h.Available ~= false then
+                local label = formatHuntOption(h)
+                if not seen[label] then
+                    seen[label] = true
+                    table.insert(opts, label)
+                end
+            end
+        end
+        return opts
+    end
+
+    function EldforgeHub.getGuildHuntOptions()
+        local gbFn = getAddonRemote("GuildBoardFn")
+        if gbFn and gbFn:IsA("RemoteFunction") then
+            local ok, st = pcall(function() return gbFn:InvokeServer("State") end)
+            if ok and type(st) == "table" and type(st.Hunts) == "table" then
+                return buildHuntOptionsFromList(st.Hunts)
+            end
+        end
+        local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+        local gbdMod = rs and rs:FindFirstChild("GuildBoardData")
+        if gbdMod then
+            local ok, gbd = pcall(require, gbdMod)
+            if ok and type(gbd) == "table" and type(gbd.Hunts) == "table" then
+                local rank = tostring(LocalPlayer:GetAttribute("GuildRank") or "F")
+                return buildHuntOptionsFromList(gbd.Hunts[rank] or {})
+            end
+        end
+        return { "Auto (Easiest)" }
+    end
+
+    local lastHuntOptsSig = ""
     local function pollGuildBoard(forceAccept)
         local gbFn = getAddonRemote("GuildBoardFn")
         if not gbFn or not gbFn:IsA("RemoteFunction") then return nil end
@@ -286,6 +330,16 @@ do
         QS.guildRank  = tostring(st.Rank or "?")
         QS.guildDone  = tonumber(st.Done) or 0
         QS.guildTotal = tonumber(st.Total) or 0
+
+        local hunts = type(st.Hunts) == "table" and st.Hunts or {}
+        if type(EldforgeHub.onGuildHuntOptions) == "function" then
+            local opts = buildHuntOptionsFromList(hunts)
+            local sig = table.concat(opts, "|")
+            if sig ~= lastHuntOptsSig then
+                lastHuntOptsSig = sig
+                pcall(EldforgeHub.onGuildHuntOptions, opts)
+            end
+        end
 
         if type(st.Promo) == "table" then
             if st.Promo.Status == "active" then
@@ -304,7 +358,6 @@ do
             end
         end
 
-        local hunts = type(st.Hunts) == "table" and st.Hunts or {}
         for _, h in ipairs(hunts) do
             if type(h) == "table" and h.Status == "active" then
                 local hm = tostring(h.Mob or h.Target or "")
@@ -316,16 +369,42 @@ do
 
         EldforgeHub.Combat.activeHuntMob = nil
         QS.activeHuntText = "Idle"
-        local bestHunt = nil
+
+        local eligible = {}
         for _, h in ipairs(hunts) do
-            if type(h) == "table" and (h.Status == "open" or h.Status == "available" or h.Status == "ready" or h.Status == nil) then
-                local pref = S.quests.preferHuntType
+            if type(h) == "table"
+                and h.Available ~= false
+                and (h.Status == "open" or h.Status == "available" or h.Status == "ready" or h.Status == nil)
+                and h.Status ~= "done" and h.Status ~= "locked" and h.Status ~= "soon" then
+                table.insert(eligible, h)
+            end
+        end
+
+        local bestHunt = nil
+        local wanted = tostring(S.quests.preferHuntTarget or "Auto (Easiest)")
+        if wanted ~= "" and wanted ~= "Auto (Easiest)" then
+            local wantedId = wanted:match("^(.-)%s*·") or wanted
+            for _, h in ipairs(eligible) do
+                if tostring(h.Id or "") == wantedId or tostring(h.Mob or "") == wanted or tostring(h.Mob or "") == wantedId then
+                    bestHunt = h
+                    break
+                end
+            end
+        end
+
+        if not bestHunt then
+            local pref = S.quests.preferHuntType
+            local bestScore = math.huge
+            for _, h in ipairs(eligible) do
                 local allow = true
                 if pref == "Non-Boss Only" and h.Boss then allow = false end
                 if pref == "Boss Only" and not h.Boss then allow = false end
-                if allow and h.Status ~= "done" and h.Status ~= "locked" and h.Status ~= "soon" then
-                    bestHunt = h
-                    break
+                if allow then
+                    local score = (h.Boss and 10000 or 0) + (tonumber(h.Level) or 99) * 100 + (tonumber(h.Count) or 10)
+                    if score < bestScore then
+                        bestScore = score
+                        bestHunt = h
+                    end
                 end
             end
         end

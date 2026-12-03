@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0-fb",
+  "version": "1.0",
   "target": "C:\\Users\\bevan\\Documents\\BeverlyHub\\eldforge\\main.lua",
   "baseAdapterCommit": "f3c2491bcca67e0823a8741c9360ba8e6ccae964",
   "fourbluesSourcesUnmodified": true,
@@ -8,18 +8,18 @@
     "04_parry_runtime.lua": "2aaad5b17de53859e923419de4eab7f8cc5a52f4cf7b5e138cce3a7222e6077b"
   },
   "files": {
-    "src\\01_core_state.lua": "d67f671667e0e1bd878d015f6f48061632754397de7c58e2ace05b4daa329c71",
-    "src\\02_combat_farm.lua": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
-    "src\\03_parry_anim_db.lua": "5988f92def5f98eada9a50c12655b770a11fe095e10d70c1ab1f0ba2a51a7e2f",
-    "src\\04_parry_runtime.lua": "b8e98a60cf73c306af9449c4299d836f2e2817c62c0549ffb870cd993a135f0f",
-    "src\\05_lockon_progression.lua": "8e07d0ab331b0b9c3266b9358d7043f388c9f3094c7007cb8a4f900f850ebf1d",
-    "src\\06_quests_activities.lua": "ba317759a3180e5f3ddf4c6a986dda46f7e28d6347345bdd4b749263c0cdeacc",
-    "src\\07_world_fishing.lua": "287793d778bdf9cd22d718265cdd98b9fd1e19f658417ce639063b813e583dcd",
-    "src\\08_player_esp_safety.lua": "cc67668c65cff8ff75bc05c2ff4f41eaeea91bc389ae4ba63a5f20dd79bf85d4",
-    "src\\09_huds_unload.lua": "eb15b2bd26da8ba945af960ea552b20152ccac45d2ef937900b498c12383a457",
-    "src\\10_ui_builder.lua": "020d8622e773ed163b20606a98207a06d551473f6411ec1c6b0df4153bcf6d99"
+    "src\\01_core_state.lua": "2f5791e59fd9593d8f5fac3f8acd4feed7ecd2e2edc1c4c8a72d2dda78de642d",
+    "src\\02_combat_farm.lua": "ae9809100be31d5ae98eb5b47abddfccf15944d82588a2890417e4c58eab640d",
+    "src\\03_parry_anim_db.lua": "716b75c842b12d94efa83943a6af4d4e7d77f452cb0737d0bc42dc5333abe536",
+    "src\\04_parry_runtime.lua": "88fdd7417010d7e33d05fd330323b97afcd854ca2d09472abe5889d13a458f38",
+    "src\\05_lockon_progression.lua": "a3ff6cef3dff32e48beed3a232886f90ea21760022fde06213cf4fb2a3edb08b",
+    "src\\06_quests_activities.lua": "ae9bc193d4f613cdb9edae4d477a761ca5c07613089ed39fbebc3cf8c47a31d4",
+    "src\\07_world_fishing.lua": "9740a7bb380d425fe3a5cd0482665aefaec3bdcd755f034e16014bfefd76c0df",
+    "src\\08_player_esp_safety.lua": "6b304a5d2024bbace39b6744bb47bbcef8a4c4de32d59f450bd8e1a8c177a39f",
+    "src\\09_huds_unload.lua": "be00707a10d9fe186889f0ef52d464d6215457083409bd3b4cb392202fb41693",
+    "src\\10_ui_builder.lua": "20388eb07fb1205bb522edc52a929e9fcf83fe30fdacede2538346b21843bae4"
   },
-  "mainSHA256": "70cea37df448c9681082127ce499e95e94aa0aef20208ebf0d82a7e50f384451",
+  "mainSHA256": "0c2463911c44884a3940c1e50446ed6fddfc8859ebf99a13d2b6e1a66b26f727",
   "checks": {
     "movement": {
       "passed": 31,
@@ -245,5 +245,142 @@
     "combatSourceSHA256": "198d0e4d4d45e3ae56d37f883a83dcb38699b3bf9716271566ac6a920fac4449",
     "testsPassed": 92,
     "liveEvidence": "[client=bf090c53-4cd8-4538-aaba-6654a2f5de69 place=Eldforge job=545c4b5c-5cfa-4275-9ee6-7acdc81126cc]\n{{farm=false,platformStand=false,guard={lastScan=10158.9391462,advancedReady=true,active=true,scope=\"manual\",driftChecksBypassed=8929,installed={WeaponFloatGuardK2511j=true,[\"DriftGuardK2511j/report\"]=true,StandStillK2511p=true,MoveWatchK2611h=true,[\"WeaponFloatGuardK2511j/report\"]=true,[\"StandStillK2511p/skipChar\"]=true,[\"DriftGuardK2511j/skipChar\"]=true,[\"StandStillK2511p/report\"]=true,[\"DriftGuardK2511j/reportStuck\"]=true,[\"MoveWatchK2611h/send\"]=true,[\"DriftGuardK2511j/reportGhost\"]=true,DriftGuardK2511j=true},reportsSuppressed=1324,version=4,physicsBridgeActive=false,pullChecksBypassed=18223,ready=true},quest=false,gather=false,alwaysOn=true},n=1}"
+  },
+  "bypassPhysicsRevision": {
+    "name": "solver-surface-adaptive-unified-3",
+    "baselineMainSHA256": "685b8dff9ac6e74e278b549c1c33756a1903d8c03df347804fea539efebd459a",
+    "baselineSourceHashes": {
+      "01_core_state.lua": "6d12203c37579992f9ba20b9652e40824f916076e117a7bd96c60abb04285f05",
+      "08_player_esp_safety.lua": "559cc21be8a11da7339a42dc4af91033cea7efd9fea674893b244c75714ecc98"
+    },
+    "baselineLive": {
+      "selectedHunt": "E_Bear",
+      "actualActiveHunt": "Wolf (7/8)",
+      "externalCorrectionsStuds": [
+        151.08514404297,
+        223.29803466797
+      ],
+      "collisionSamples": 184,
+      "samplesAtMeasurement": 221,
+      "clientId": "69c47b0e-16f5-42ab-b67e-8de16f5b2718"
+    },
+    "changedSites": [
+      "refreshMovementOwners:PreSimulation",
+      "updateFlightMovement:PreSimulation",
+      "moveToCFrame:PreSimulation surface legs + verified landing + destination-local speed backoff"
+    ],
+    "unitTestsPassed": 141,
+    "serverSnapbackImmunityVerified": false,
+    "physicsOnlyBearTrial": {
+      "seconds": 30.127,
+      "samples": 141,
+      "largeGlideCorrections": 3,
+      "result": "FAILED_LONG_TRAVEL"
+    },
+    "surfaceIteration1": {
+      "timeoutSeconds": 45.0567,
+      "inboundCompleted": true,
+      "bearOutboundCompleted": false,
+      "largeFrameJumps": 5,
+      "maxReportedCorrectionStuds": 388.93725585938,
+      "result": "FAILED_LONG_TRAVEL"
+    },
+    "adaptiveIteration2Inbound": {
+      "completed": true,
+      "seconds": 27.363847100001,
+      "samples": 87,
+      "largeCorrections": 1,
+      "maxDisplacementStuds": 239.3303527832,
+      "surfaceLegs": 62,
+      "confirmedLandings": 15,
+      "effectiveSpeedAfterCorrection": 72.5,
+      "configuredGlideSpeedUnchanged": 145,
+      "runtimeOffsetPreserved": 7.7
+    },
+    "changedSources": [
+      "src/01_core_state.lua",
+      "src/02_combat_farm.lua",
+      "src/08_player_esp_safety.lua"
+    ],
+    "unifiedBearApproachTrial": {
+      "seconds": 45.031725199999,
+      "samples": 206,
+      "activeGlideSamples": 120,
+      "largeGlideCorrections": 1,
+      "combatCorrections": 0,
+      "maxExternalDisplacementStuds": 317.1982421875,
+      "surfaceLegs": 65,
+      "confirmedLandings": 15,
+      "effectiveRouteSpeedAfterCorrection": 72.5,
+      "result": "CONTINUED_APPROACH_WITH_ONE_CORRECTION_NOT_IMMUNITY"
+    },
+    "finalRuntime": {
+      "epoch": 5,
+      "guardActive": true,
+      "guardReady": true,
+      "phase": "PreSimulation",
+      "glideSpeed": 145,
+      "attackPosition": "Behind",
+      "attackOffset": 7.7,
+      "flySpeed": 80,
+      "farm": false,
+      "autoQuest": false,
+      "fly": false,
+      "platformStand": false,
+      "flightSmoke": {
+        "seconds": 1.2,
+        "active": true,
+        "physicsActive": true,
+        "stopped": true,
+        "physicsReleased": true,
+        "corrections": 0
+      }
+    },
+    "manualProlongedFlightServerImmunityVerified": false
+  },
+  "weaponEquipRevision": {
+    "baselineMainSHA256": "63cd382e4661a770152a926bea7b275dd893adde7b11bbbe9c87af7a8bc5ec86",
+    "baselineBehavior": "Any held Tool was treated as a weapon; first Backpack non-name-filtered Tool could be a numeric skill. Live EqWeapon=copper_sword while actual held UID=threefold_slash.",
+    "changedSource": "src/02_combat_farm.lua",
+    "changedFunctions": [
+      "weaponToolIdentity",
+      "ensureWeaponEquipped",
+      "fireCombatRotation",
+      "burstAttackTarget"
+    ],
+    "slot": "E",
+    "resolution": "EqWeapon + Tool uid + GameData non-skill metadata; native EquipTool matches game E controller path",
+    "tests": {
+      "equip": 20,
+      "total": 161,
+      "passed": true
+    },
+    "runtime": {
+      "hotApplied": true,
+      "epochUnchanged": 5,
+      "selectedUID": "iron_sword",
+      "actualHeldUID": "iron_sword",
+      "keybind": "E",
+      "activateWithoutEquip": false,
+      "equipAttempts": 1,
+      "attemptsAfterFiveRepeatedCalls": 1,
+      "skillToolsRemainInBackpack": true,
+      "questStatePreserved": true,
+      "farmStatePreserved": true,
+      "movementGuardStillActive": true
+    },
+    "preservedSources": {
+      "src/01_core_state.lua": "6fcc5e46da0342082daa43cfed33e3b39796bf056e6d4b338bc1742762b4a1eb",
+      "src/08_player_esp_safety.lua": "6b304a5d2024bbace39b6744bb47bbcef8a4c4de32d59f450bd8e1a8c177a39f"
+    }
+  },
+  "releaseVersionChange": {
+    "from": "2.1",
+    "to": "1.0",
+    "testsPassed": 161,
+    "liveHubVersion": "1.0",
+    "liveStateVersion": "1.0",
+    "liveParryStatusVersion": "1.0",
+    "internalGuardVersionUnchanged": 4
   }
 }

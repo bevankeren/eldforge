@@ -149,6 +149,15 @@ class CombatMovementTests(unittest.TestCase):
     def test_guard_is_armed_before_motion_and_has_stop_grace(self):
         self.check("S.farm.movementGuard=true;local armed=false;EldforgeHub.ensureNamecallHook=function()armed=CombatState.movement.guardUntil>os.clock();return armed end;m=newMob(100,0,0);TEST.step(m);render(1/60);assert(armed);assert(not CombatState.movement.blocked);TEST.clear();assert(CombatState.movement.guardUntil>os.clock())")
 
+    def test_streamed_distant_target_uses_guarded_transit_before_combat(self):
+        self.check("S.farm.movementGuard=true;S.farm.posMode='Behind';S.farm.dist=7;EldforgeHub.getSurfaceTransitLeg=function()end;EldforgeHub.ensureNamecallHook=function()return true end;local trips=0;EldforgeHub.moveToCFrame=function(cf,instant)trips=trips+1;assert(not instant);assert(CombatState.holdTarget==nil);hrp.CFrame=cf;return true end;m=newMob(1200,0,0);TEST.step(m);assert(trips==1);assert(CombatState.holdTarget==m);assert(S.farm.dist==7)")
+
+    def test_missing_guard_blocks_distant_approach_before_transit(self):
+        self.check("S.farm.movementGuard=true;EldforgeHub.getSurfaceTransitLeg=function()end;EldforgeHub.ensureNamecallHook=function()return false end;EldforgeHub.moveToCFrame=function()error('must not move')end;m=newMob(1200,0,0);assert(not TEST.step(m));assert(CombatState.movement.blocked);assert(not S.farm.enabled)")
+
+    def test_moving_target_cannot_reenter_long_direct_combat_path(self):
+        self.check("S.farm.movementGuard=true;EldforgeHub.getSurfaceTransitLeg=function()end;EldforgeHub.ensureNamecallHook=function()return true end;EldforgeHub.moveToCFrame=function()return true end;m=newMob(1200,0,0);TEST.step(m);assert(CombatState.holdTarget==nil)")
+
 
 if __name__ == '__main__':
     unittest.main()

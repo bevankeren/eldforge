@@ -97,13 +97,13 @@ class CompactUITests(unittest.TestCase):
         return self.lua.execute(code)
 
     def test_compact_budget_and_engine_values_unchanged(self):
-        self.assertEqual(UI.count(':AddToggle('), 21)
-        self.assertEqual(UI.count(':AddSlider('), 11)
+        self.assertEqual(UI.count(':AddToggle('), 22)
+        self.assertEqual(UI.count(':AddSlider('), 15)
         self.assertNotIn('Beverly Hub', UI)
         self.assertNotIn('compact-1', UI)
         self.assertNotIn('Movement guard', UI)
         self.assertNotIn('Uses observed strike cues', UI)
-        self.run_lua('assert(#tabs==9); assert(S.farm.dist==7); assert(S.ui.glideSpeed==145); assert(S.player.acReportGuard); assert(not S.farm.enabled); assert(not S.player.flyEnabled); assert(controls.BowChargeSec~=nil); assert(controls.BowLongShot~=nil)')
+        self.run_lua('assert(#tabs==9); assert(S.farm.dist==7); assert(S.ui.glideSpeed==145); assert(S.player.acReportGuard); assert(not S.farm.enabled); assert(not S.player.flyEnabled); assert(controls.ParryVisualizer~=nil); assert(controls.ParryTimingOffset~=nil); assert(controls.ParryLeadMs~=nil); assert(controls.ParryHoldMs~=nil); assert(controls.ParryHitboxPad~=nil); assert(controls.PreferHuntTarget~=nil)')
 
     def test_all_flag_fields_exist_and_are_boolean(self):
         # A misspelled field must not quietly become a new setting.

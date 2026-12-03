@@ -113,7 +113,7 @@ end
 -- GLOBAL HUB TABLE & LIFECYCLE MANAGEMENT
 -- ============================================================================
 local EldforgeHub = {
-    Version     = "2.1",
+    Version     = "1.0",
     Epoch       = EPOCH,
     Unloaded    = false,
     Connections = {},
@@ -163,7 +163,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "2.1",
+    version = "1.0",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -176,8 +176,7 @@ local S = {
         fastM1         = false,
         fastM1Rate     = 0.14,
         bowAutoAim     = true,
-        bowChargeSec   = 1.02,
-        bowQuickFinish = true,
+        bowChargeSec   = 1.40,
         bowLongShot    = false,
         movementGuard  = true,
         autoHeavy      = true,
@@ -204,7 +203,7 @@ local S = {
         range          = 26,
         timingOffset   = 0.00,
         reactionDelay  = 0.00,
-        holdMs         = 145,
+        holdMs         = 200,
         recordRange = 100, leadMs = 55, recording = true, learnFromHits = false, hitboxPadding = 1, verticalTolerance = 8,
         smartEvade     = true,
         faceAttacker   = true,
@@ -264,6 +263,7 @@ local S = {
         autoGuildBoard    = false,
         autoAcceptPromo   = true,
         preferHuntType    = "All Available", -- All Available | Non-Boss Only | Boss Only
+        preferHuntTarget  = "Auto (Easiest)",
         autoBossBounty    = false,
         bountyLoop        = false,
         autoTutorialReg   = false,
@@ -837,6 +837,21 @@ local function setNoclipOwner(owner, on)
     return true
 end
 
+-- Keep ownership true at the actual solver boundary, not only at render/heartbeat.
+-- Another character script can restore collisions between those phases.
+local function refreshMovementOwners()
+    local char = syncMovementCharacter()
+    if not char or not isAliveEpoch() then return end
+    for hum, state in pairs(_physicsBaselines) do
+        if hum.Parent and next(state.owners) ~= nil then hum.PlatformStand = true end
+    end
+    local owner = next(_noclipOwners)
+    if owner then setNoclipOwner(owner, true) end
+end
+if RunService.PreSimulation then
+    regConn(RunService.PreSimulation:Connect(refreshMovementOwners))
+end
+
 local function isMoveActive()
     syncMovementCharacter()
     return _moveActive
@@ -896,6 +911,37 @@ local function snapCFrame(cf)
     return true
 end
 
+-- Guarded long travel follows sampled world surfaces instead of tunnelling through
+-- hills on a single ascending chord. This is real geometry, not a grounded flag.
+local function getSurfaceTransitLeg(currentCF, targetCF)
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    rp.FilterDescendantsInstances = { getChar() }
+    rp.RespectCanCollide = true
+    local delta = targetCF.Position - currentCF.Position
+    local flat = Vector3.new(delta.X, 0, delta.Z)
+    if flat.Magnitude <= 32 then return { cf = targetCF, surface = false, final = true } end
+    local point = currentCF.Position + flat.Unit * 32
+    local top = math.max(currentCF.Position.Y, targetCF.Position.Y) + 384
+    local hit = Workspace:Raycast(Vector3.new(point.X, top, point.Z), Vector3.new(0, -1200, 0), rp)
+    if not hit or hit.Normal.Y < 0.5 then return nil end
+    local hum, root = getHum(), getHRP()
+    local clearance = hum and root and (hum.HipHeight + root.Size.Y * 0.5) or 3
+    clearance = math.clamp(clearance, 2.5, 5)
+    local y = hit.Position.Y + clearance
+    -- Cliffs rise vertically in clear near-side space before moving over the edge.
+    -- Both legs still pass through stepMovementCF, so no coordinate jump is added.
+    if y > currentCF.Position.Y + 10 then
+        point = Vector3.new(currentCF.Position.X, y + 2, currentCF.Position.Z)
+        return { cf = CFrame.lookAt(point, point + flat.Unit), surface = false, rise = true }
+    end
+    point = Vector3.new(point.X, y, point.Z)
+    return { cf = CFrame.lookAt(point, point + flat.Unit), surface = true }
+end
+-- END SURFACE TRANSIT PLANNER
+
+local transitProfiles, transitProfileOrder = {}, {}
+EldforgeHub.TransitGuardProfiles = transitProfiles
 local function moveToCFrame(targetCF, forceInstant)
     if typeof(targetCF) ~= "CFrame" then return false end
     if type(EldforgeHub.releaseFallExemption) == "function" then
@@ -924,7 +970,18 @@ local function moveToCFrame(targetCF, forceInstant)
     local completed = false
     local lastT = os.clock()
     local lastCommandedCF, stableArrivalAt = nil, nil
-    EldforgeHub.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0}
+    local surfaceTravel = S.farm and S.farm.movementGuard and (targetCF.Position - hrp.Position).Magnitude > 80
+    local transitLeg, lastSurfacePause = nil, os.clock()
+    local profileKey = string.format("%.0f:%.0f:%.0f", targetCF.Position.X / 32, targetCF.Position.Y / 32, targetCF.Position.Z / 32)
+    local profile = surfaceTravel and transitProfiles[profileKey] or nil
+    if surfaceTravel and not profile then
+        profile = { corrections = 0 }
+        transitProfiles[profileKey] = profile
+        table.insert(transitProfileOrder, profileKey)
+        if #transitProfileOrder > 16 then transitProfiles[table.remove(transitProfileOrder, 1)] = nil end
+    end
+    if profile and profile.speedCap then speed = math.min(speed, profile.speedCap) end
+    EldforgeHub.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0, largeCorrections=0, maxExternalDisplacement=0, surfaceLegs=0, groundedPauses=0, effectiveSpeed=speed}
 
     while isAliveEpoch() and tok == _moveToken do
         char = getChar()
@@ -944,10 +1001,23 @@ local function moveToCFrame(targetCF, forceInstant)
         local rem = diff.Magnitude
         if lastCommandedCF then
             local correction=(hrp.Position-lastCommandedCF.Position).Magnitude
+            EldforgeHub.MovementStatus.maxExternalDisplacement = math.max(EldforgeHub.MovementStatus.maxExternalDisplacement, correction)
+            if correction > 8 then
+                EldforgeHub.MovementStatus.largeCorrections = EldforgeHub.MovementStatus.largeCorrections + 1
+                if profile then
+                    profile.corrections = profile.corrections + 1
+                    local minimum = math.clamp(tonumber(hum.WalkSpeed) or 16, 16, 48)
+                    profile.speedCap = math.max(minimum, speed * 0.5)
+                    speed = math.min(speed, profile.speedCap)
+                    EldforgeHub.MovementStatus.effectiveSpeed = speed
+                    EldforgeHub.MovementStatus.adaptation = "CORRECTION_SPEED_BACKOFF"
+                end
+            end
             if correction>0.5 then
                 EldforgeHub.MovementStatus.corrections=EldforgeHub.MovementStatus.corrections+1
                 EldforgeHub.MovementStatus.lastCorrection=correction
                 stableArrivalAt=nil
+                if correction > 8 then transitLeg = nil end
             end
         end
         if rem<=0.25 then
@@ -956,9 +1026,48 @@ local function moveToCFrame(targetCF, forceInstant)
         else
             stableArrivalAt=nil
         end
-        hrp.CFrame = stepMovementCF(hrp.CFrame, targetCF, dt, speed)
+        local stepTarget = targetCF
+        if surfaceTravel and rem > 0.25 then
+            if not transitLeg or (transitLeg.cf.Position - hrp.Position).Magnitude < 0.6 then
+                if transitLeg and transitLeg.surface and now - lastSurfacePause >= 1.2 then
+                    -- A real brief landing resets unsupported travel; feature toggles stay on.
+                    setPhysicsHold("Glide", false)
+                    setNoclipOwner("Glide", false)
+                    local landingStart, groundedAt = os.clock(), nil
+                    repeat
+                        RunService.Heartbeat:Wait()
+                        local aliveHum = getHum(getChar())
+                        if aliveHum ~= moveHum or not aliveHum or aliveHum.Health <= 0 then break end
+                        local grounded = not aliveHum.PlatformStand
+                            and (not Enum.Material or aliveHum.FloorMaterial ~= Enum.Material.Air)
+                        groundedAt = grounded and (groundedAt or os.clock()) or nil
+                    until (groundedAt and os.clock() - groundedAt >= 0.22)
+                        or os.clock() - landingStart >= 0.85 or tok ~= _moveToken or not isAliveEpoch()
+                    if groundedAt and os.clock() - groundedAt >= 0.22 then
+                        EldforgeHub.MovementStatus.confirmedLandings = (EldforgeHub.MovementStatus.confirmedLandings or 0) + 1
+                    end
+                    if tok ~= _moveToken or not isAliveEpoch() or getHum(getChar()) ~= moveHum or moveHum.Health <= 0 then break end
+                    hrp = getHRP(getChar())
+                    if not hrp then break end
+                    setPhysicsHold("Glide", true)
+                    setNoclipOwner("Glide", true)
+                    EldforgeHub.MovementStatus.groundedPauses = EldforgeHub.MovementStatus.groundedPauses + 1
+                    lastSurfacePause, lastT, lastCommandedCF = os.clock(), os.clock(), nil
+                    dt = 0
+                end
+                transitLeg = getSurfaceTransitLeg(hrp.CFrame, targetCF)
+                if transitLeg then
+                    EldforgeHub.MovementStatus.surfaceLegs = EldforgeHub.MovementStatus.surfaceLegs + 1
+                    EldforgeHub.MovementStatus.route = transitLeg.rise and "CLIFF_RISE" or "SURFACE"
+                else
+                    EldforgeHub.MovementStatus.route = "DIRECT_NO_SURFACE"
+                end
+            end
+            if transitLeg then stepTarget = transitLeg.cf end
+        end
+        hrp.CFrame = stepMovementCF(hrp.CFrame, stepTarget, dt, speed)
         lastCommandedCF = hrp.CFrame
-        RunService.Heartbeat:Wait()
+        if RunService.PreSimulation then RunService.PreSimulation:Wait() else RunService.Heartbeat:Wait() end
     end
 
     -- A cancelled coroutine must never restore over its replacement's state.
@@ -1029,6 +1138,8 @@ EldforgeHub.findGroundY    = findGroundY
 EldforgeHub.cancelMove     = cancelMove
 EldforgeHub.setPhysicsHold = setPhysicsHold
 EldforgeHub.setNoclipOwner  = setNoclipOwner
+EldforgeHub.refreshMovementOwners = refreshMovementOwners
+EldforgeHub.getSurfaceTransitLeg = getSurfaceTransitLeg
 EldforgeHub.isMoveActive   = isMoveActive
 EldforgeHub.stepMovementCF = stepMovementCF
 EldforgeHub.snapCFrame     = snapCFrame

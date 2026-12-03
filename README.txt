@@ -1,5 +1,5 @@
 BEVERLY HUB - ELDFORGE / FOURBLUES ADAPTATION
-Build: 2.0.0-fb
+Build: 1.0
 Target: C:\Users\bevan\Documents\BeverlyHub\eldforge\main.lua
 
 WHAT WAS REPLACED
@@ -165,3 +165,73 @@ physicsBridgeActive=false, PlatformStand=false. No auto features were enabled by
 Movement block SHA and entire combat module SHA remained unchanged. 92 tests passed.
 Always-on client interception does not fix or prove all movement paths: Above remains
 reported unsuccessful, Below untested, autochop hold physics not fully validated.
+
+SOLVER-PHASE + SURFACE TRANSIT UPDATE - 2026-12-03
+Based on the user-developed current source, not the previous Beverly snapshot.
+Source 01: refreshMovementOwners reapplies existing physics/noclip owners in
+PreSimulation; it never creates a permanent global physics owner. Guarded long
+glides now use 32-stud surface raycast legs and actual short landing opportunities
+every 1.8+ seconds; cliffs rise with bounded translation rather than a new teleport.
+Original destination, speed settings, attack offsets and explicit instant requests
+are retained. Unknown/steep surfaces fall back to the old direct path; this is not
+proof of protection across unstreamed geometry.
+Source 08: flight has one PreSimulation writer instead of a render writer, separate
+Fly/Player noclip ownership, bounded dt, root-aware correction history and continuing
+from the observed position. No server-state/ground attributes are forged.
+Baseline observation: active Wolf 7/8 took precedence despite Bear selection;
+external displacements 151.085 and 223.298 studs were observed.
+Physics-only Bear trial: 30 seconds, 141 samples, 3 large glide corrections.
+That trial did NOT fix the long-flight/through-hill failure and is not a pass.
+First surface trial attempt: SaveManager.LoadJSON deferred callbacks restored Off;
+zero active samples. Excluded, not counted as a successful movement trial.
+The repeat used the settled config, selected E_Bear and ran Guild Hunts Only.
+Offline regressions: 136 passed. Live outcomes are appended below after measurement.
+Server snapback immunity, arbitrary manual long-flight immunity and universal bypass
+are NOT established. The automatic path changes deliberately avoid long unsupported
+chords; sparse physical landing checkpoints can add small travel pauses.
+
+Surface iteration 1 long route: inbound completed; outbound timed out at 45.06s.
+5 large observed frame jumps; maximum reported correction 388.937 studs.
+This was a failed long-route trial, NOT a bypass success.
+Iteration 2 moves glide writes onto PreSimulation, waits for sustained actual floor
+contact (bounded 0.85s), and learns a speed cap only for destinations that cause
+large external corrections. Each correction halves that route's effective speed
+down to a WalkSpeed-derived floor; the configured global speed is not changed.
+Route profiles are limited to 16 and are runtime-only. Unknown surfaces/forced
+instant travel remain unproven. 138 offline regressions passed.
+
+Adaptive iteration 2 inbound completed in 27.364s: 1 large correction (239.330 studs),
+then route-local speed cap 72.5; 62 surface legs and 15 confirmed floor contacts.
+Global glide speed 145 and user-adjusted Behind offset 7.7 were preserved.
+This is continued/recovered travel, NOT zero-snapback or immunity.
+
+Final integration: distant streamed targets previously entered the close-range
+combat writer directly (5 large corrections in a 45s Bear trial).
+stepCombatAgainst now routes approaches beyond 80 studs through guarded transit;
+it rechecks target range before handing back to unchanged close-range geometry.
+armCombatMovementGuard is shared by transit entry and the combat writer so missing
+guards still fail closed before movement. User quest/gather/parry/UI work is retained.
+Unified approach trial: 45.032s, 206 samples, 120 active glide samples, 65 surface
+legs, 15 confirmed floor contacts. One large correction (317.198 studs), then
+destination-local backoff to 72.5 and continued movement; combat corrections=0.
+Do not report this as zero snapbacks or a controlled statistical comparison.
+Final main.lua loaded at epoch 5; guard ready/active, idle PlatformStand false.
+1.2s flight activation/cleanup smoke test passed with zero recorded corrections.
+This is not a prolonged manual flight server test. Farm, Auto Quest and flight
+are restored OFF after bounded tests. Speed 145, Behind offset 7.7 and fly speed 80
+were preserved. 141 tests passed; block check and live execution succeeded.
+
+WEAPON EQUIP FIX - 2026-12-03
+Old ensureWeaponEquipped accepted any held Tool or the first non-name-filtered
+Backpack Tool. Eldforge skills are also Tools, so this could select Threefold Slash
+while EqWeapon was copper_sword. The new selector follows EqWeapon and weapon slot E,
+rejects activateWithoutEquip/skill-catalog Tools, and verifies actual Character
+parenting. It calls the same native EquipTool path as the game's E handler; it does
+not press numeric skill keys or synthesize E (which can conflict with interaction).
+Normal and burst rotations wait for verified readiness and use the returned weapon
+UID, not a transient skill UID. Missing weapons wait; ready weapons are not toggled.
+Live hot-applied without resetting hub/movement: selected iron_sword, E, non-instant
+weapon drawn after sheathing. Exactly one equip attempt; five repeats made no more
+attempts. Numeric skill Tools remained in Backpack. Farm/Quest states preserved.
+20 new equip regressions, 161 total tests passed. Build/UTF-8 checks passed.
+Core movement and safety modules are byte-identical to the pre-equip-fix baseline.

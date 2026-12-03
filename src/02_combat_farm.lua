@@ -113,38 +113,101 @@ do
         return list
     end
 
-    -- Equip weapon automatically if character doesn't hold one
-    local _lastEquipTry = 0
-    local function ensureWeaponEquipped()
-        if not S.farm.autoEquip then return end
-        local char = getChar()
-        if not char then return end
-        if char:FindFirstChildOfClass("Tool") then return end
-        if (os.clock() - _lastEquipTry) < 1.2 then return end
-        _lastEquipTry = os.clock()
+    -- Equip the selected weapon slot (E here), never the first numeric skill Tool.
+    local _lastEquipTry, _equipCharacter, _equipUID = -math.huge, nil, nil
+    local _equipData = nil
+    local equipStatus = { state = "IDLE", attempts = 0 }
+    EldforgeHub.WeaponEquipStatus = equipStatus
 
-        local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-        if not bp then return end
-        local bestTool = nil
-        for _, t in ipairs(bp:GetChildren()) do
-            if t:IsA("Tool") then
-                local low = (tostring(t:GetAttribute("UID") or t.Name)):lower()
-                if not low:find("pickaxe") and not low:find("axe") and not low:find("rod") then
-                    bestTool = t
-                    break
-                end
+    local function weaponToolIdentity(tool, selectedUID)
+        if not tool or not tool:IsA("Tool") or tool:GetAttribute("activateWithoutEquip") == true then return nil end
+        local uid = tool:GetAttribute("uid") or tool:GetAttribute("UID")
+        if type(uid) ~= "string" or uid == "" then return nil end
+        if not _equipData then
+            local ok, data = pcall(function() return require(ReplicatedStorage.Modules.Shared.Data.GameData) end)
+            if ok and type(data) == "table" then _equipData = data end
+        end
+        local item, skill = nil, nil
+        if _equipData and type(_equipData.func) == "table" then
+            if type(_equipData.func.getSkillData) == "function" then
+                local ok, result = pcall(_equipData.func.getSkillData, uid)
+                if ok then skill = result end
+            end
+            if type(_equipData.func.get) == "function" then
+                local ok, result = pcall(_equipData.func.get, uid)
+                if ok then item = result end
             end
         end
-        if bestTool then
+        if skill then return nil end
+        local metadata = type(item) == "table" and item.Metadata or nil
+        if metadata and metadata.activateWithoutEquip == true then return nil end
+        if selectedUID ~= "" then
+            if uid == selectedUID then return uid end
+            return nil
+        end
+        -- No selected UID: only accept the game's dedicated weapon slot, not a guessed name.
+        local slot = tool:GetAttribute("keybind") or (metadata and metadata.keybind)
+        if slot == "E" and (tool:GetAttribute("activateWithoutEquip") == false
+            or (metadata and metadata.activateWithoutEquip == false)) then return uid end
+        return nil
+    end
+
+    local function ensureWeaponEquipped()
+        local char = getChar()
+        if not char then equipStatus.state = "NO_CHARACTER"; return false end
+        local selectedUID = LocalPlayer:GetAttribute("EqWeapon")
+        if type(selectedUID) ~= "string" then selectedUID = "" end
+        equipStatus.expectedUID = selectedUID
+        for _, tool in ipairs(char:GetChildren()) do
+            local uid = weaponToolIdentity(tool, selectedUID)
+            if uid then
+                equipStatus.state, equipStatus.uid = "READY", uid
+                equipStatus.keybind = tool:GetAttribute("keybind")
+                equipStatus.lastError = nil
+                return true, uid
+            end
+        end
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        local candidate, candidateUID = nil, nil
+        if backpack then
+            for _, tool in ipairs(backpack:GetChildren()) do
+                local uid = weaponToolIdentity(tool, selectedUID)
+                if uid then candidate, candidateUID = tool, uid; break end
+            end
+        end
+        if selectedUID == "brawler" or (selectedUID == "" and not candidate) then
+            equipStatus.state, equipStatus.uid = "UNARMED", "brawler"
+            return true, "brawler"
+        end
+        if not S.farm.autoEquip then equipStatus.state = "DISABLED"; return false end
+        if not candidate then equipStatus.state = "WAITING_TOOL"; return false end
+        if _equipCharacter ~= char or _equipUID ~= candidateUID then
+            _equipCharacter, _equipUID, _lastEquipTry = char, candidateUID, -math.huge
+        end
+        equipStatus.uid, equipStatus.keybind = candidateUID, candidate:GetAttribute("keybind")
+        if os.clock() - _lastEquipTry < 1.2 then equipStatus.state = "PENDING"; return false end
+        _lastEquipTry = os.clock()
+        equipStatus.attempts = equipStatus.attempts + 1
+        local ok, err = pcall(function()
             local tm = getToolManager()
             if tm and type(tm.equipTool) == "function" then
-                pcall(tm.equipTool, LocalPlayer, bestTool)
+                tm.equipTool(LocalPlayer, candidate)
             else
                 local hum = getHum(char)
-                if hum then pcall(hum.EquipTool, hum, bestTool) end
+                assert(hum, "No humanoid")
+                hum:EquipTool(candidate)
             end
+        end)
+        if not ok then equipStatus.state, equipStatus.lastError = "ERROR", tostring(err); return false end
+        -- EquipTool returning without an error is not proof that the weapon is held.
+        if candidate.Parent == char and weaponToolIdentity(candidate, selectedUID) then
+            equipStatus.state, equipStatus.lastError = "READY", nil
+            return true, candidateUID
         end
+        equipStatus.state = "PENDING"
+        return false
     end
+    -- END WEAPON EQUIP HELPERS
 
     -- Helper: check if mob belongs to selected zone via WorldZones.ZoneAt or bounding distance
     local _zoneMod = nil
@@ -393,6 +456,22 @@ do
         end
     end
 
+    local function armCombatMovementGuard()
+            CombatState.movement.guardUntil = os.clock() + 10
+            if not reportGuardReady then
+                reportGuardReady = type(EldforgeHub.ensureNamecallHook) == "function" and EldforgeHub.ensureNamecallHook()
+                if not reportGuardReady then
+                    CombatState.movement.blocked = true
+                    CombatState.movement.pauseReason = "movement report guard unavailable"
+                    S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
+                    clearCombatHold()
+                    notify("Movement paused", "Movement report guard could not be installed; no automatic movement started.", 7)
+                    return false
+                end
+            end
+        return true
+    end
+
     -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) compensation
     local function getBallisticAimPos(target, chargeSec)
         local tPos = getModelPos(target)
@@ -459,20 +538,7 @@ do
             or CombatState.holdCF
         if not hrp or not hum or not destCF then return end
 
-        if S.farm.movementGuard then
-            CombatState.movement.guardUntil = os.clock() + 10
-            if not reportGuardReady then
-                reportGuardReady = type(EldforgeHub.ensureNamecallHook) == "function" and EldforgeHub.ensureNamecallHook()
-                if not reportGuardReady then
-                    CombatState.movement.blocked = true
-                    CombatState.movement.pauseReason = "movement report guard unavailable"
-                    S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
-                    clearCombatHold()
-                    notify("Movement paused", "Movement report guard could not be installed; no automatic movement started.", 7)
-                    return
-                end
-            end
-        end
+        if S.farm.movementGuard and not armCombatMovementGuard() then return end
 
         if lastWrittenRoot == hrp and lastWrittenCF then
             local displacement = (hrp.Position - lastWrittenCF.Position).Magnitude
@@ -577,18 +643,10 @@ do
         local Events = getEvents()
         if not Events or not Events.Combat then return end
 
-        ensureWeaponEquipped()
-        local uid, _ = getEquippedToolInfo()
-        if not uid then uid = tostring(LocalPlayer:GetAttribute("EqWeapon") or "brawler") end
+        local ready, uid = ensureWeaponEquipped()
+        if not ready then return end
         local cat = getWeaponCategory(uid)
-        local fullChargeSec = math.clamp(tonumber(S.farm.bowChargeSec) or 1.02, 0.25, 1.50)
-        local chargeSec = fullChargeSec
-        if cat == "Bow" and S.farm.bowQuickFinish ~= false then
-            local hp, maxHp = getMobHP(target)
-            if hp > 0 and ((maxHp > 0 and (hp / maxHp) <= 0.25) or hp <= 22) then
-                chargeSec = math.min(fullChargeSec, 0.24)
-            end
-        end
+        local chargeSec = math.clamp(tonumber(S.farm.bowChargeSec) or 1.40, 0.45, 1.50)
         local aimCF = getAimCFForTarget(target, chargeSec)
         CombatState.combatAimPos = aimCF.Position
         if S.farm.bowAutoAim then
@@ -596,28 +654,9 @@ do
         end
         local now = os.clock()
 
-        -- Heavy / Bow StrongShoot weaves cleanly before starting a bow charge
-        if S.farm.autoHeavy and (not CombatState._bowBusy)
-            and (cat ~= "Bow" or now >= (CombatState._bowCooldownUntil or 0))
-            and (now - CombatState.lastHeavyAt) >= 2.2 then
-            CombatState.lastHeavyAt = now
-            pcall(function()
-                if cat == "Bow" then
-                    Events.Combat:Fire({ action = "strongShoot", content = uid, args = { state = "startup", mouseHit = aimCF } })
-                    CombatState._bowCooldownUntil = math.max(CombatState._bowCooldownUntil or 0, now + 0.18)
-                elseif cat == "Staff" then
-                    Events.Combat:Fire({ action = "plasma_beam", content = uid })
-                else
-                    local hum = getHum()
-                    local isAir = hum and (hum.FloorMaterial == Enum.Material.Air)
-                    Events.Combat:Fire({ action = isAir and "aerial_attack" or "critical_attack", content = uid })
-                end
-            end)
-        end
-
         -- 1. Primary Attack (Bow / Staff / Gun / Melee)
         if S.farm.autoAttack or S.farm.fastM1 then
-            local baseRate = (cat == "Bow") and 0.52 or 0.30
+            local baseRate = (cat == "Bow") and 0.65 or 0.32
             local rate = S.farm.fastM1 and math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.6) or baseRate
             if cat == "Bow" then
                 if (not CombatState._bowBusy) and now >= (CombatState._bowCooldownUntil or 0) then
@@ -640,12 +679,9 @@ do
                             pcall(function()
                                 Events.Combat:Fire({ action = "fire", content = uid, args = { doAction = "release", mouseHit = freshCF } })
                             end)
-                            pcall(function()
-                                Events.Combat:Fire({ action = "reload", content = uid })
-                            end)
                         end
-                        -- Match Eldforge server bow recovery (~0.50s) instead of waiting 0.80s
-                        CombatState._bowCooldownUntil = os.clock() + 0.52
+                        -- Wait for the starter bow's 0.75 s reload, including in Fast M1 mode.
+                        CombatState._bowCooldownUntil = os.clock() + 0.80
                         CombatState._bowBusy = false
                     end)
                 end
@@ -663,17 +699,37 @@ do
             end
         end
 
-        -- 3. Class & Weapon Skills (cast all ready skills without artificial 1.8s single-skill cap)
+        -- 2. Heavy / Critical / Staff Special / Bow StrongShoot (never interrupt active Bow charge!)
+        if S.farm.autoHeavy and (not CombatState._bowBusy)
+            and (cat ~= "Bow" or now >= (CombatState._bowCooldownUntil or 0))
+            and (now - CombatState.lastHeavyAt) >= 2.2 then
+            CombatState.lastHeavyAt = now
+            pcall(function()
+                if cat == "Bow" then
+                    Events.Combat:Fire({ action = "strongShoot", content = uid, args = { state = "startup", mouseHit = aimCF } })
+                    CombatState._bowCooldownUntil = math.max(CombatState._bowCooldownUntil or 0, now + 0.18)
+                elseif cat == "Staff" then
+                    Events.Combat:Fire({ action = "plasma_beam", content = uid })
+                else
+                    local hum = getHum()
+                    local isAir = hum and (hum.FloorMaterial == Enum.Material.Air)
+                    Events.Combat:Fire({ action = isAir and "aerial_attack" or "critical_attack", content = uid })
+                end
+            end)
+        end
+
+        -- 3. Class & Weapon Skills
         if S.farm.autoSkills then
             local skills = getEquippedClassSkillList()
             local cdGap = math.clamp(tonumber(S.farm.skillInterval) or 0.45, 0.15, 5.0)
             for _, skId in ipairs(skills) do
                 local last = CombatState.lastSkillCastAt[skId] or 0
-                if (now - last) >= cdGap then
+                if (now - last) >= math.max(cdGap, 1.8) then
                     CombatState.lastSkillCastAt[skId] = now
                     pcall(function()
                         Events.Combat:Fire({ action = skId, content = uid, args = { mouseHit = aimCF } })
                     end)
+                    break -- Fire one skill per pulse cleanly
                 end
             end
         end
@@ -746,10 +802,27 @@ do
         end
         CombatState.currentTarget = target
         CombatState.currentTargetName = getMobDisplayName(target)
-        -- Retarget without yielding to a second movement writer or releasing hover physics.
-        CombatState.holdTarget = target
         local hrp = getHRP()
         local destCF = computeFarmTargetCF(target)
+        -- A streamed mob can be thousands of studs away. Do not let the close-range
+        -- combat writer cut a long unsupported chord through the map to reach it.
+        if S.farm.movementGuard and hrp and destCF and (destCF.Position - hrp.Position).Magnitude > 80
+            and type(EldforgeHub.getSurfaceTransitLeg) == "function" then
+            if not armCombatMovementGuard() then return false end
+            clearCombatHold()
+            CombatState.approachActive = true
+            local targetPos = getModelPos(target)
+            local arrived = targetPos and EldforgeHub.moveToCFrame(CFrame.new(targetPos), false)
+            CombatState.approachActive = false
+            if not arrived or not isAliveEpoch() or not isMobAlive(target)
+                or not (S.farm.enabled or S.quests.autoStoryQuest) then return false end
+            hrp = getHRP()
+            destCF = computeFarmTargetCF(target)
+            if not hrp or not destCF then return false end
+            if (destCF.Position - hrp.Position).Magnitude > 80 then return true end
+        end
+        -- Close-range target geometry, offsets and attack scheduling stay unchanged.
+        CombatState.holdTarget = target
         if hrp and destCF and (destCF.Position - hrp.Position).Magnitude <= 8 then
             fireCombatRotation(target)
             if S.farm.instaKill and EldforgeHub.tryInstaKill then EldforgeHub.tryInstaKill(target) end
@@ -1100,8 +1173,8 @@ do
         local Events = getEvents()
         if not Events or not Events.Combat then return true end
 
-        ensureWeaponEquipped()
-        local uid = getEquippedToolInfo() or tostring(LocalPlayer:GetAttribute("EqWeapon") or "brawler")
+        local ready, uid = ensureWeaponEquipped()
+        if not ready then return false end
         local aimCF = getAimCFForTarget(target, 0.5)
         CombatState.combatAimPos = aimCF.Position
         if S.farm.bowAutoAim then pushPlayerAim(aimCF.Position) end

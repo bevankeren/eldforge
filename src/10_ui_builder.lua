@@ -107,7 +107,7 @@ do
     local legacyIds = {
         FarmOptions = { "FarmSkyHeal", "FarmBossRoute" },
         FarmActions = { "AutoAttackM1", "AutoHeavy", "AutoSkills", "AutoWeaponArt", "AutoRaceSkill", "AutoSpirit" },
-        ParryAssists = { "ParryFaceAttacker", "AutoClash", "AutoQte" },
+        ParryAssists = { "ParryFaceAttacker", "ParryHitboxCheck", "AutoClash", "AutoQte" },
         ParryTargets = { "ParryIgnoreMobs", "ParryIgnorePlrs" },
         RecorderOptions = { "ParryLearnHits", "ParryLogHud", "ParryVerbose" },
         LockAssists = { "LockCamLock", "LockFaceTarget", "LockSkillAim" },
@@ -277,8 +277,8 @@ do
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
     -- Bow & Burst Box
     gbBowBurst:AddSlider("BowChargeSec", {
-        Text = "Bow charge", Default = S.farm.bowChargeSec, Min = 0.25, Max = 1.40, Rounding = 2, Suffix = "s",
-        Tooltip = "Full-power threshold in Eldforge is ~0.8-1.0s (auto-drops to fast shot on low HP)",
+        Text = "Bow charge", Default = S.farm.bowChargeSec, Min = 0.45, Max = 1.50, Rounding = 2, Suffix = "s",
+        Tooltip = "Hold duration before firing (1.40s recommended for max charge damage)",
         Callback = function(v) S.farm.bowChargeSec = v end,
     })
     gbBowBurst:AddToggle("BowLongShot", {
@@ -299,13 +299,31 @@ do
     })
     tgParry:AddKeyPicker("ParryKey", { Default = "None", Mode = "Toggle", Text = "Auto Parry", Callback = function(v) tgParry:SetValue(v) end })
 
+    gbParryCore:AddToggle("ParryVisualizer", {
+        Text = "View Hitbox", Default = S.parry.visualizer,
+        Tooltip = "Renders 3D attack hitboxes in real time (Red = inside, Green = safe)",
+        Callback = function(v)
+            S.parry.visualizer = v
+            if not v and PE and type(PE.clearHitboxViz) == "function" then
+                PE.clearHitboxViz()
+            end
+        end,
+    })
     gbParryCore:AddDropdown("ParryMode", {
         Text = "Style", Default = S.parry.mode,
         Values = { "Block & Perfect", "Dodge Only" },
         Callback = function(v) S.parry.mode = v end,
     })
     gbParryCore:AddSlider("ParryRange", { Text = "Range", Default = S.parry.range, Min = 10, Max = 70, Rounding = 0, Suffix = " studs", Callback = function(v) S.parry.range = v end })
-    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } })
+    gbParryCore:AddSlider("ParryTimingOffset", {
+        Text = "Timing offset", Default = math.round((S.parry.timingOffset or 0) * 1000), Min = -250, Max = 250, Rounding = 0, Suffix = " ms",
+        Tooltip = "Positive = parry later, Negative = parry earlier",
+        Callback = function(v) S.parry.timingOffset = v / 1000 end,
+    })
+    gbParryCore:AddSlider("ParryLeadMs", { Text = "Lead window", Default = S.parry.leadMs, Min = 0, Max = 220, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.leadMs = v end })
+    gbParryCore:AddSlider("ParryHoldMs", { Text = "Block hold", Default = S.parry.holdMs, Min = 60, Max = 350, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.holdMs = v end })
+    gbParryCore:AddSlider("ParryHitboxPad", { Text = "Hitbox padding", Default = S.parry.hitboxPadding, Min = -2, Max = 10, Rounding = 1, Suffix = " st", Callback = function(v) S.parry.hitboxPadding = v end })
+    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Hitbox check", "hitboxCheck" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } })
     bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } })
     local gbRecorder = tabParry:AddRightGroupbox("Recorder")
     gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Callback=function(v) S.parry.recording=v end})
@@ -391,6 +409,21 @@ do
 
     bindFlags(gbGuild, "GuildTasks", "Tasks", S.quests, { { "Hunts", "autoGuildBoard" }, { "Bounties", "autoBossBounty" } })
     gbGuild:AddDropdown("PreferHuntType",{ Text = "Hunts", Default = S.quests.preferHuntType, Values = { "All Available", "Non-Boss Only", "Boss Only" }, Callback = function(v) S.quests.preferHuntType = v end })
+    local huntOpts = type(EldforgeHub.getGuildHuntOptions) == "function" and EldforgeHub.getGuildHuntOptions() or { "Auto (Easiest)" }
+    if #huntOpts == 0 then huntOpts = { "Auto (Easiest)" } end
+    local ddHuntTarget = gbGuild:AddDropdown("PreferHuntTarget", {
+        Text = "Hunt quest", Default = S.quests.preferHuntTarget or "Auto (Easiest)", Values = huntOpts, Searchable = true,
+        Callback = function(v) S.quests.preferHuntTarget = v or "Auto (Easiest)" end,
+    })
+    EldforgeHub.onGuildHuntOptions = function(newOpts)
+        if ddHuntTarget and type(ddHuntTarget.SetValues) == "function" and type(newOpts) == "table" and #newOpts > 0 then
+            ddHuntTarget:SetValues(newOpts)
+        end
+    end
+    gbGuild:AddButton({ Text = "Refresh hunts", Func = function()
+        local fresh = type(EldforgeHub.getGuildHuntOptions) == "function" and EldforgeHub.getGuildHuntOptions() or { "Auto (Easiest)" }
+        if #fresh > 0 and ddHuntTarget then ddHuntTarget:SetValues(fresh) end
+    end })
     local lblQuestStatus = gbGuild:AddLabel("Guild: ? | Hunt: None | Bounty: None", true)
 
     gbProg:AddToggle("AutoStats", { Text = "Auto Stats", Default = S.prog.autoStats, Callback = function(v) S.prog.autoStats = v end })

@@ -352,6 +352,9 @@ do
         if EldforgeHub.Unloaded then return end
         EldforgeHub.Unloaded = true
         cancelMove()
+        if EldforgeHub.PE and type(EldforgeHub.PE.clearHitboxViz) == "function" then
+            pcall(EldforgeHub.PE.clearHitboxViz)
+        end
 
         for _, conn in ipairs(EldforgeHub.Connections) do
             pcall(function() conn:Disconnect() end)

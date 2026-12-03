@@ -60,3 +60,21 @@ physicsBridgeActive=false, PlatformStand=false. No auto features were enabled by
 Movement block SHA and entire combat module SHA remained unchanged. 92 tests passed.
 Always-on client interception does not fix or prove all movement paths: Above remains
 reported unsuccessful, Below untested, autochop hold physics not fully validated.
+
+
+BYPASS REVISION OBSERVATIONS 2026-12-03 (client-local, not server-immunity proof)
+adaptive_live
+[client=20a0415f-3534-4dc8-8925-4d205d151103 place=Eldforge job=8ed97f7e-6225-412a-8d23-3ce66135a5aa]
+{{completed=true,last={maxCorrection=239.3303527832,confirmedLandings=15,t=27.1716261,largeCorrections=1,legs=62,pauses=15,effectiveSpeed=72.5,pos="1190.199951171875, -81.59536743164062, -520.2000122070312"},settings={fly=false,offset=7.7,quest=false,speed=145},duration=27.363847100001,elapsed=79.037748000002,done=true,result={confirmedLandings=15,route="SURFACE",active=false,adaptation="CORRECTION_SPEED_BACKOFF",maxExternalDisplacement=239.3303527832,surfaceLegs=62,corrections=1,lastCorrection=239.3303527832,target={y=-81.5,x=1190.1999511719,z=-520.20001220703},largeCorrections=1,effectiveSpeed=72.5,groundedPauses=15},samples=87},n=1}
+final_bear_approach_trial
+[client=20a0415f-3534-4dc8-8925-4d205d151103 place=Eldforge job=8ed97f7e-6225-412a-8d23-3ce66135a5aa]
+{{last={confirmedLandings=15,route="SURFACE",pos="1179.7808837890625, 53.39290237426758, 1200.990234375",effectiveSpeed=72.5,t=45.031725199999,maxDisplacement=317.1982421875,walls=1,surfaceLegs=65,glide=false,hunt="Bear",largeCorrections=1,glideCorrections=1,combatCorrections=0,quest="Bear (1/8)",groundedPauses=15},activeGlideSamples=120,done=true,maxDisplacement=317.1982421875,combatCorrections=0,samples=206,settings={posMode="Behind",offset=7.7,flySpeed=80,speed=145},surfaceLegs=65,largeGlideCorrections=1,confirmedLandings=15,seconds=45.031725199999,health=265},n=1}
+bypass_final_verified
+[client=20a0415f-3534-4dc8-8925-4d205d151103 place=Eldforge job=8ed97f7e-6225-412a-8d23-3ce66135a5aa]
+{{platform=false,flightSmoke={physicsReleased=true,corrections=0,active=true,stopped=true,done=true,epoch=5,physicsActive=true},dist=7.7,phase="PreSimulation",epoch=5,guardActive=true,quest=false,flySpeed=80,position="Behind",fly=false,farm=false,guardReady=true,speed=145},n=1}
+
+
+WEAPON EQUIP FIX 2026-12-03
+[client=20a0415f-3534-4dc8-8925-4d205d151103 place=Eldforge job=8ed97f7e-6225-412a-8d23-3ce66135a5aa]
+{{epoch=5,verification={farmPreserved=true,sheathed=true,selected="iron_sword",quest=false,beforeUID="iron_sword",questPreserved=true,keybind="E",done=true,afterSheathe="iron_sword",status="READY",uid="iron_sword",actualHeld="iron_sword",farm=false,attempts=1,beforeAttempts=0,afterRepeatedAttempts=1,ready=true},patch={version=1,epoch=5,selectedUID="iron_sword",keybind="E"},farm=false,status={state="READY",expectedUID="iron_sword",keybind="E",uid="iron_sword",attempts=1},heldTools={},quest=false,guard=true},n=1}
+Offline: test_weapon_equip.py 20 passed; total suite 161 passed. Build block check OK, exit 0. Native equip uses the same Humanoid:EquipTool path as the game's E weapon handler; no numerical skill keys or synthetic E presses.

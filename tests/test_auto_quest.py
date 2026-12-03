@@ -168,6 +168,39 @@ class AutoQuestTests(unittest.TestCase):
         self.assertIn(("Talk", "Greta Ashford"), cmds)
         self.assertIn(("Accept", "RookieKit"), cmds)
 
+    def test_guild_board_options_and_easiest_first_scoring(self):
+        self.assertIn("getGuildHuntOptions", QUEST_SRC)
+        self.assertIn("Auto (Easiest)", QUEST_SRC)
+        self.assertIn("preferHuntTarget", QUEST_SRC)
+        self.assertIn("h.Available ~= false", QUEST_SRC)
+        setup = """
+        EldforgeHub.getAddonRemote = function(name)
+            if name == "GuildBoardFn" then
+                return {
+                    IsA = function(_, c) return c == "RemoteFunction" end,
+                    InvokeServer = function(_, op)
+                        if op == "State" then
+                            return {
+                                Rank = "F", Done = 0, Total = 5,
+                                Hunts = {
+                                    { Id = "F_Calf", Mob = "Calf", Level = 5, Count = 6, Status = "open", Available = true },
+                                    { Id = "F_Slime", Mob = "Slime", Level = 1, Count = 6, Status = "open", Available = true },
+                                }
+                            }
+                        end
+                    end
+                }
+            end
+        end
+        """
+        self._compile_harness(setup)
+        self.lua.execute(QUEST_SRC)
+        opts = self.lua.execute("return EldforgeHub.getGuildHuntOptions()")
+        vals = [opts[i] for i in range(1, len(opts) + 1)]
+        self.assertEqual(vals[0], "Auto (Easiest)")
+        self.assertIn("F_Slime · Slime (Lv.1)", vals)
+        self.assertIn("F_Calf · Calf (Lv.5)", vals)
+
 
 if __name__ == "__main__":
     unittest.main()

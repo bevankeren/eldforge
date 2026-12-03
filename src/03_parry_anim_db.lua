@@ -4,6 +4,7 @@ do
 	local S = EldforgeHub.S
 	local PE = {
 		animDb = {},
+		passiveIds = {},
 		catalogCount = 0,
 		catalogReady = false,
 		learned = {},
@@ -279,11 +280,18 @@ do
 		return tostring(raw or ""):match("%d+")
 	end
 	local function passive(name)
-		name = name:lower()
+		name = tostring(name or ""):lower()
 		for _, word in ipairs({
 			"idle",
 			"walk",
 			"run",
+			"sprint",
+			"jump",
+			"fall",
+			"climb",
+			"swim",
+			"sit",
+			"stance",
 			"death",
 			"fidget",
 			"equip",
@@ -292,6 +300,10 @@ do
 			"stagger",
 			"block",
 			"hitreact",
+			"sleep",
+			"dormant",
+			"flinch",
+			"rise",
 		}) do
 			if name:find(word, 1, true) then
 				return true
@@ -299,12 +311,17 @@ do
 		end
 		return false
 	end
+	PE.isPassiveAnimName = passive
 	local function register(animation, category, owner)
-		if not animation:IsA("Animation") or passive(animation.Name) then
+		if not animation:IsA("Animation") then
 			return
 		end
 		local id = PE.extractAnimDigits(animation.AnimationId)
 		if not id or id == "0" then
+			return
+		end
+		if passive(animation.Name) then
+			PE.passiveIds[id] = true
 			return
 		end
 		if PE.animDb[id] then
@@ -328,6 +345,19 @@ do
 		local assets = ReplicatedStorage:FindFirstChild("Assets")
 		local animations = assets and assets:FindFirstChild("Animations")
 		if animations then
+			for _, category in ipairs({ "Actions", "Running", "Combat", "Dash", "CharacterAnimations" }) do
+				local root = animations:FindFirstChild(category)
+				if root then
+					for _, animation in ipairs(root:GetDescendants()) do
+						if animation:IsA("Animation") then
+							local pid = PE.extractAnimDigits(animation.AnimationId)
+							if pid then
+								PE.passiveIds[pid] = true
+							end
+						end
+					end
+				end
+			end
 			for _, category in ipairs({ "Mobs", "Weapons" }) do
 				local root = animations:FindFirstChild(category)
 				if root then
@@ -361,12 +391,102 @@ do
 		Punch = true,
 		PunchB = true,
 		Impact = true,
+		impact = true,
 		AxeSlash = true,
 		Uppercut = true,
 		Sweep = true,
 		Shatter = true,
+		Spray = true,
+		Throw = true,
+		Roar = true,
+		Shoot = true,
+		Fire = true,
+		Lunge = true,
+		Bite = true,
+		Stomp = true,
+		Spin = true,
+		Kick = true,
+		Strike = true,
+		Blow = true,
+		Release = true,
 	}
 	PE.TELEGRAPH_MARKERS = { Telegraph = true }
+	-- Verified hit timings & unscaled hitboxes for markerless boss animations (e.g. Stag King / Deer)
+	PE.BOSS_TIMING_OVERRIDES = {
+		["90210047418922"] = { -- Deer (Stag King) Stomp: HerdCall hits @1.65s, RoyalStomp @1.13s (AoE unblockable -> Dodge)
+			{ at = 1.13, castKey = "RoyalStomp", marker = "RoyalStomp", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 17, offset = 0 } },
+			{ at = 1.65, castKey = "HerdCall", marker = "HerdCall", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 17, offset = 0 } },
+			{ at = 1.13, marker = "Stomp", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 17, offset = 0 } },
+		},
+		["105560929899188"] = { -- Deer (Stag King) Stampede / AntlerCharge (lane -> Dodge)
+			{ at = 2.30, marker = "Stampede", actionType = "Dodge", forceDodge = true, geo = { shape = "lane", range = 34, width = 12, offset = 0 } },
+		},
+		["91319999919787"] = { -- Deer (Stag King) HeadButt (PowerClashData T=0.60s)
+			{ at = 0.60, marker = "HeadButt", geo = { shape = "cone", range = 16, angle = 135, offset = 0 } },
+		},
+		["110477559227153"] = { -- Skeleton King Hollow Cleave (PowerClashData T=0.35s)
+			{ at = 0.35, marker = "HollowCleave", geo = { shape = "cone", range = 18, angle = 150, offset = 0 } },
+		},
+		["100612050613050"] = { -- Golem Slam (PowerClashData T=0.91s)
+			{ at = 0.91, marker = "GolemSlam", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 18, offset = 0 } },
+		},
+	}
+	function PE.getBossOverrideHits(animId, actor)
+		local list = PE.BOSS_TIMING_OVERRIDES[animId]
+		if not list or #list == 0 then
+			return nil
+		end
+		local ck = actor and actor:GetAttribute("MobCastKey")
+		local matched = {}
+		for _, h in ipairs(list) do
+			if h.castKey and h.castKey == ck then
+				matched[#matched + 1] = h
+			end
+		end
+		if #matched > 0 then
+			return matched
+		end
+		local fallback = {}
+		for _, h in ipairs(list) do
+			if not h.castKey then
+				fallback[#fallback + 1] = h
+			end
+		end
+		return #fallback > 0 and fallback or { list[1] }
+	end
+	function PE.getLearnedMedian(ownerName, castKey, animId)
+		if not animId then
+			return nil, 0
+		end
+		local k1 = tostring(ownerName or "") .. "|" .. tostring(castKey or "") .. "|" .. tostring(animId)
+		local k2 = tostring(ownerName or "") .. "||" .. tostring(animId)
+		local sample = PE.learned[k1] or PE.learned[k2]
+		if not sample then
+			local suffix = "|" .. tostring(animId)
+			for k, s in pairs(PE.learned) do
+				if type(k) == "string" and k:sub(-#suffix) == suffix and type(s) == "table" and s.values and #s.values > 0 then
+					sample = s
+					break
+				end
+			end
+		end
+		local vals = sample and sample.values
+		if type(vals) ~= "table" or #vals == 0 then
+			return nil, 0
+		end
+		local copy = {}
+		for i, v in ipairs(vals) do
+			if type(v) == "number" and v > 0.05 then
+				copy[#copy + 1] = v
+			end
+		end
+		if #copy == 0 then
+			return nil, 0
+		end
+		table.sort(copy)
+		local mid = math.floor((#copy + 1) / 2)
+		return copy[mid], #copy
+	end
 	function PE.requestClip(id)
 		if PE.clips[id] ~= nil or PE.loading[id] then
 			return
