@@ -31,6 +31,9 @@ do
     EldforgeHub.Combat = EldforgeHub.Combat or {
         currentTarget      = nil,
         holdTarget         = nil,
+        holdCF             = nil,
+        retreatCF          = nil,
+        retreatRecovering  = false,
         combatAimPos       = nil,
         currentTargetName  = "None",
         activeHuntMob      = nil,   -- Populated by 06 Guild Board / Boss Bounty
@@ -222,7 +225,7 @@ do
         return bestMob
     end
 
-    -- Farm Position Geometry (Always keeps character UPRIGHT to prevent 90-deg pitch gimbal lock / WeaponFloatGuard triggers!)
+    -- Farm position geometry: keep the character upright at every offset.
     local function computeFarmTargetCF(mob)
         local mPos = getModelPos(mob)
         if not mPos then return nil end
@@ -252,42 +255,32 @@ do
     end
 
     -- ========================================================================
-    -- SMOOTH RENDERSTEPPED COMBAT HOLD (Fly-identical upright physics hold!)
+    -- ONE COMBAT MOVEMENT WRITER, SHARED PHYSICS OWNERSHIP
     -- ========================================================================
-    local farmNoclipCache = {}
     local prevHoldActive = false
-    local hoverHum, hoverPlatformStand = nil, false
+    local lastWrittenCF, lastWrittenRoot = nil, nil
+    local reportGuardReady = false
+    CombatState.movement = {
+        blocked = false, corrections = 0, maxStepStuds = 0,
+        maxExternalDisplacement = 0, history = {}, guardUntil = 0,
+    }
     local function setFarmNoclip(on)
-        local char = getChar()
-        if not char then return end
-        if on then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    if farmNoclipCache[p] == nil then
-                        farmNoclipCache[p] = p.CanCollide
-                    end
-                    p.CanCollide = false
-                end
-            end
-        else
-            for p, wasCol in pairs(farmNoclipCache) do
-                if p and p.Parent then pcall(function() p.CanCollide = wasCol end) end
-                farmNoclipCache[p] = nil
-            end
-        end
+        EldforgeHub.setNoclipOwner("Combat", on)
     end
 
     local function releaseCombatHover()
         setFarmNoclip(false)
-        if hoverHum and hoverHum.Parent and not S.player.flyEnabled and not CombatState.inSkyHeal then
-            hoverHum.PlatformStand = hoverPlatformStand
-        end
-        hoverHum = nil
+        EldforgeHub.setPhysicsHold("Combat", false)
     end
 
-    local function clearCombatHold()
+    local function clearCombatHold(keepPosition)
         CombatState.holdTarget = nil
         CombatState.combatAimPos = nil
+        if keepPosition and prevHoldActive then return end
+        CombatState.holdCF = nil
+        CombatState.retreatCF = nil
+        CombatState.retreatRecovering = false
+        lastWrittenCF, lastWrittenRoot = nil, nil
         releaseCombatHover()
         if prevHoldActive then
             prevHoldActive = false
@@ -300,6 +293,36 @@ do
     regCleanup(function()
         clearCombatHold()
     end)
+
+    local function resetCombatMovement()
+        CombatState.movement.blocked = false
+        reportGuardReady = false
+        lastWrittenCF, lastWrittenRoot = nil, nil
+    end
+
+    local function pauseCombatMovement(displacement, actual, expected)
+        local movement = CombatState.movement
+        movement.blocked = true
+        movement.corrections = movement.corrections + 1
+        local function xyz(v) return { x = v.X, y = v.Y, z = v.Z } end
+        table.insert(movement.history, {
+            time = os.clock(), displacement = displacement,
+            actual = xyz(actual), expected = xyz(expected),
+        })
+        if #movement.history > 16 then table.remove(movement.history, 1) end
+        S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
+        clearCombatHold()
+        -- A displacement is evidence, not an identified server guard or kick counter.
+        warn(("[Eldforge Movement] Paused after external displacement: %.2f studs"):format(displacement))
+        pcall(function()
+            if type(writefile) == "function" and type(makefolder) == "function" then
+                makefolder("BeverlyHub")
+                makefolder("BeverlyHub/Eldforge")
+                writefile("BeverlyHub/Eldforge/movement-last.json", HttpService:JSONEncode(movement))
+            end
+        end)
+        notify("Movement paused", "Position changed externally; farm stopped instead of snapping back. Re-enable to retry.", 7)
+    end
 
     -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) compensation
     local function getBallisticAimPos(target, chargeSec)
@@ -346,52 +369,80 @@ do
         if not isAliveEpoch() then return end
         local wantActive = (S.farm.enabled or S.quests.autoStoryQuest)
             and (not CombatState.playerGuardPaused)
-            and (not CombatState.inSkyHeal)
             and (not S.player.flyEnabled)
-            and CombatState.holdTarget ~= nil
+            and (not CombatState.movement.blocked)
+            and (not EldforgeHub.isMoveActive())
+            and (CombatState.holdTarget ~= nil or CombatState.holdCF ~= nil or CombatState.retreatCF ~= nil)
 
-        if not wantActive or not isMobAlive(CombatState.holdTarget) or not isLocalAlive() then
+        if not wantActive or not isLocalAlive() then
             if prevHoldActive then clearCombatHold() end
             return
         end
 
         local hrp = getHRP()
         local hum = getHum()
-        local destCF = computeFarmTargetCF(CombatState.holdTarget)
+        if CombatState.holdTarget and not isMobAlive(CombatState.holdTarget) then
+            CombatState.holdTarget = nil
+            CombatState.combatAimPos = nil
+        end
+        local destCF = CombatState.retreatCF
+            or (CombatState.holdTarget and computeFarmTargetCF(CombatState.holdTarget))
+            or CombatState.holdCF
         if not hrp or not hum or not destCF then return end
 
-        prevHoldActive = true
-        local hoverMode = (S.farm.posMode == "Above" or S.farm.posMode == "Below")
-        if hoverMode then
-            if hoverHum ~= hum then
-                releaseCombatHover()
-                if type(EldforgeHub.releaseFallExemption) == "function" then
-                    EldforgeHub.releaseFallExemption()
+        if S.farm.movementGuard then
+            CombatState.movement.guardUntil = os.clock() + 10
+            if not reportGuardReady then
+                reportGuardReady = type(EldforgeHub.ensureNamecallHook) == "function" and EldforgeHub.ensureNamecallHook()
+                if not reportGuardReady then
+                    CombatState.movement.blocked = true
+                    CombatState.movement.pauseReason = "movement report guard unavailable"
+                    S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
+                    clearCombatHold()
+                    notify("Movement paused", "Movement report guard could not be installed; no automatic movement started.", 7)
+                    return
                 end
-                hoverHum, hoverPlatformStand = hum, hum.PlatformStand
             end
-            hum.PlatformStand = true
+        end
+
+        if lastWrittenRoot == hrp and lastWrittenCF then
+            local displacement = (hrp.Position - lastWrittenCF.Position).Magnitude
+            CombatState.movement.maxExternalDisplacement = math.max(CombatState.movement.maxExternalDisplacement, displacement)
+            if displacement > 8 then
+                pauseCombatMovement(displacement, hrp.Position, lastWrittenCF.Position)
+                return
+            end
+        end
+
+        prevHoldActive = true
+        if CombatState.retreatRecovering and CombatState.holdTarget
+            and math.abs(destCF.Position.Y - hrp.Position.Y) < 3 then
+            CombatState.retreatRecovering = false
+        end
+        local hoverMode = CombatState.inSkyHeal or CombatState.retreatRecovering
+            or S.farm.posMode == "Above" or S.farm.posMode == "Below"
+        if hoverMode then
+            if type(EldforgeHub.releaseFallExemption) == "function" then
+                EldforgeHub.releaseFallExemption()
+            end
+            EldforgeHub.setPhysicsHold("Combat", true)
             setFarmNoclip(true)
-        elseif hoverHum then
+        else
             releaseCombatHover()
         end
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
 
-        local diff = destCF.Position - hrp.Position
-        local rem = diff.Magnitude
-        local stepPos = destCF.Position
-        if S.ui.safeGlide and rem > 4.5 then
-            local spd = math.clamp(tonumber(S.ui.glideSpeed) or 145, 50, 380)
-            local step = math.min(rem, spd * math.min(dt, 0.06))
-            stepPos = hrp.Position + diff.Unit * step
-        end
+        -- Combat always uses bounded steps, even if the general instant-travel option is enabled.
+        local speed = math.min(math.clamp(tonumber(S.ui.glideSpeed) or 145, 5, 380),
+            math.clamp(tonumber(S.player.flySpeed) or 80, 5, 350))
+        local nextCF = EldforgeHub.stepMovementCF(hrp.CFrame, destCF, dt, speed)
+        CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
+        hrp.CFrame = nextCF
+        lastWrittenCF, lastWrittenRoot = nextCF, hrp
+        CombatState.holdCF = nextCF
 
-        local rot = destCF - destCF.Position
-        hrp.CFrame = CFrame.new(stepPos) * rot
-
-        -- Keep live combatAimPos updated every frame so Bow/Staff MouseHitUtil always tracks smoothly
-        CombatState.combatAimPos = getBallisticAimPos(CombatState.holdTarget, S.farm.bowChargeSec)
+        CombatState.combatAimPos = CombatState.holdTarget and getBallisticAimPos(CombatState.holdTarget, S.farm.bowChargeSec) or nil
     end)
     regCleanup(function()
         pcall(function() RunService:UnbindFromRenderStep(BIND_COMBAT_HOLD) end)
@@ -410,22 +461,24 @@ do
         end
 
         CombatState.inSkyHeal = true
-        local safeCF = CFrame.new(hrp.Position.X, hrp.Position.Y + 135, hrp.Position.Z)
+        CombatState.holdTarget = nil
+        CombatState.retreatCF = CFrame.new(hrp.Position + Vector3.new(0, 135, 0)) * (hrp.CFrame - hrp.Position)
         local resumeAt = tonumber(S.farm.resumePct) or 80
-        while isAliveEpoch() and S.farm.enabled and S.farm.skyHeal do
+        while isAliveEpoch() and S.farm.enabled and S.farm.skyHeal
+            and not CombatState.playerGuardPaused and not S.player.flyEnabled
+            and not CombatState.movement.blocked and not EldforgeHub.isMoveActive() do
             hum = getHum()
             hrp = getHRP()
             if not hum or not hrp or hum.Health <= 0 then break end
             if ((hum.Health / hum.MaxHealth) * 100) >= resumeAt then
                 break
             end
-            hum.PlatformStand = true
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.CFrame = safeCF
+            -- RenderStepped owns the entire ascent/hold; this loop only checks health.
             task.wait(0.1)
         end
         CombatState.inSkyHeal = false
-        if hum and hum.Parent then hum.PlatformStand = false end
+        CombatState.retreatCF = nil
+        CombatState.retreatRecovering = true
         return true
     end
 
@@ -452,7 +505,7 @@ do
     end
 
     local function fireCombatRotation(target)
-        if not target or not isLocalAlive() then return end
+        if not target or not isLocalAlive() or CombatState.movement.blocked or CombatState.playerGuardPaused then return end
         local Events = getEvents()
         if not Events or not Events.Combat then return end
 
@@ -588,7 +641,7 @@ do
 
     -- Fast M1 standalone pulse (even when Farm toggle is off, if user only enables Fast M1!)
     spawnLoop("FastM1", function()
-        if not S.farm.fastM1 or S.farm.enabled then
+        if not S.farm.fastM1 or S.farm.enabled or CombatState.movement.blocked or CombatState.playerGuardPaused then
             task.wait(0.15)
             return
         end
@@ -602,7 +655,8 @@ do
 
     -- Unified combat step helper shared by BOTH MobFarm (02) AND AutoStoryQuest (06)
     local function stepCombatAgainst(target)
-        if not (S.farm.enabled or S.quests.autoStoryQuest) then
+        if not (S.farm.enabled or S.quests.autoStoryQuest) or CombatState.playerGuardPaused
+            or S.player.flyEnabled or CombatState.movement.blocked or EldforgeHub.isMoveActive() then
             clearCombatHold()
             return false
         end
@@ -612,23 +666,13 @@ do
         end
         CombatState.currentTarget = target
         CombatState.currentTargetName = getMobDisplayName(target)
-        local destCF = computeFarmTargetCF(target)
+        -- Retarget without yielding to a second movement writer or releasing hover physics.
+        CombatState.holdTarget = target
         local hrp = getHRP()
-        if destCF and hrp then
-            local d = (hrp.Position - destCF.Position).Magnitude
-            if d > 65 then
-                -- Release active hover lock cleanly while long-gliding across map
-                clearCombatHold()
-                moveToCFrame(destCF, not S.ui.safeGlide)
-                if not (S.farm.enabled or S.quests.autoStoryQuest) or not isLocalAlive() then
-                    clearCombatHold()
-                    return false
-                end
-            end
-            -- Activate smooth RenderStepped Fly-style position lock & upright orientation
-            CombatState.holdTarget = target
+        local destCF = computeFarmTargetCF(target)
+        if hrp and destCF and (destCF.Position - hrp.Position).Magnitude <= 8 then
+            fireCombatRotation(target)
         end
-        fireCombatRotation(target)
         return true
     end
 
@@ -649,13 +693,13 @@ do
             return
         end
         if maybeSkyHeal() then
-            clearCombatHold()
+            clearCombatHold(true)
             return
         end
 
         local target = pickFarmTarget()
         if not target then
-            clearCombatHold()
+            clearCombatHold(true)
             CombatState.currentTarget = nil
             CombatState.currentTargetName = "Scanning..."
             -- If Boss Route active and specific boss coords known, fly there!
@@ -664,7 +708,7 @@ do
                     if S.farm.bossTargets[b.id] or S.farm.bossTargets[b.name] then
                         CombatState.currentTargetName = "Traveling -> " .. b.name
                         local y = EldforgeHub.findGroundY(b.x, b.z, 550)
-                        moveToCFrame(CFrame.new(b.x, y, b.z), not S.ui.safeGlide)
+                        moveToCFrame(CFrame.new(b.x, y, b.z), false)
                         task.wait(0.5)
                         break
                     end
@@ -777,6 +821,7 @@ do
     EldforgeHub.fireCombatRotation = fireCombatRotation
     EldforgeHub.stepCombatAgainst  = stepCombatAgainst
     EldforgeHub.clearCombatHold    = clearCombatHold
+    EldforgeHub.resetCombatMovement = resetCombatMovement
     EldforgeHub.computeFarmTargetCF = computeFarmTargetCF
     EldforgeHub.findManualBowAimPos = findManualBowAimPos
     EldforgeHub.pickFarmTarget     = pickFarmTarget

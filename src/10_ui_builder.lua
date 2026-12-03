@@ -100,6 +100,7 @@ do
         Tooltip = "Farms mobs or bosses using selected mode & position",
         Callback = function(v)
             S.farm.enabled = v
+            if v then EldforgeHub.resetCombatMovement() end
             if not v and not S.quests.autoStoryQuest then
                 EldforgeHub.cancelMove()
                 EldforgeHub.clearCombatHold()
@@ -173,6 +174,11 @@ do
     bindMulti(gbFarmMain, "FarmBossTargets", "Boss Route Targets", S.farm, "bossTargets", bossNameList, "Select bosses to cycle")
 
     local lblFarmStatus = gbFarmMain:AddLabel("Status: Idle", true)
+    gbFarmMain:AddToggle("FarmMovementGuard", {
+        Text = "Automatic Movement Report Guard", Default = S.farm.movementGuard,
+        Tooltip = "Scopes client movement-report suppression to auto movement and a short stop grace; not a server-side guarantee",
+        Callback = function(v) S.farm.movementGuard = v end,
+    })
 
     -- Combat Rotation Right Box
     gbFarmAction:AddToggle("AutoEquipWep",  { Text = "Auto Equip Weapon", Default = S.farm.autoEquip, Callback = function(v) S.farm.autoEquip = v end })
@@ -180,7 +186,10 @@ do
     local tgFastM1 = gbFarmAction:AddToggle("FastM1", {
         Text = "Fast M1 / Rapid Fire", Default = S.farm.fastM1,
         Tooltip = "Pulses melee/bow/staff attacks rapidly even manually",
-        Callback = function(v) S.farm.fastM1 = v end,
+        Callback = function(v)
+            S.farm.fastM1 = v
+            if v then EldforgeHub.resetCombatMovement() end
+        end,
     })
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
     gbFarmAction:AddSlider("FastM1Rate", { Text = "Rapid Interval", Default = S.farm.fastM1Rate, Min = 0.06, Max = 0.50, Rounding = 2, Suffix = " s", Callback = function(v) S.farm.fastM1Rate = v end })
@@ -318,6 +327,7 @@ do
         Tooltip = "Otomatis jalankan Tutorial, 27 Side/Story Quests berurutan, Objective Spots, Kill & Turn-In",
         Callback = function(v)
             S.quests.autoStoryQuest = v
+            if v then EldforgeHub.resetCombatMovement() end
             if not v and not S.farm.enabled then
                 EldforgeHub.cancelMove()
                 EldforgeHub.clearCombatHold()
@@ -485,7 +495,7 @@ do
     gbMove:AddToggle("TpDeath",   { Text = "Return to Death Position", Default = S.player.tpBackOnDeath, Callback = function(v) S.player.tpBackOnDeath = v end })
 
     gbSafety:AddToggle("NoFallDmg",     { Text = "No Fall Damage", Default = S.player.noFallDmg, Callback = function(v) S.player.noFallDmg = v end })
-    gbSafety:AddToggle("AcReportGuard", { Text = "AC Report Guard (Namecall Block)", Default = S.player.acReportGuard, Tooltip = "Blocks DriftReport/MoveReport telemetry remotes cleanly", Callback = function(v)
+    gbSafety:AddToggle("AcReportGuard", { Text = "Movement Report Guard (Manual)", Default = S.player.acReportGuard, Tooltip = "Suppresses the known client MoveWatch/StandStill report emitters while enabled; no global namecall hook", Callback = function(v)
         S.player.acReportGuard = v
         if v and type(EldforgeHub.ensureNamecallHook) == "function" then
             EldforgeHub.ensureNamecallHook()
@@ -588,7 +598,14 @@ do
             local cs = EldforgeHub.Combat
             local targetTxt = cs and cs.currentTargetName or "Idle"
             local guardTxt = (cs and cs.playerGuardPaused) and " [PAUSED: PLAYER]" or ""
-            lblFarmStatus:SetText(("Target: %s%s"):format(targetTxt, guardTxt))
+            local movementTxt = (cs and cs.movement and cs.movement.blocked) and " [PAUSED: POSITION CORRECTION]" or ""
+            lblFarmStatus:SetText(("Target: %s%s%s"):format(targetTxt, guardTxt, movementTxt))
+            if cs and cs.movement and cs.movement.blocked then
+                for _, id in ipairs({ "FarmEnabled", "AutoStoryQuest", "FastM1" }) do
+                    local toggle = Library.Toggles and Library.Toggles[id]
+                    if toggle and toggle.Value then toggle:SetValue(false) end
+                end
+            end
 
             lblParryStats:SetText(("AnimDB: %d | Blk: %d (Perf: %d) | Dodg: %d (Perf: %d)")
                 :format(PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))

@@ -170,6 +170,7 @@ local S = {
         fastM1Rate     = 0.14,
         bowAutoAim     = true,
         bowChargeSec   = 1.35,
+        movementGuard  = true,
         autoHeavy      = true,
         autoSkills     = true,
         skillInterval  = 0.45,
@@ -724,15 +725,145 @@ local function findGroundY(x, z, startY)
     return 45
 end
 
-local _moveToken = 0
-local _moveHum, _movePlatformStand = nil, false
+local _moveToken, _moveActive = 0, false
+local _movementCharacter = getChar()
+local _physicsOwners, _physicsBaselines = {}, {}
+local _noclipOwners, _noclipBaselines = {}, {}
+
+local function clearMovementOwners()
+    _moveToken = _moveToken + 1
+    _moveActive = false
+    for hum, state in pairs(_physicsBaselines) do
+        if hum.Parent then pcall(function() hum.PlatformStand = state.baseline end) end
+    end
+    for part, baseline in pairs(_noclipBaselines) do
+        if part.Parent then pcall(function() part.CanCollide = baseline end) end
+    end
+    _physicsOwners, _physicsBaselines = {}, {}
+    _noclipOwners, _noclipBaselines = {}, {}
+end
+
+local function syncMovementCharacter()
+    local char = getChar()
+    if char ~= _movementCharacter then
+        clearMovementOwners()
+        _movementCharacter = char
+    end
+    return char
+end
+
+local function releasePhysicsOwner(owner)
+    local hum = _physicsOwners[owner]
+    if not hum then return end
+    _physicsOwners[owner] = nil
+    local state = _physicsBaselines[hum]
+    if not state then return end
+    state.owners[owner] = nil
+    if next(state.owners) == nil then
+        if hum.Parent then hum.PlatformStand = state.baseline end
+        _physicsBaselines[hum] = nil
+    elseif hum.Parent then
+        hum.PlatformStand = true
+    end
+end
+
+local function setPhysicsHold(owner, on)
+    if type(owner) ~= "string" or owner == "" then return false end
+    local char = syncMovementCharacter()
+    if not on then
+        releasePhysicsOwner(owner)
+        return true
+    end
+    if not isAliveEpoch() then return false end
+    local hum = char and getHum(char)
+    if not hum then return false end
+    if _physicsOwners[owner] ~= hum then
+        releasePhysicsOwner(owner)
+        local state = _physicsBaselines[hum]
+        if not state then
+            state = { baseline = hum.PlatformStand, owners = {} }
+            _physicsBaselines[hum] = state
+        end
+        state.owners[owner] = true
+        _physicsOwners[owner] = hum
+    end
+    hum.PlatformStand = true
+    return true
+end
+
+local function setNoclipOwner(owner, on)
+    if type(owner) ~= "string" or owner == "" then return false end
+    local char = syncMovementCharacter()
+    if on then
+        if not char or not isAliveEpoch() then return false end
+        _noclipOwners[owner] = true
+    else
+        _noclipOwners[owner] = nil
+    end
+    if next(_noclipOwners) == nil then
+        for part, baseline in pairs(_noclipBaselines) do
+            if part.Parent then pcall(function() part.CanCollide = baseline end) end
+        end
+        _noclipBaselines = {}
+    elseif char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if _noclipBaselines[part] == nil then
+                    _noclipBaselines[part] = part.CanCollide
+                end
+                part.CanCollide = false
+            end
+        end
+    end
+    return true
+end
+
+local function isMoveActive()
+    syncMovementCharacter()
+    return _moveActive
+end
+
 local function cancelMove()
     _moveToken = _moveToken + 1
-    -- Release the old glide before a replacement samples its physics baseline.
-    if _moveHum and _moveHum.Parent then
-        _moveHum.PlatformStand = _movePlatformStand
+    _moveActive = false
+    setPhysicsHold("Glide", false)
+    setNoclipOwner("Glide", false)
+end
+
+regCleanup(clearMovementOwners)
+regConn(LocalPlayer.CharacterRemoving:Connect(function(char)
+    if char == _movementCharacter then
+        clearMovementOwners()
+        _movementCharacter = nil
     end
-    _moveHum = nil
+end))
+regConn(LocalPlayer.CharacterAdded:Connect(function(char)
+    if char ~= _movementCharacter then
+        clearMovementOwners()
+        _movementCharacter = char
+    end
+end))
+
+-- Pure bounded translation with horizontal orientation, including vertical travel.
+local function stepMovementCF(currentCF, targetCF, dt, speed)
+    local stepDt = math.clamp(tonumber(dt) or 0, 0, 0.06)
+    local stepSpeed = math.max(tonumber(speed) or 0, 0)
+    if stepDt ~= stepDt then stepDt = 0 end
+    if stepSpeed ~= stepSpeed or stepSpeed == math.huge then stepSpeed = 0 end
+    local diff = targetCF.Position - currentCF.Position
+    local distance = diff.Magnitude
+    local position = currentCF.Position
+    if distance > 0 then
+        position = position + diff * (math.min(distance, stepSpeed * stepDt) / distance)
+    end
+    local look = targetCF.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.0001 then
+        look = currentCF.LookVector
+        flat = Vector3.new(look.X, 0, look.Z)
+    end
+    if flat.Magnitude < 0.0001 then flat = Vector3.new(0, 0, -1) end
+    return CFrame.lookAt(position, position + flat.Unit)
 end
 
 local function snapCFrame(cf)
@@ -757,17 +888,20 @@ local function moveToCFrame(targetCF, forceInstant)
 
     -- Instant/snap requests must also revoke an in-flight glide.
     cancelMove()
-    local dist = (targetCF.Position - hrp.Position).Magnitude
-    if forceInstant or (not S.ui.safeGlide) or dist <= 18 then
+    if forceInstant then
         return snapCFrame(targetCF)
     end
 
     local tok = _moveToken
     local speed = math.clamp(tonumber(S.ui.glideSpeed) or 145, 45, 420)
-    local prevPS = hum.PlatformStand
     local moveHum = hum
-    _moveHum, _movePlatformStand = moveHum, prevPS
-    hum.PlatformStand = true -- Cleanly exempts MoveWatchK2611h & FallDamageClient!
+    if not setPhysicsHold("Glide", true) or not setNoclipOwner("Glide", true) then
+        setPhysicsHold("Glide", false)
+        setNoclipOwner("Glide", false)
+        return false
+    end
+    _moveActive = true
+    local completed = false
     local t0 = os.clock()
     local lastT = t0
 
@@ -776,40 +910,40 @@ local function moveToCFrame(targetCF, forceInstant)
         hrp = getHRP(char)
         hum = getHum(char)
         if not hrp or not hum or hum ~= moveHum or hum.Health <= 0 then break end
-        hum.PlatformStand = true
+        setPhysicsHold("Glide", true)
+        setNoclipOwner("Glide", true)
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
 
         local now = os.clock()
-        local dt = math.clamp(now - lastT, 0.001, 0.08)
+        local dt = now - lastT
         lastT = now
 
         local diff = targetCF.Position - hrp.Position
         local rem = diff.Magnitude
-        if rem <= 4.5 or (now - t0) > 18 then
-            hrp.CFrame = targetCF
+        if rem <= 0.0001 then
+            completed = true
             break
         end
-
-        local step = math.min(rem, speed * dt)
-        local nextPos = hrp.Position + diff.Unit * step
-        hrp.CFrame = CFrame.lookAt(nextPos, targetCF.Position) * (targetCF - targetCF.Position):Orthonormalize()
-        -- Preserve target rotation cleanly on arrival
-        hrp.CFrame = CFrame.new(nextPos) * (targetCF - targetCF.Position)
+        if (now - t0) >= 18 then break end
+        hrp.CFrame = stepMovementCF(hrp.CFrame, targetCF, dt, speed)
+        if (targetCF.Position - hrp.Position).Magnitude <= 0.0001 then
+            completed = true
+            break
+        end
         RunService.Heartbeat:Wait()
     end
 
     -- A cancelled coroutine must never restore over its replacement's state.
     if tok == _moveToken then
-        if moveHum and moveHum.Parent then
-            moveHum.PlatformStand = prevPS
-        end
-        _moveHum = nil
-        if hrp and hrp.Parent then
+        _moveActive = false
+        setPhysicsHold("Glide", false)
+        setNoclipOwner("Glide", false)
+        if tok == _moveToken and hrp and hrp.Parent then
             hrp.AssemblyLinearVelocity = Vector3.zero
         end
     end
-    return tok == _moveToken
+    return completed and tok == _moveToken and isAliveEpoch()
 end
 
 local function moveToXZ(x, z, forceInstant)
@@ -865,6 +999,10 @@ EldforgeHub.getEquippedToolInfo = getEquippedToolInfo
 EldforgeHub.getWeaponCategory   = getWeaponCategory
 EldforgeHub.findGroundY    = findGroundY
 EldforgeHub.cancelMove     = cancelMove
+EldforgeHub.setPhysicsHold = setPhysicsHold
+EldforgeHub.setNoclipOwner  = setNoclipOwner
+EldforgeHub.isMoveActive   = isMoveActive
+EldforgeHub.stepMovementCF = stepMovementCF
 EldforgeHub.snapCFrame     = snapCFrame
 EldforgeHub.moveToCFrame   = moveToCFrame
 EldforgeHub.moveToXZ       = moveToXZ

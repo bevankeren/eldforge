@@ -19,56 +19,78 @@ do
     local getAllMobs      = EldforgeHub.getAllMobs
     local isLocalAlive   = EldforgeHub.isLocalAlive
     local moveToCFrame   = EldforgeHub.moveToCFrame
+    local setPhysicsHold = EldforgeHub.setPhysicsHold
+    local setNoclipOwner = EldforgeHub.setNoclipOwner
+    local isMoveActive   = EldforgeHub.isMoveActive
     local notify         = EldforgeHub.notify
 
     -- ========================================================================
-    -- 1. ON-DEMAND SINGLETON NAMECALL HOOK + HOOKLESS FALL EXEMPT CUSHION
-    -- (Never touches game.__namecall unless user enables AC Report Guard!)
+    -- 1. SCOPED CLIENT MOVEMENT REPORT GUARD + FALL EXEMPT CUSHION
+    -- Keep the legacy public function name; never replace game.__namecall.
     -- ========================================================================
     local function ensureNamecallHook()
-        _G.__BeverlyEldforgeNCState = function()
-            return isAliveEpoch(), S.player.noFallDmg, S.player.acReportGuard
+        _G.__BeverlyMovementReportState = function()
+            local movement = EldforgeHub.Combat and EldforgeHub.Combat.movement
+            local automatic = S.farm.movementGuard and movement and os.clock() < (movement.guardUntil or 0)
+            return isAliveEpoch() and (S.player.acReportGuard or automatic)
         end
-        if _G.__BeverlyEldforgeNCHooked then return end
-        if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return end
-        _G.__BeverlyEldforgeNCHooked = true
-        local origNamecall
-        local wrapNC = type(newcclosure) == "function" and newcclosure or function(f) return f end
-        local okH, resH = pcall(function()
-            return hookmetamethod(game, "__namecall", wrapNC(function(self, ...)
-                local stateFn = _G.__BeverlyEldforgeNCState
-                if type(stateFn) == "function" then
-                    local alive, noFall, acGuard = stateFn()
-                    if alive and typeof(self) == "Instance" then
-                        local method = getnamecallmethod()
-                        if method == "FireServer" or method == "fireServer" then
-                            local nm = self.Name
-                            if noFall and nm == "FallDamage" then
+        if type(filtergc) ~= "function" or type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then return false end
+        if _G.__BeverlyMovementReportHookVersion ~= 2 then
+            for fn in pairs(_G.__BeverlyMovementReportHooks or {}) do pcall(restorefunction, fn) end
+            _G.__BeverlyMovementReportHooks = {}
+            if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.installed = {} end
+            _G.__BeverlyMovementReportHookVersion = 2
+        end
+        _G.__BeverlyMovementReportHooks = _G.__BeverlyMovementReportHooks or {}
+        _G.__BeverlyMovementReportStats = _G.__BeverlyMovementReportStats or { blocked = 0, byScript = {}, installed = {} }
+        local hooks, stats = _G.__BeverlyMovementReportHooks, _G.__BeverlyMovementReportStats
+        local prefix = "Players." .. LocalPlayer.Name .. ".PlayerScripts.RojoClient."
+        for _, entry in ipairs({
+            { "send", "MoveWatchK2611h", "report" },
+            { "report", "StandStillK2511p", "report" },
+            { "skipChar", "StandStillK2511p", "skip" },
+            { "report", "WeaponFloatGuardK2511j", "weapon" },
+        }) do
+            local name, guardName, mode = entry[1], entry[2], entry[3]
+            local ok, err = pcall(function()
+                for _, fn in ipairs(filtergc("function", { Name = name }, false)) do
+                    if debug.info(fn, "s") == prefix .. guardName and not hooks[fn] then
+                        local original
+                        original = hookfunction(fn, function(...)
+                            local state = _G.__BeverlyMovementReportState
+                            local owner = mode == "weapon" and select(1, ...) or nil
+                            if type(state) == "function" and state() and (mode ~= "weapon" or owner == LocalPlayer) then
+                                stats.blocked = stats.blocked + 1
+                                local key = guardName .. "/" .. name
+                                stats.byScript[key] = (stats.byScript[key] or 0) + 1
+                                if mode == "skip" then return true end
                                 return nil
                             end
-                            if acGuard and (nm == "DriftReportK2511j" or nm == "MoveReportK2611h" or nm == "CreepReportK2511p") then
-                                return nil
-                            end
+                            if type(original) == "function" then return original(...) end
+                        end)
+                        if type(original) ~= "function" then
+                            if type(restorefunction) == "function" then pcall(restorefunction, fn) end
+                            error("report hook did not return its original function")
                         end
+                        hooks[fn] = guardName
+                        hooks[original] = guardName .. "/original"
+                        stats.installed[guardName] = true
+                        stats.installed[guardName .. "/" .. name] = true
                     end
                 end
-                return origNamecall(self, ...)
-            end))
-        end)
-        if okH and type(resH) == "function" then
-            origNamecall = resH
+            end)
+            if not ok then stats.lastError = tostring(err) end
         end
+        EldforgeHub.MovementReportStats = stats
+        return stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true
     end
     EldforgeHub.ensureNamecallHook = ensureNamecallHook
 
     -- Hookless physical landing cushion for No Fall Damage (sets PlatformStand 1 tick near ground so FallDamageClient skips drop)
     local fallExemptHum = nil
     local function releaseFallExemption()
-        local hum = fallExemptHum
         fallExemptHum = nil
-        if hum and hum.Parent then
-            hum.PlatformStand = false
-        end
+        setPhysicsHold("Fall", false)
     end
     EldforgeHub.releaseFallExemption = releaseFallExemption
     regCleanup(releaseFallExemption)
@@ -84,7 +106,7 @@ do
         local char = getChar()
         local hrp = getHRP(char)
         local hum = getHum(char)
-        if not hrp or not hum or hum.Health <= 0 or hum.PlatformStand then return end
+        if not hrp or not hum or hum.Health <= 0 or hum.PlatformStand or isMoveActive() then return end
         local vy = hrp.AssemblyLinearVelocity.Y
         if vy < -42 and hum.FloorMaterial == Enum.Material.Air then
             local rp = RaycastParams.new()
@@ -93,7 +115,7 @@ do
             local hit = Workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), rp)
             if hit then
                 fallExemptHum = hum
-                hum.PlatformStand = true
+                setPhysicsHold("Fall", true)
                 hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, -15, hrp.AssemblyLinearVelocity.Z)
             end
         end
@@ -102,35 +124,15 @@ do
     -- ========================================================================
     -- 2. WALKSPEED, JUMPHEIGHT, FLIGHT, NOCLIP, STAMINA, NO DASH CD, ZOOM/FOV
     -- ========================================================================
-    local origCollisionCache = {}
     local function setCharNoclip(state)
-        local char = getChar()
-        if not char then return end
-        if state then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    if origCollisionCache[p] == nil then
-                        origCollisionCache[p] = p.CanCollide
-                    end
-                    p.CanCollide = false
-                end
-            end
-        else
-            for p, wasCol in pairs(origCollisionCache) do
-                if p and p.Parent then
-                    pcall(function() p.CanCollide = wasCol end)
-                end
-                origCollisionCache[p] = nil
-            end
-        end
+        setNoclipOwner("Player", state)
     end
     regCleanup(function() setCharNoclip(false) end)
 
     local prevFlyOn = false
     local function stopFlightCleanly()
-        local hum = getHum()
         local hrp = getHRP()
-        if hum then hum.PlatformStand = false end
+        setPhysicsHold("Fly", false)
         if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
     end
     regCleanup(stopFlightCleanly)
@@ -203,9 +205,12 @@ do
 
         -- AC-Safe CFrame Flight (Zero banned BodyVelocity/LinearVelocity movers!)
         if S.player.flyEnabled and hrp and hum and cam then
+            if not prevFlyOn then
+                EldforgeHub.cancelMove()
+            end
             prevFlyOn = true
             releaseFallExemption()
-            hum.PlatformStand = true
+            setPhysicsHold("Fly", true)
             setCharNoclip(true)
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
@@ -235,12 +240,8 @@ do
             if prevFlyOn then
                 prevFlyOn = false
                 stopFlightCleanly()
-                if not S.player.noclip then setCharNoclip(false) end
-            elseif S.player.noclip then
-                setCharNoclip(true)
-            elseif next(origCollisionCache) ~= nil then
-                setCharNoclip(false)
             end
+            setCharNoclip(S.player.noclip == true)
         end
 
         -- Visuals: FOV, Zoom, FullBright, No Screen Shake
