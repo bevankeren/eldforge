@@ -37,6 +37,12 @@ class AutoSkillPolicyTests(unittest.TestCase):
         allowed=self.predicate("local _equipData={func={getSkillData=function()return nil end,get=function()return {DisplayName='Leap Slash'}end}}\n")
         self.assertFalse(allowed('alias'))
 
+    def test_nested_metadata_title_and_tool_name_are_also_blocked(self):
+        allowed=self.predicate("local _equipData={func={getSkillData=function()return {Metadata={Name='Leap Slash'}}end}}\n")
+        self.assertFalse(allowed('alias_meta'))
+        allowed2=self.predicate("local _equipData={func={}}\nadd('alias_tool',1,true).Name='Leap Slash'\n")
+        self.assertFalse(allowed2('alias_tool'))
+
     def test_normal_auto_rotation_never_emits_leap_slash(self):
         sent=self.h.run_rotation(False,True,['leap_slash'],True,False)
         self.assertEqual(len(sent),0)

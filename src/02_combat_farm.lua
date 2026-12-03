@@ -216,10 +216,23 @@ do
     local function autoSkillKey(value)
         return type(value) == "string" and value:lower():gsub("[^%w]", "") or ""
     end
+    local function isDisabledSkillTable(tbl)
+        if type(tbl) ~= "table" then return false end
+        for _, field in ipairs({ "UID", "uid", "Id", "id", "Name", "name", "DisplayName", "displayName", "Title", "title" }) do
+            if AUTO_DISABLED_SKILLS[autoSkillKey(tbl[field])] then return true end
+        end
+        if type(tbl.Metadata) == "table" then
+            for _, field in ipairs({ "UID", "uid", "Id", "id", "Name", "name", "DisplayName", "displayName", "Title", "title" }) do
+                if AUTO_DISABLED_SKILLS[autoSkillKey(tbl.Metadata[field])] then return true end
+            end
+        end
+        return false
+    end
+    local _addonSkillData = nil
     local function canAutoCastSkill(skillId)
         if type(skillId) ~= "string" or skillId == "" then return false end
         if AUTO_DISABLED_SKILLS[autoSkillKey(skillId)] then return false end
-        if not _equipData then
+        if not _equipData and ReplicatedStorage ~= nil then
             local ok, data = pcall(function() return require(ReplicatedStorage.Modules.Shared.Data.GameData) end)
             if ok and type(data) == "table" then _equipData = data end
         end
@@ -228,9 +241,37 @@ do
             for _, name in ipairs({ "getSkillData", "get" }) do
                 if type(functions[name]) == "function" then
                     local ok, data = pcall(functions[name], skillId)
-                    if ok and type(data) == "table" then
-                        for _, field in ipairs({ "UID", "Name", "DisplayName" }) do
-                            if AUTO_DISABLED_SKILLS[autoSkillKey(data[field])] then return false end
+                    if ok and isDisabledSkillTable(data) then return false end
+                end
+            end
+        end
+        if _addonSkillData == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+            local ea = ReplicatedStorage:FindFirstChild("EldforgeAddons")
+            local sd = ea and type(ea.FindFirstChild) == "function" and ea:FindFirstChild("SkillData")
+            if sd then
+                local ok, tbl = pcall(require, sd)
+                _addonSkillData = (ok and type(tbl) == "table") and tbl or false
+            else
+                _addonSkillData = false
+            end
+        end
+        if type(_addonSkillData) == "table" and isDisabledSkillTable(_addonSkillData[skillId]) then
+            return false
+        end
+        local bp = LocalPlayer and type(LocalPlayer.FindFirstChildOfClass) == "function" and LocalPlayer:FindFirstChildOfClass("Backpack") or nil
+        local ch = type(getChar) == "function" and getChar() or nil
+        for _, loc in ipairs({ bp, ch }) do
+            if loc and type(loc.GetChildren) == "function" then
+                for _, tool in ipairs(loc:GetChildren()) do
+                    if type(tool.IsA) == "function" and tool:IsA("Tool") and type(tool.GetAttribute) == "function" then
+                        local tUid = tool:GetAttribute("uid") or tool:GetAttribute("UID")
+                        if tUid == skillId then
+                            if AUTO_DISABLED_SKILLS[autoSkillKey(tool.Name)]
+                                or AUTO_DISABLED_SKILLS[autoSkillKey(tool:GetAttribute("Name"))]
+                                or AUTO_DISABLED_SKILLS[autoSkillKey(tool:GetAttribute("DisplayName"))]
+                                or AUTO_DISABLED_SKILLS[autoSkillKey(tool:GetAttribute("Title"))] then
+                                return false
+                            end
                         end
                     end
                 end
