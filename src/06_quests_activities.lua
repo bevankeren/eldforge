@@ -90,27 +90,37 @@ do
     }
 
     local MOB_ZONE_FALLBACK = {
-        slime     = "Hearthvale",
-        raccoon   = "Hearthvale",
-        calf      = "Hearthvale",
-        ["big gloop"] = "Hearthvale",
-        goblin    = "GoblinWarrens",
-        boar      = "Fangwood",
-        wolf      = "Fangwood",
-        bear      = "Fangwood",
-        tiger     = "Fangwood",
-        buffalo   = "Fangwood",
-        deer      = "Fangwood",
-        mossback  = "Fangwood",
-        scorpion  = "Viperstone",
-        centipede = "Viperstone",
-        lizard    = "Viperstone",
-        mosquito  = "Gloomfen",
-        mantis    = "Gloomfen",
-        toad      = "Gloomfen",
-        ape       = "Gloomfen",
-        spider    = "Bonegrave",
-        skeleton  = "Bonegrave",
+        slime           = "Hearthvale",
+        raccoon         = "Hearthvale",
+        calf            = "Hearthvale",
+        ["big gloop"]   = "Hearthvale",
+        goblin          = "GoblinWarrens",
+        boar            = "Fangwood",
+        wolf            = "Fangwood",
+        bear            = "Fangwood",
+        tiger           = "Fangwood",
+        buffalo         = "Fangwood",
+        deer            = "Fangwood",
+        mossback        = "Fangwood",
+        ["mutant bear"] = "Fangwood",
+        greyhowl        = "Fangwood",
+        werebear        = "Fangwood",
+        scorpion        = "Viperstone",
+        centipede       = "Viperstone",
+        dragon          = "Viperstone",
+        mosquito        = "Gloomfen",
+        mantis          = "Gloomfen",
+        lizard          = "Gloomfen",
+        toad            = "Gloomfen",
+        ape             = "Gloomfen",
+        ["king kong"]   = "Gloomfen",
+        ["marsh croc"]  = "Gloomfen",
+        bloodmother     = "Gloomfen",
+        golem           = "Gloomfen",
+        snake           = "HydraLair",
+        hydra           = "HydraLair",
+        spider          = "Bonegrave",
+        skeleton        = "Bonegrave",
     }
 
     -- Cache RojoShared.SideQuestData & ProfessionData cleanly
@@ -559,24 +569,84 @@ do
         return activeIds, objs
     end
 
-    local function resolveZoneCenterForMob(mobTypeName, preferredZone)
-        local low = tostring(mobTypeName or ""):lower()
-        local zoneName = preferredZone
-        if not zoneName then
-            for key, zn in pairs(MOB_ZONE_FALLBACK) do
-                if low == key or low:find(key, 1, true) then
-                    zoneName = zn
-                    break
+    local _worldZonesData = nil
+    local function getWorldZonesData()
+        if _worldZonesData ~= nil then return _worldZonesData end
+        local rs = ReplicatedStorage and ReplicatedStorage:FindFirstChild("RojoShared")
+        local wz = rs and rs:FindFirstChild("WorldZones")
+        if wz then
+            local ok, mod = pcall(require, wz)
+            _worldZonesData = (ok and type(mod) == "table") and mod or false
+        else
+            _worldZonesData = false
+        end
+        return _worldZonesData
+    end
+
+    local function normalizeMobKey(s)
+        if type(s) ~= "string" then return "" end
+        return s:lower():gsub("_%d+$", ""):gsub("[^%w]", "")
+    end
+
+    local function pointInPolyXZ(x, z, poly)
+        if type(poly) ~= "table" or #poly < 3 then return false end
+        local inside = false
+        local j = #poly
+        for i = 1, #poly do
+            local xi, zi = poly[i][1], poly[i][2]
+            local xj, zj = poly[j][1], poly[j][2]
+            if ((zi > z) ~= (zj > z)) and (x < (xj - xi) * (z - zi) / ((zj - zi) ~= 0 and (zj - zi) or 1e-9) + xi) then
+                inside = not inside
+            end
+            j = i
+        end
+        return inside
+    end
+
+    local function resolveZoneNameForMob(mobTypeName, preferredZone)
+        if type(preferredZone) == "string" and preferredZone ~= "" then
+            return preferredZone
+        end
+        local normTarget = normalizeMobKey(mobTypeName)
+        if type(ELD.BOSSES) == "table" then
+            for _, b in ipairs(ELD.BOSSES) do
+                if normalizeMobKey(b.id) == normTarget or normalizeMobKey(b.name) == normTarget then
+                    return b.zone
                 end
             end
         end
+        local wz = getWorldZonesData()
+        if type(wz) == "table" and type(wz.Mobs) == "table" then
+            for zName, mobList in pairs(wz.Mobs) do
+                if type(mobList) == "table" then
+                    for _, entry in ipairs(mobList) do
+                        local mName = type(entry) == "table" and entry[1] or entry
+                        if normalizeMobKey(mName) == normTarget then
+                            return zName
+                        end
+                    end
+                end
+            end
+        end
+        local low = tostring(mobTypeName or ""):lower()
+        for key, zn in pairs(MOB_ZONE_FALLBACK) do
+            if low == key or low:find(key, 1, true) then
+                return zn
+            end
+        end
+        return nil
+    end
+
+    local function resolveZoneCenterForMob(mobTypeName, preferredZone)
+        local normTarget = normalizeMobKey(mobTypeName)
         if type(ELD.BOSSES) == "table" then
             for _, b in ipairs(ELD.BOSSES) do
-                if b.id:lower() == low or b.name:lower() == low then
+                if normalizeMobKey(b.id) == normTarget or normalizeMobKey(b.name) == normTarget then
                     return Vector3.new(b.x, findGroundY(b.x, b.z, 550), b.z)
                 end
             end
         end
+        local zoneName = resolveZoneNameForMob(mobTypeName, preferredZone)
         if zoneName and type(ELD.ZONES) == "table" then
             for _, z in ipairs(ELD.ZONES) do
                 if z.name == zoneName then
@@ -586,6 +656,140 @@ do
         end
         return nil
     end
+
+    local function appendUniqueXZPoint(list, x, y, z, minGap)
+        local gapSq = (minGap or 120) ^ 2
+        for _, p in ipairs(list) do
+            local dx, dz = p.X - x, p.Z - z
+            if (dx * dx + dz * dz) < gapSq then
+                return false
+            end
+        end
+        table.insert(list, Vector3.new(x, y, z))
+        return true
+    end
+
+    local function buildZonePatrolPoints(zoneName, fallbackCenter)
+        local pts = {}
+        local wz = getWorldZonesData()
+        local zInfo = (type(wz) == "table" and type(wz.Zones) == "table" and zoneName) and wz.Zones[zoneName] or nil
+        local poly = zInfo and zInfo.Poly
+        if type(poly) == "table" and #poly >= 3 then
+            local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+            local sumX, sumZ = 0, 0
+            for _, v in ipairs(poly) do
+                local vx, vz = v[1], v[2]
+                if vx < minX then minX = vx end
+                if vx > maxX then maxX = vx end
+                if vz < minZ then minZ = vz end
+                if vz > maxZ then maxZ = vz end
+                sumX = sumX + vx
+                sumZ = sumZ + vz
+            end
+            local cx, cz = sumX / #poly, sumZ / #poly
+            local baseY = fallbackCenter and fallbackCenter.Y or 80
+            if pointInPolyXZ(cx, cz, poly) then
+                appendUniqueXZPoint(pts, cx, baseY, cz, 220)
+            elseif fallbackCenter then
+                appendUniqueXZPoint(pts, fallbackCenter.X, fallbackCenter.Y, fallbackCenter.Z, 220)
+            end
+            for _, fx in ipairs({ 0.2, 0.4, 0.6, 0.8 }) do
+                for _, fz in ipairs({ 0.2, 0.4, 0.6, 0.8 }) do
+                    local px = minX + (maxX - minX) * fx
+                    local pz = minZ + (maxZ - minZ) * fz
+                    if pointInPolyXZ(px, pz, poly) then
+                        appendUniqueXZPoint(pts, px, baseY, pz, 230)
+                    end
+                end
+            end
+            if #pts < 4 then
+                for _, v in ipairs(poly) do
+                    local mx, mz = (cx + v[1]) * 0.5, (cz + v[2]) * 0.5
+                    if pointInPolyXZ(mx, mz, poly) then
+                        appendUniqueXZPoint(pts, mx, baseY, mz, 200)
+                    end
+                end
+            end
+            if #pts > 2 then
+                local atan2Fn = math.atan2 or math.atan
+                table.sort(pts, function(a, b)
+                    return atan2Fn(a.Z - cz, a.X - cx) < atan2Fn(b.Z - cz, b.X - cx)
+                end)
+            end
+            return pts
+        end
+        if fallbackCenter then
+            local cx, cy, cz = fallbackCenter.X, fallbackCenter.Y, fallbackCenter.Z
+            local step = 220
+            appendUniqueXZPoint(pts, cx, cy, cz, 50)
+            appendUniqueXZPoint(pts, cx + step, cy, cz + step, 50)
+            appendUniqueXZPoint(pts, cx - step, cy, cz + step, 50)
+            appendUniqueXZPoint(pts, cx - step, cy, cz - step, 50)
+            appendUniqueXZPoint(pts, cx + step, cy, cz - step, 50)
+        end
+        return pts
+    end
+
+    local mobPatrolState = { key = nil, idx = 0 }
+    local function buildPatrolPointsForMob(mobTypeName, fallbackPos, preferredZone)
+        local pts = {}
+        local normTarget = normalizeMobKey(mobTypeName)
+        if fallbackPos then
+            appendUniqueXZPoint(pts, fallbackPos.X, fallbackPos.Y, fallbackPos.Z, 80)
+        end
+        if type(ELD.BOSSES) == "table" then
+            for _, b in ipairs(ELD.BOSSES) do
+                if normalizeMobKey(b.id) == normTarget or normalizeMobKey(b.name) == normTarget then
+                    appendUniqueXZPoint(pts, b.x, findGroundY(b.x, b.z, 550), b.z, 50)
+                    return pts
+                end
+            end
+        end
+
+        local spawners = Workspace and Workspace:FindFirstChild("Spawners")
+        local wildPts = spawners and spawners:FindFirstChild("WildPoints")
+        if wildPts and normTarget ~= "" then
+            for _, folder in ipairs(wildPts:GetChildren()) do
+                for _, pt in ipairs(folder:GetChildren()) do
+                    local rawMob = tostring((pt.GetAttribute and pt:GetAttribute("Mob")) or pt.Name or "")
+                    if normalizeMobKey(rawMob) == normTarget then
+                        local okP, pv = pcall(function() return pt:GetPivot() end)
+                        local pos = (okP and pv and pv.Position) or getModelPos(pt)
+                        if pos then
+                            appendUniqueXZPoint(pts, pos.X, pos.Y, pos.Z, 90)
+                        end
+                    end
+                end
+            end
+        end
+
+        local zoneName = resolveZoneNameForMob(mobTypeName, preferredZone)
+        local zoneCenter = resolveZoneCenterForMob(mobTypeName, zoneName)
+        for _, zp in ipairs(buildZonePatrolPoints(zoneName, zoneCenter)) do
+            appendUniqueXZPoint(pts, zp.X, zp.Y, zp.Z, 220)
+        end
+        return pts
+    end
+
+    local function patrolMissingMob(mobTypeName, fallbackPos, preferredZone, useInstant)
+        local pts = buildPatrolPointsForMob(mobTypeName, fallbackPos, preferredZone)
+        if #pts == 0 then return false end
+        local key = tostring(mobTypeName or ""):lower() .. "|" .. tostring(preferredZone or "")
+        if mobPatrolState.key ~= key then
+            mobPatrolState.key = key
+            mobPatrolState.idx = 0
+        end
+        mobPatrolState.idx = (mobPatrolState.idx % #pts) + 1
+        local dest = pts[mobPatrolState.idx]
+        if EldforgeHub.Combat then
+            EldforgeHub.Combat.currentTargetName = ("Patrolling -> %s (%d/%d)"):format(tostring(mobTypeName), mobPatrolState.idx, #pts)
+        end
+        local gy = findGroundY(dest.X, dest.Z, (dest.Y or 80) + 250)
+        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true)
+        task.wait(0.45)
+        return true
+    end
+    EldforgeHub.patrolMissingMob = patrolMissingMob
 
     -- Find and fight a specific mob by MobType / Name / PlateName / SideBoss cleanly
     local function fightMobType(mobTypeName, fallbackPos, preferredZone)
@@ -617,10 +821,14 @@ do
             if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
                 EldforgeHub.clearCombatHold()
             end
-            local dest = fallbackPos or resolveZoneCenterForMob(mobTypeName, preferredZone)
-            if dest then
-                local gy = findGroundY(dest.X, dest.Z, dest.Y + 250)
-                moveToCFrame(CFrame.new(dest.X, gy, dest.Z), not S.ui.safeGlide)
+            if type(EldforgeHub.patrolMissingMob) == "function" then
+                EldforgeHub.patrolMissingMob(mobTypeName, fallbackPos, preferredZone, not S.ui.safeGlide)
+            else
+                local dest = fallbackPos or resolveZoneCenterForMob(mobTypeName, preferredZone)
+                if dest then
+                    local gy = findGroundY(dest.X, dest.Z, dest.Y + 250)
+                    moveToCFrame(CFrame.new(dest.X, gy, dest.Z), not S.ui.safeGlide)
+                end
             end
             return false
         end
@@ -1557,6 +1765,27 @@ do
         else return "Oak" end
     end
 
+    local HERB_DISPLAY_NAMES = {
+        moss       = "Moss",
+        cotton     = "Cotton",
+        vitalcap   = "Vitalcap",
+        honeycomb  = "Honeycomb",
+        pineroot   = "Pineroot",
+        glowcap    = "Glowcap",
+        emberthorn = "Emberthorn",
+    }
+
+    local function herbDisplayName(inst)
+        local hid = tostring((inst and inst:GetAttribute("HerbId")) or (inst and tostring(inst.Name):gsub("^Herb_", "")) or ""):lower()
+        if HERB_DISPLAY_NAMES[hid] then return HERB_DISPLAY_NAMES[hid] end
+        local hd = getHerbData()
+        local meta = type(hd) == "table" and hd.Herbs and hd.Herbs[hid]
+        if type(meta) == "table" and type(meta.Name) == "string" and meta.Name ~= "" then
+            return meta.Name
+        end
+        return hid ~= "" and (hid:sub(1, 1):upper() .. hid:sub(2)) or "Herb"
+    end
+
     local function hasSelectedFilter(map)
         if type(map) ~= "table" then return false end
         for _, v in pairs(map) do
@@ -1567,6 +1796,12 @@ do
 
     local function canGatherNode(kind, inst)
         if kind == "Herb" then
+            if hasSelectedFilter(S.gather.herbTargets) then
+                local disp = herbDisplayName(inst)
+                if not S.gather.herbTargets[disp] then
+                    return false, nil
+                end
+            end
             if LocalPlayer:GetAttribute("ProfHerbalismLearned") == false then
                 return false, "Learn Herbalism"
             end
@@ -1705,6 +1940,13 @@ do
         ["Silver Ore"] = { Vector3.new(1462, -48, -224) },
         ["Mithril Ore"] = { Vector3.new(-240, 60, 1884) },
         ["Eldrite Ore"] = { Vector3.new(-1048, 84, -221) },
+        Moss            = { Vector3.new(1768, -64, 324), Vector3.new(1367, -85, 104) },
+        Cotton          = { Vector3.new(1450, -78, 70), Vector3.new(970, -88, 85) },
+        Vitalcap        = { Vector3.new(1504, -81, -63), Vector3.new(1686, 54, 849) },
+        Honeycomb       = { Vector3.new(1915, -83, 121), Vector3.new(1760, -81, -45) },
+        Pineroot        = { Vector3.new(1007, 50, 667), Vector3.new(1640, 66, 998) },
+        Glowcap         = { Vector3.new(1431, 52, -468), Vector3.new(1300, 15, -800) },
+        Emberthorn      = { Vector3.new(-276, 92, 877), Vector3.new(-200, 80, 1300) },
     }
     local lastTierWarnAt = 0
     local gatherAnchorIdx = 0
@@ -1905,6 +2147,13 @@ do
                 for ore, on in pairs(S.gather.oreTargets) do
                     if on and RESOURCE_ZONE_ANCHORS[ore] then
                         for _, pos in ipairs(RESOURCE_ZONE_ANCHORS[ore]) do table.insert(anchors, pos) end
+                    end
+                end
+            end
+            if S.gather.harvestEnabled and S.gather.herbs and hasSelectedFilter(S.gather.herbTargets) then
+                for herb, on in pairs(S.gather.herbTargets) do
+                    if on and RESOURCE_ZONE_ANCHORS[herb] then
+                        for _, pos in ipairs(RESOURCE_ZONE_ANCHORS[herb]) do table.insert(anchors, pos) end
                     end
                 end
             end

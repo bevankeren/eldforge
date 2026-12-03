@@ -255,6 +255,12 @@ do
         Callback = function(v) S.farm.selectedZone = v end,
     })
 
+    local bossNameList = {}
+    for _, b in ipairs(ELD.BOSSES) do table.insert(bossNameList, b.name) end
+    local depBoss = gbFarmMain:AddDependencyBox()
+    depBoss:SetupDependencies({ { ddFarmMode, "Bosses Only" } })
+    bindMulti(depBoss, "FarmBossTargets", "Bosses", S.farm, "bossTargets", bossNameList, "Select bosses for Bosses Only (empty = all) and Boss route")
+
     gbFarmMain:AddDropdown("FarmPosMode", {
         Text = "Position",
         Default = S.farm.posMode,
@@ -266,10 +272,7 @@ do
         Callback = function(v) S.farm.dist = v end,
     })
 
-    local bossNameList = {}
-    for _, b in ipairs(ELD.BOSSES) do table.insert(bossNameList, b.name) end
     bindFlags(gbFarmAction, "FarmOptions", "Options", S.farm, { { "Heal retreat", "skyHeal" }, { "Boss route", "bossRoute" } })
-    bindMulti(gbFarmMain, "FarmBossTargets", "Bosses", S.farm, "bossTargets", bossNameList, "Select bosses to cycle")
 
     local lblFarmStatus = gbFarmMain:AddLabel("Idle", true)
 
@@ -482,6 +485,7 @@ do
         end,
     })
     bindFlags(gbHarvest, "HarvestTargets", "Collect", S.gather, { { "Herbs", "herbs" }, { "Coin chests", "coinChests" }, { "Relics & drops", "relicsDrops" } })
+    bindMulti(gbHarvest, "HarvestHerbs", "Herbs", S.gather, "herbTargets", { "Moss", "Cotton", "Vitalcap", "Honeycomb", "Pineroot", "Glowcap", "Emberthorn" }, "Leave empty to harvest all herbs")
     bindFlags(gbHarvest, "GatherTravel", "Travel", S.gather, { { "Smooth glide", "glideNodes" }, { "Underground", "stealthUnder" } })
     gbHarvest:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(EldforgeHub.collectAllReadyCoinChestsNow) end })
     local lblGatherStatus = gbHarvest:AddLabel("Gather: Idle | Nodes: 0 | Chests: 0", true)

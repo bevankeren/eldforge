@@ -275,6 +275,7 @@ local S = {
         harvestEnabled = false,
         oreTargets     = {},
         treeTargets    = {},
+        herbTargets    = {},
         trees          = true,
         ores           = true,
         herbs          = true,
@@ -630,7 +631,12 @@ for _, name in ipairs(ELD.MOB_NAMES or {}) do
 end
 for _, boss in ipairs(ELD.BOSSES or {}) do
     local key, label = normalizeMobType(boss.id), normalizeMobType(boss.name)
-    if key then mobTypeAliases[key] = key; if label then mobTypeAliases[label] = key end end
+    local plainLabel = type(boss.name) == "string" and normalizeMobType(boss.name:gsub("%s*%(%s*WB%s*%)%s*$", "")) or nil
+    if key then
+        mobTypeAliases[key] = key
+        if label then mobTypeAliases[label] = key end
+        if plainLabel then mobTypeAliases[plainLabel] = key end
+    end
 end
 local function matchesMobType(mob, wanted)
     if not mob then return false end

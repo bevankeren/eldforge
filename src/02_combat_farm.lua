@@ -330,11 +330,30 @@ do
             end
         end
 
+        local selectedBosses = nil
+        if mode == "Bosses Only" and type(S.farm.bossTargets) == "table" then
+            for key, enabled in pairs(S.farm.bossTargets) do
+                if enabled == true and type(key) == "string" and key ~= "" then
+                    selectedBosses = selectedBosses or {}
+                    table.insert(selectedBosses, key)
+                end
+            end
+        end
+
         local bestMob, bestScore = nil, math.huge
         for _, mob in ipairs(getAllMobs(maxRange)) do
             local allowed = true
             if mode == "Bosses Only" then
                 allowed = isBossModel(mob)
+                if allowed and selectedBosses then
+                    allowed = false
+                    for _, bossKey in ipairs(selectedBosses) do
+                        if matchesMobType(mob, bossKey) then
+                            allowed = true
+                            break
+                        end
+                    end
+                end
             elseif mode == "Selected Zone" then
                 allowed = (getMobZoneName(mob):lower() == tostring(S.farm.selectedZone or ""):lower())
             elseif desiredName and desiredName ~= "" then
@@ -883,16 +902,30 @@ do
             clearCombatHold(true)
             CombatState.currentTarget = nil
             CombatState.currentTargetName = "Scanning..."
-            -- If Boss Route active and specific boss coords known, fly there!
-            if S.farm.bossRoute and S.farm.bossTargets then
-                for _, b in ipairs(ELD.BOSSES) do
-                    if S.farm.bossTargets[b.id] or S.farm.bossTargets[b.name] then
-                        CombatState.currentTargetName = "Traveling -> " .. b.name
-                        local y = EldforgeHub.findGroundY(b.x, b.z, 550)
-                        moveToCFrame(CFrame.new(b.x, y, b.z), false)
-                        task.wait(0.5)
-                        break
+            -- If Boss Route active and selected boss coords known, cycle through them!
+            if S.farm.bossRoute and type(S.farm.bossTargets) == "table" then
+                local routeBosses = {}
+                for _, b in ipairs(ELD.BOSSES or {}) do
+                    if S.farm.bossTargets[b.id] == true or S.farm.bossTargets[b.name] == true then
+                        table.insert(routeBosses, b)
                     end
+                end
+                if #routeBosses > 0 then
+                    CombatState.bossRouteIdx = ((tonumber(CombatState.bossRouteIdx) or 0) % #routeBosses) + 1
+                    local b = routeBosses[CombatState.bossRouteIdx]
+                    CombatState.currentTargetName = "Traveling -> " .. b.name
+                    local y = EldforgeHub.findGroundY(b.x, b.z, 550)
+                    moveToCFrame(CFrame.new(b.x, y, b.z), false)
+                    task.wait(0.5)
+                else
+                    task.wait(0.25)
+                end
+            elseif S.farm.mode == "Guild Hunt / Bounty" then
+                local qm = CombatState.activeBountyMob or CombatState.activeHuntMob
+                if type(qm) == "string" and qm ~= "" and type(EldforgeHub.patrolMissingMob) == "function" then
+                    EldforgeHub.patrolMissingMob(qm, nil, nil, false)
+                else
+                    task.wait(0.25)
                 end
             else
                 task.wait(0.25)
