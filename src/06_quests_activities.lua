@@ -1858,6 +1858,7 @@ do
     end
 
     local function setGatherStealth(on)
+        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then on = false end
         if type(EldforgeHub.setPhysicsHold) == "function" then
             EldforgeHub.setPhysicsHold("Gather", on == true)
         end
@@ -2186,14 +2187,15 @@ do
     end
 
     local function computeGatherStandCF(target)
+        local grounded = EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()
         local pp = target.prompt
         local maxAct = (pp and pp.MaxActivationDistance) or 8
         local safeDist = math.clamp(maxAct * 0.55, 2.2, 4.8)
         local p = getPromptWorldPos(pp,target.inst) or target.pos
-        if target.kind=="Tree" and not S.gather.stealthUnder then
+        if target.kind=="Tree" and (grounded or not S.gather.stealthUnder) then
             return computeTreeGatherStandCF(target,p,maxAct,safeDist)
         end
-        if S.gather.stealthUnder then
+        if S.gather.stealthUnder and not grounded then
             return CFrame.new(p.X, p.Y - math.min(4.2, safeDist), p.Z)
         end
         local hrp = getHRP()
@@ -2315,7 +2317,7 @@ do
         local livePos = getPromptWorldPos(target.prompt, target.inst)
         local maxAct = (target.prompt and target.prompt.MaxActivationDistance) or 8
         local hrpNow = getHRP()
-        local treeOutside = target.kind=="Tree" and not S.gather.stealthUnder
+        local treeOutside = target.kind=="Tree" and (EldforgeHub.isGroundedMovement() or not S.gather.stealthUnder)
         if livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > (maxAct - 0.3)
             or (treeOutside and not isTreeGatherPositionClear(target,hrpNow.Position))) then
             -- Re-snap closer if target shifted slightly
@@ -2366,7 +2368,7 @@ do
                     local hrp = getHRP()
                     local curPos = getPromptWorldPos(pp, target.inst) or target.pos
                     if hrp then
-                        if S.gather.stealthUnder then
+                        if S.gather.stealthUnder and not EldforgeHub.isGroundedMovement() then
                             hrp.AssemblyLinearVelocity = Vector3.zero
                             hrp.AssemblyAngularVelocity = Vector3.zero
                         end
@@ -2374,7 +2376,7 @@ do
                             or (treeOutside and not isTreeGatherPositionClear(target,hrp.Position)) then
                             local recoveryCF = computeGatherStandCF(target)
                             if not recoveryCF then gatherBlacklist[target.inst]=now+20;break end
-                            if treeOutside then
+                            if treeOutside or EldforgeHub.isGroundedMovement() then
                                 if not moveToCFrame(recoveryCF,not S.gather.glideNodes) then break end
                             else
                                 hrp.CFrame = recoveryCF

@@ -357,6 +357,8 @@ local S = {
         bgOpacity      = 0.08,
         notifySide     = "Right",
         safeGlide      = true,
+        groundedMovement = false,
+        physicsMovement = true,
         glideSpeed     = 145,
         hideName       = false,
     },
@@ -815,11 +817,29 @@ local function findGroundY(x, z, startY)
 end
 
 local _moveToken, _moveActive = 0, false
+local _nativeHum = nil
+local _nativeGate = { untilTime = 0, blocked = false, events = {} }
+EldforgeHub.GroundedMovementSafety = _nativeGate
+local function isGroundedMovement()
+    return S.ui and S.ui.groundedMovement == true
+end
+local function stopNativeMovement()
+    local hum = _nativeHum
+    _nativeHum = nil
+    if hum and hum.Parent then
+        pcall(function()
+            hum:Move(Vector3.zero, false)
+            local root = getHRP()
+            if getHum() == hum and root then hum:MoveTo(root.Position) end
+        end)
+    end
+end
 local _movementCharacter = getChar()
 local _physicsOwners, _physicsBaselines = {}, {}
 local _noclipOwners, _noclipBaselines = {}, {}
 
 local function clearMovementOwners()
+    stopNativeMovement()
     if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CHARACTER_OR_UNLOAD" end
     _moveToken = _moveToken + 1
     _moveActive = false
@@ -929,6 +949,7 @@ local function isMoveActive()
 end
 
 local function cancelMove()
+    stopNativeMovement()
     if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CANCELLED" end
     _moveToken = _moveToken + 1
     _moveActive = false
@@ -972,6 +993,24 @@ local function stepMovementCF(currentCF, targetCF, dt, speed)
     return CFrame.lookAt(position, position + flat.Unit)
 end
 
+-- Keep displacement and replicated velocity consistent without teleporting position.
+-- The fallback is retained for old fixtures/configs that do not opt into physics travel.
+local function applyMovementStep(root, targetCF, dt, speed)
+    local nextCF = stepMovementCF(root.CFrame, targetCF, dt, speed)
+    if S.ui and S.ui.physicsMovement then
+        local stepDt = tonumber(dt) or 0
+        if stepDt ~= stepDt then stepDt = 0 end
+        stepDt = math.clamp(stepDt, 0, 0.06)
+        local delta = nextCF.Position-root.Position
+        root.AssemblyAngularVelocity = Vector3.zero
+        root.CFrame = CFrame.lookAt(root.Position, root.Position+nextCF.LookVector)
+        root.AssemblyLinearVelocity = stepDt>0 and delta/stepDt or Vector3.zero
+    else
+        root.CFrame = nextCF
+    end
+    return nextCF
+end
+
 local function snapCFrame(cf)
     local char = getChar()
     local hrp = getHRP(char)
@@ -1013,7 +1052,105 @@ end
 
 local transitProfiles, transitProfileOrder = {}, {}
 EldforgeHub.TransitGuardProfiles = transitProfiles
-local function moveToCFrame(targetCF, forceInstant)
+-- Native travel: normal collisions, game-owned speed, real pathfinding and jumping.
+-- No position/velocity writes, spoofed attributes, or report suppression are needed.
+local function moveGroundedToCFrame(targetCF, stillWanted)
+    if _nativeGate.blocked or os.clock() < _nativeGate.untilTime then return false end
+    clearMovementOwners()
+    local char, root, hum = getChar(), getHRP(), getHum()
+    if not char or not root or not hum or hum.Health <= 0 then return false end
+    local tok, started = _moveToken, os.clock()
+    _moveActive, _nativeHum = true, hum
+    local status = { active = true, route = "GROUNDED_PATH", corrections = 0, paths = 0 }
+    EldforgeHub.MovementStatus = status
+    local goal = targetCF.Position
+    local function valid()
+        return tok == _moveToken and isAliveEpoch() and isGroundedMovement()
+            and getChar() == char and getHRP() == root and getHum() == hum
+            and hum.Parent and hum.Health > 0 and (not stillWanted or stillWanted())
+    end
+    local function finish(reason, success)
+        status.active, status.reason = false, reason
+        if tok == _moveToken then
+            _moveActive = false
+            stopNativeMovement()
+            if not success then _nativeGate.untilTime = os.clock() + 2 end
+        end
+        return success == true and tok == _moveToken and isAliveEpoch()
+    end
+    local function near(a, b)
+        local d = a - b
+        return Vector3.new(d.X, 0, d.Z).Magnitude <= 2.5 and math.abs(d.Y) <= 6
+    end
+    local replans = 0
+    local deadline = started + math.clamp((goal-root.Position).Magnitude / math.max(hum.WalkSpeed, 1) * 2 + 15, 20, 180)
+    while valid() and os.clock() < deadline do
+        if near(root.Position, goal) then return finish("ARRIVED", true) end
+        local delta = goal-root.Position
+        local segment = delta.Magnitude > 96 and root.Position+delta.Unit*96 or goal
+        local path
+        local ok, err = pcall(function()
+            path = game:GetService("PathfindingService"):CreatePath({
+                AgentRadius = 2.5, AgentHeight = 6, AgentCanJump = true, WaypointSpacing = 4,
+            })
+            path:ComputeAsync(root.Position, segment)
+        end)
+        if not valid() then return finish("CANCELLED", false) end
+        if not ok or path.Status ~= Enum.PathStatus.Success then
+            status.error = not ok and tostring(err) or tostring(path.Status)
+            return finish("NO_PATH", false)
+        end
+        status.paths = status.paths + 1
+        local waypoints = path:GetWaypoints()
+        if #waypoints == 0 then return finish("EMPTY_PATH", false) end
+        local stalled = false
+        for _, waypoint in ipairs(waypoints) do
+            if not valid() then return finish("CANCELLED", false) end
+            if not near(root.Position, waypoint.Position) then
+                if waypoint.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+                hum:MoveTo(waypoint.Position)
+                local lastCommand, progressAt = os.clock(), os.clock()
+                local best = (root.Position-waypoint.Position).Magnitude
+                local previous, observedAt = root.Position, os.clock()
+                local previousSpeed = root.AssemblyLinearVelocity.Magnitude
+                while valid() and not near(root.Position, waypoint.Position) do
+                    RunService.Heartbeat:Wait()
+                    if not valid() then return finish("CANCELLED", false) end
+                    local now, actual = os.clock(), root.Position
+                    local elapsed = math.max(0, now-observedAt)
+                    local jump = (actual-previous).Magnitude
+                    local allowed = math.max(8, hum.WalkSpeed*elapsed*3+2, previousSpeed*elapsed*2+2)
+                    if jump > allowed then
+                        status.corrections = status.corrections + 1
+                        status.lastDisplacement = jump
+                        local recent = {}
+                        for _, t in ipairs(_nativeGate.events) do if now-t <= 15 then recent[#recent+1] = t end end
+                        recent[#recent+1] = now
+                        _nativeGate.events = recent
+                        _nativeGate.blocked = #recent >= 3
+                        return finish(_nativeGate.blocked and "DISPLACEMENT_STOP" or "DISPLACEMENT_PAUSE", false)
+                    end
+                    previous, observedAt, previousSpeed = actual, now, root.AssemblyLinearVelocity.Magnitude
+                    local remaining = (actual-waypoint.Position).Magnitude
+                    if remaining < best-0.4 then best, progressAt = remaining, now end
+                    if now-progressAt > 3 or now >= deadline then stalled = true; break end
+                    if now-lastCommand >= 0.5 then hum:MoveTo(waypoint.Position); lastCommand = now end
+                end
+                if stalled then break end
+            end
+        end
+        if stalled then
+            replans = replans + 1
+            if replans > 2 then return finish("STALLED", false) end
+        else
+            -- A successful compute can still produce a route ending before its goal.
+            if not near(root.Position, segment) then return finish("INCOMPLETE_PATH", false) end
+        end
+    end
+    return finish(valid() and "TIMEOUT" or "CANCELLED", false)
+end
+
+local function moveToCFrame(targetCF, forceInstant, stillWanted)
     if typeof(targetCF) ~= "CFrame" then return false end
     if type(EldforgeHub.releaseFallExemption) == "function" then
         EldforgeHub.releaseFallExemption()
@@ -1025,6 +1162,8 @@ local function moveToCFrame(targetCF, forceInstant)
 
     -- Instant/snap requests must also revoke an in-flight glide.
     cancelMove()
+    -- Grounded mode deliberately overrides instant/glide preferences, including old configs.
+    if isGroundedMovement() then return moveGroundedToCFrame(targetCF, stillWanted) end
     if forceInstant then
         return snapCFrame(targetCF)
     end
@@ -1136,8 +1275,8 @@ local function moveToCFrame(targetCF, forceInstant)
             end
             if transitLeg then stepTarget = transitLeg.cf end
         end
-        hrp.CFrame = stepMovementCF(hrp.CFrame, stepTarget, dt, speed)
-        lastCommandedCF = hrp.CFrame
+        lastCommandedCF = applyMovementStep(hrp, stepTarget, dt, speed)
+        EldforgeHub.MovementStatus.engine = S.ui.physicsMovement and "PHYSICS_VELOCITY" or "CFRAME"
         if RunService.PreSimulation then RunService.PreSimulation:Wait() else RunService.Heartbeat:Wait() end
     end
 
@@ -1179,6 +1318,11 @@ local function triggerPrompt(pp, holdSecs)
 end
 
 EldforgeHub.S              = S
+EldforgeHub.isGroundedMovement = isGroundedMovement
+EldforgeHub.resetGroundedMovement = function()
+    _nativeGate.blocked, _nativeGate.untilTime, _nativeGate.events = false, 0, {}
+end
+EldforgeHub.clearMovementOwners = clearMovementOwners
 EldforgeHub.ELD            = ELD
 EldforgeHub.THEMES         = THEMES
 EldforgeHub.applyTheme     = applyTheme
@@ -1214,6 +1358,7 @@ EldforgeHub.refreshMovementOwners = refreshMovementOwners
 EldforgeHub.getSurfaceTransitLeg = getSurfaceTransitLeg
 EldforgeHub.isMoveActive   = isMoveActive
 EldforgeHub.stepMovementCF = stepMovementCF
+EldforgeHub.applyMovementStep = applyMovementStep
 EldforgeHub.snapCFrame     = snapCFrame
 EldforgeHub.moveToCFrame   = moveToCFrame
 EldforgeHub.moveToXZ       = moveToXZ

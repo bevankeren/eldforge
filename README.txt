@@ -287,3 +287,34 @@ Verbatim isolated baseline emitted leap_slash once in each rotation; patched nor
 and burst rotations emitted zero. 12 policy regressions, 212 total tests passed.
 No MCP client was connected; this was not a live animation test. Exec the loader
 again after the push to apply the new bundle.
+
+GROUNDED MOVEMENT DEFAULT - 2026-12-04
+Prior live state: Behind mode, WalkSpeed 10, PlatformStand true, FloorMaterial Air,
+zero root velocity, report hooks ready and corrections continuing (20 before reload).
+The local StandStill client also contains root-position pullbacks. These observations
+do not identify which server rule produced the earlier security-check kick.
+
+S.ui.groundedMovement now defaults true. Travel > Movement engine selects Grounded
+or the explicit Legacy CFrame engine. Grounded uses Humanoid.MoveTo, real pathfinding,
+normal collisions and game-owned WalkSpeed. It overrides instant/glide preferences,
+maps Above/Below combat positioning to Behind, and suppresses the effects of fly,
+manual noclip, speed/jump overrides, underground gather and sky-heal ascent.
+The legacy values remain stored; selecting Legacy re-enables the old risky behavior.
+Grounded report hooks pass through to the game's original checks, not suppress them.
+
+No-path errors have no teleport fallback. Native travel has cancellation checks after
+path computation, bounded stalled-route retries and a 180-second maximum route budget.
+Unexpected displacement ends the current route with a 2-second retry cooldown; three
+events in 15 seconds latch a stop until an explicit Farm/Quest reset. Displacement
+does not itself prove a server correction. This is NOT an anti-cheat bypass guarantee.
+
+Validation: 302 offline tests passed, including 20 native/ownership regressions;
+build block check and git diff --check passed. The first client disconnected before
+the live walking smoke test started; its cause was not observed.
+On the reconnected client, tests/test_grounded_live.lua completed ARRIVED: 7.575 studs
+travelled toward a 10-stud nearby goal in 1.257 seconds (normal arrival tolerance),
+18 samples, no PlatformStand, WalkSpeed 16 before/after and zero recorded corrections.
+Subsequent probe: on Sand, PlatformStand false, report suppression inactive and zero
+additional suppressed reports. No kick was present in that client's captured log.
+This is a SHORT smoke test, not sustained farm/quest, long-route, or immunity proof.
+Farm, Auto Quest and Gather were OFF before and after this new-session smoke test.

@@ -561,6 +561,17 @@ do
         Text = "Travel style", Default = S.ui.safeGlide and "Glide" or "Direct", Values = { "Glide", "Direct" },
         Callback = function(value) S.ui.safeGlide = value == "Glide" end,
     })
+    gbTpRight:AddDropdown("MovementMode", {
+        Text = "Movement engine", Default = S.ui.groundedMovement and "Grounded" or "Fast Physics", Values = { "Fast Physics", "Grounded" },
+        Tooltip = "Fast Physics retains configured glide/fly speeds without position teleports. Grounded is optional walking, not a bypass.",
+        Callback = function(value)
+            EldforgeHub.cancelMove()
+            S.ui.groundedMovement = value == "Grounded"
+            if EldforgeHub.clearMovementOwners then EldforgeHub.clearMovementOwners() end
+            if EldforgeHub.clearCombatHold then EldforgeHub.clearCombatHold() end
+            if EldforgeHub.updateMovementCallbackGuard then EldforgeHub.updateMovementCallbackGuard() end
+        end,
+    })
     gbTpRight:AddSlider("GlideSpeed", { Text = "Speed", Default = S.ui.glideSpeed, Min = 50, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
 
     -- ========================================================================

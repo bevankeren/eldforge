@@ -28,8 +28,115 @@ do
     -- 1. SCOPED CLIENT MOVEMENT REPORT GUARD + FALL EXEMPT CUSHION
     -- Keep the legacy public function name; never replace game.__namecall.
     -- ========================================================================
+    -- Registered callbacks may inline skip/report helpers. Hooking named helpers alone
+    -- does not prevent those callback bodies from pulling the root or sending reports.
+    -- Only exact, observed local guard sources are managed; other game code is untouched.
+    -- BEGIN MOVEMENT CALLBACK GUARD
+    local callbackEntries, callbackLastScan = {}, -math.huge
+    local callbackStats = { supported=false, ready=false, active=false, disabled=0, discovered=0, byScript={} }
+    EldforgeHub.MovementCallbackStats = callbackStats
+    local function restoreMovementCallbacks()
+        for _, entry in ipairs(callbackEntries) do
+            if entry.owned then
+                local ok, err = pcall(function() entry.connection:Enable() end)
+                if ok then entry.owned=false else callbackStats.lastError=tostring(err) end
+            end
+        end
+        callbackStats.active, callbackStats.ready, callbackStats.disabled = false, false, 0
+    end
+    local function updateMovementCallbackGuard(forceScan)
+        local active = isAliveEpoch() and type(_G.__BeverlyMovementReportState)=="function"
+            and _G.__BeverlyMovementReportState() == true
+        callbackStats.active = active
+        callbackStats.supported = type(getconnections)=="function"
+        if not callbackStats.supported then restoreMovementCallbacks(); return false end
+        local now = os.clock()
+        if forceScan or now-callbackLastScan>=2 then
+            callbackLastScan = now
+            callbackStats.scanComplete=true
+            local seen = {}
+            local prefix = "Players."..LocalPlayer.Name..".PlayerScripts.RojoClient."
+            local sources = {
+                [prefix.."StandStillK2511p"]="StandStillK2511p",
+                [prefix.."DriftGuardK2511j"]="DriftGuardK2511j",
+                [prefix.."MoveWatchK2611h"]="MoveWatchK2611h",
+            }
+            for _, signalName in ipairs({"PreSimulation","PostSimulation","Heartbeat","RenderStepped"}) do
+                local ok, connections = pcall(function() return getconnections(RunService[signalName]) end)
+                if not ok then
+                    callbackStats.lastError=tostring(connections)
+                    callbackStats.scanComplete=false
+                else
+                    for _, connection in ipairs(connections) do
+                        local inspected, inspectionError = pcall(function()
+                            local fn = connection.Function
+                            if type(fn)~="function" then return end
+                            local source = debug.info(fn,"s")
+                            local guard = sources[source]
+                            if not guard then return end
+                            local existing
+                            for _, entry in ipairs(callbackEntries) do
+                                if entry.fn==fn and entry.signal==signalName then existing=entry;break end
+                            end
+                            if existing then
+                                existing.connection=connection
+                                seen[existing]=true
+                            elseif type(connection.Enabled)=="boolean" then
+                                local entry={connection=connection,fn=fn,signal=signalName,
+                                    guard=guard,wasEnabled=connection.Enabled,owned=false}
+                                callbackEntries[#callbackEntries+1]=entry
+                                seen[entry]=true
+                            end
+                        end)
+                        if not inspected then callbackStats.lastError=tostring(inspectionError);callbackStats.scanComplete=false end
+                    end
+                end
+            end
+            local retained = {}
+            for _, entry in ipairs(callbackEntries) do
+                if seen[entry] then retained[#retained+1]=entry
+                elseif entry.owned then pcall(function() entry.connection:Enable() end) end
+            end
+            callbackEntries=retained
+        end
+        local disabled, discovered, byScript, allDisabled = 0, 0, {}, true
+        for _, entry in ipairs(callbackEntries) do
+            local ok, err = pcall(function()
+                discovered=discovered+1
+                if active and entry.wasEnabled then
+                    if entry.connection.Enabled then
+                        entry.owned=true
+                        entry.connection:Disable()
+                    end
+                    if entry.connection.Enabled then allDisabled=false;return end
+                    disabled=disabled+1
+                    byScript[entry.guard]=(byScript[entry.guard] or 0)+1
+                elseif not active and entry.owned then
+                    entry.connection:Enable()
+                    entry.owned=false
+                end
+            end)
+            if not ok then allDisabled=false;callbackStats.lastError=tostring(err) end
+        end
+        callbackStats.disabled,callbackStats.discovered,callbackStats.byScript=disabled,discovered,byScript
+        callbackStats.ready=active and callbackStats.scanComplete and allDisabled and (byScript.StandStillK2511p or 0)>0
+            and (byScript.DriftGuardK2511j or 0)>0 and (byScript.MoveWatchK2611h or 0)>0
+        callbackStats.lastUpdate=now
+        local reportStats=_G.__BeverlyMovementReportStats
+        if reportStats then reportStats.ready=callbackStats.ready end
+        return callbackStats.ready
+    end
+    EldforgeHub.updateMovementCallbackGuard=updateMovementCallbackGuard
+    regCleanup(restoreMovementCallbacks)
+    -- END MOVEMENT CALLBACK GUARD
+
     local function ensureNamecallHook()
         _G.__BeverlyMovementReportState = function()
+            if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+                local nativeStats = _G.__BeverlyMovementReportStats
+                if nativeStats then nativeStats.scope = "grounded-native" end
+                return false
+            end
             local movement = EldforgeHub.Combat and EldforgeHub.Combat.movement
             local glide = type(EldforgeHub.isMoveActive)=="function" and EldforgeHub.isMoveActive() or false
             local flight = S.player.flyEnabled == true
@@ -106,8 +213,10 @@ do
             and stats.installed["DriftGuardK2511j/reportGhost"] == true
         stats.lastScan = os.clock()
         stats.ready = stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
+        stats.closureReady = stats.ready
+        if EldforgeHub.updateMovementCallbackGuard then stats.ready=EldforgeHub.updateMovementCallbackGuard() end
         EldforgeHub.MovementReportStats = stats
-        return stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
+        return stats.ready
     end
     EldforgeHub.ensureNamecallHook = ensureNamecallHook
 
@@ -125,7 +234,7 @@ do
             releaseFallExemption()
             return
         end
-        if not isAliveEpoch() or not S.player.noFallDmg or S.player.flyEnabled then
+        if not isAliveEpoch() or EldforgeHub.isGroundedMovement() or not S.player.noFallDmg or S.player.flyEnabled then
             return
         end
         local char = getChar()
@@ -152,6 +261,7 @@ do
         local movement=combat and combat.movement
         local ownsTarget=combat and (combat.holdTarget~=nil or combat.holdCF~=nil or combat.retreatCF~=nil)
         local active=isAliveEpoch() and S.farm.movementGuard and isLocalAlive()
+            and not (EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement())
             and (S.farm.enabled or S.quests.autoStoryQuest) and ownsTarget
             and not combat.playerGuardPaused and not S.player.flyEnabled
             and not isMoveActive() and not (movement and movement.blocked)
@@ -179,6 +289,7 @@ do
             driftChecksBypassed=stats.byScript and stats.byScript["DriftGuardK2511j/skipChar"] or 0,
             pullChecksBypassed=stats.pullChecksBypassed or 0,
             reportsSuppressed=stats.reportsSuppressed or 0,lastError=stats.lastError,lastScan=stats.lastScan,
+            callbacks=EldforgeHub.MovementCallbackStats,closureReady=stats.closureReady,
             flight=EldforgeHub.FlightMovementStatus,physicsPhase="PreSimulation"}
     end
     regConn(LocalPlayer.CharacterAdded:Connect(function()
@@ -194,6 +305,7 @@ do
         end))
     end
     spawnLoop("SnapbackGuardRefresh",function()
+        updateMovementCallbackGuard()
         -- No repeated GC scans once all known closures are installed.
         local stats=EldforgeHub.MovementReportStats
         local installed=stats and stats.installed or {}
@@ -263,6 +375,11 @@ do
     -- FLIGHT PHYSICS WRITER: one bounded CFrame step per simulation frame.
     -- No timed ground/state spoofing and no extra catch-up teleport after a correction.
     local function updateFlightMovement(dt)
+        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+            if prevFlyOn then prevFlyOn = false; stopFlightCleanly() end
+            setCharNoclip(false)
+            return
+        end
         if not isAliveEpoch() then
             if prevFlyOn then prevFlyOn = false; stopFlightCleanly() end
             return
@@ -321,8 +438,13 @@ do
             local flatCam = cam.CFrame.LookVector
             local flatDir = Vector3.new(flatCam.X, 0, flatCam.Z)
             local lookGoal = (flatDir.Magnitude > 0.05) and (stepPos + flatDir) or (stepPos + Vector3.new(0, 0, -1))
-            hrp.CFrame = CFrame.lookAt(stepPos, lookGoal)
-            flightCommand = hrp.CFrame
+            local flightGoal = CFrame.lookAt(stepPos, lookGoal)
+            if EldforgeHub.applyMovementStep then
+                flightCommand = EldforgeHub.applyMovementStep(hrp, flightGoal, stepDt, spd)
+            else
+                hrp.CFrame = flightGoal
+                flightCommand = hrp.CFrame
+            end
         else
             if prevFlyOn then
                 prevFlyOn = false
@@ -345,10 +467,10 @@ do
 
         -- WalkSpeed / JumpHeight
         if hum and hum.Health > 0 then
-            if S.player.wsEnabled then
+            if S.player.wsEnabled and not EldforgeHub.isGroundedMovement() then
                 hum.WalkSpeed = tonumber(S.player.walkSpeed) or 32
             end
-            if S.player.jhEnabled then
+            if S.player.jhEnabled and not EldforgeHub.isGroundedMovement() then
                 hum.JumpHeight = tonumber(S.player.jumpHeight) or 14
             end
         end

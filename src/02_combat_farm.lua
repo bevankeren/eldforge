@@ -412,6 +412,8 @@ do
             end
         end
         local posMode = S.farm.posMode
+        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()
+            and (posMode == "Above" or posMode == "Below") then posMode = "Behind" end
         local standPos
         if posMode == "Above" then
             -- Tiny horizontal offset keeps lookAt upright & prevents straight-down singularity
@@ -471,6 +473,7 @@ do
     end)
 
     local function resetCombatMovement()
+        if EldforgeHub.resetGroundedMovement then EldforgeHub.resetGroundedMovement() end
         CombatState.movement.blocked = false
         reportGuardReady = false
         lastWrittenCF, lastWrittenRoot = nil, nil
@@ -506,6 +509,7 @@ do
 
     local function armCombatMovementGuard()
             CombatState.movement.guardUntil = os.clock() + 10
+            if EldforgeHub.MovementCallbackStats and not EldforgeHub.MovementCallbackStats.ready then reportGuardReady=false end
             if not reportGuardReady then
                 reportGuardReady = type(EldforgeHub.ensureNamecallHook) == "function" and EldforgeHub.ensureNamecallHook()
                 if not reportGuardReady then
@@ -563,6 +567,12 @@ do
     local BIND_COMBAT_HOLD = "BeverlyEldforgeCombatHold_" .. tostring(EldforgeHub.Epoch)
     RunService:BindToRenderStep(BIND_COMBAT_HOLD, Enum.RenderPriority.Character.Value + 2, function(dt)
         if not isAliveEpoch() then return end
+        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+            releaseCombatHover()
+            prevHoldActive = false
+            lastWrittenCF, lastWrittenRoot = nil, nil
+            return
+        end
         local wantActive = (S.farm.enabled or S.quests.autoStoryQuest or (S.gather and S.gather.enabled))
             and (not CombatState.playerGuardPaused)
             and (not S.player.flyEnabled)
@@ -620,7 +630,11 @@ do
             math.clamp(tonumber(S.player.flySpeed) or 80, 5, 350))
         local nextCF = EldforgeHub.stepMovementCF(hrp.CFrame, destCF, dt, speed)
         CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
-        hrp.CFrame = nextCF
+        if EldforgeHub.applyMovementStep then
+            nextCF = EldforgeHub.applyMovementStep(hrp, destCF, dt, speed)
+        else
+            hrp.CFrame = nextCF
+        end
         lastWrittenCF, lastWrittenRoot = nextCF, hrp
         CombatState.holdCF = nextCF
 
@@ -632,6 +646,7 @@ do
 
     -- Sky Retreat Heal
     local function maybeSkyHeal()
+        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then return false end
         if not S.farm.skyHeal then return false end
         local hum = getHum()
         local hrp = getHRP()
@@ -839,7 +854,8 @@ do
     -- Unified combat step helper shared by BOTH MobFarm (02) AND AutoStoryQuest (06)
     local function stepCombatAgainst(target)
         if not (S.farm.enabled or S.quests.autoStoryQuest) or CombatState.playerGuardPaused
-            or S.player.flyEnabled or CombatState.movement.blocked or EldforgeHub.isMoveActive() then
+            or (S.player.flyEnabled and not (EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()))
+            or CombatState.movement.blocked or EldforgeHub.isMoveActive() then
             clearCombatHold()
             return false
         end
@@ -851,6 +867,22 @@ do
         CombatState.currentTargetName = getMobDisplayName(target)
         local hrp = getHRP()
         local destCF = computeFarmTargetCF(target)
+        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+            releaseCombatHover()
+            CombatState.holdTarget = target
+            if not hrp or not destCF then return false end
+            if (destCF.Position-hrp.Position).Magnitude > 4 then
+                local arrived = EldforgeHub.moveToCFrame(destCF, false, function()
+                    return (S.farm.enabled or S.quests.autoStoryQuest) and not CombatState.playerGuardPaused
+                        and isMobAlive(target)
+                end)
+                if not arrived then return false end
+            end
+            hrp = getHRP()
+            destCF = computeFarmTargetCF(target)
+            if hrp and destCF and (destCF.Position-hrp.Position).Magnitude <= 8 then fireCombatRotation(target) end
+            return true
+        end
         -- A streamed mob can be thousands of studs away. Do not let the close-range
         -- combat writer cut a long unsupported chord through the map to reach it.
         if S.farm.movementGuard and hrp and destCF and (destCF.Position - hrp.Position).Magnitude > 80
