@@ -1,29 +1,34 @@
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 07 AUTO FISHING & WORLD TELEPORTS
+-- FLUFFY — 07 WORLD TASKS & NAVIGATION
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local findGroundY    = EldforgeHub.findGroundY
-    local moveToCFrame   = EldforgeHub.moveToCFrame
-    local moveToXZ       = EldforgeHub.moveToXZ
-    local notify         = EldforgeHub.notify
+    local S              = ClientCtx.S
+    local ELD            = ClientCtx.ELD
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regTask        = ClientCtx.regTask
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getChar        = ClientCtx.getChar
+    local getHRP         = ClientCtx.getHRP
+    local getHum         = ClientCtx.getHum
+    local isLocalAlive   = ClientCtx.isLocalAlive
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local findGroundY    = ClientCtx.findGroundY
+    local moveToCFrame   = ClientCtx.moveToCFrame
+    local moveToXZ       = ClientCtx.moveToXZ
+    local notify         = ClientCtx.notify
 
-    EldforgeHub.FishState = {
+    ClientCtx.FishState = {
         catches      = 0,
         lastFishName = "None",
         isWaitingBite= false,
         status       = "Idle",
     }
-    local FS = EldforgeHub.FishState
+    local FS = ClientCtx.FishState
+    local function isGuardPaused()
+        local c = ClientCtx.Combat
+        return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
+    end
 
     local WATER_SPOTS = {
         ["Hearthvale Dock"] = Vector3.new(1948, 12, 34),
@@ -51,22 +56,35 @@ do
         return nil
     end
 
-    -- Track seen reel tokens so QteKit + FishingEvent listener never double-invoke
+    -- Track seen reel tokens (bounded) so QteKit + FishingEvent listener never double-invoke
     local seenTokens = {}
+    local seenTokenCount = 0
+    local castSeq = 0
     local fishEv = getAddonRemote("FishingEvent")
     if fishEv and fishEv:IsA("RemoteEvent") then
         regConn(fishEv.OnClientEvent:Connect(function(kind, payload)
             if not isAliveEpoch() then return end
             if kind == "Reel" and type(payload) == "table" and payload.Token then
+                castSeq = castSeq + 1
                 FS.isWaitingBite = false
-                if S.fish.enabled and S.fish.autoReel and not seenTokens[payload.Token] then
+                if S.fish.enabled and S.fish.autoReel and not isGuardPaused() and not seenTokens[payload.Token] then
+                    if seenTokenCount >= 200 then
+                        table.clear(seenTokens)
+                        seenTokenCount = 0
+                    end
                     seenTokens[payload.Token] = true
+                    seenTokenCount = seenTokenCount + 1
                     FS.status = "Reeling..."
                     local fishFn = getAddonRemote("Fishing")
                     if fishFn and fishFn:IsA("RemoteFunction") then
-                        task.spawn(function()
+                        local th = task.spawn(function()
                             task.wait(0.18)
+                            if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then
+                                FS.status = isGuardPaused() and "Paused" or "Idle"
+                                return
+                            end
                             local ok, res = pcall(function() return fishFn:InvokeServer("Reel", payload.Token, true) end)
+                            if not isAliveEpoch() then return end
                             if ok and type(res) == "table" and res.Caught then
                                 FS.catches = FS.catches + 1
                                 FS.lastFishName = tostring(res.Name or res.Kind or "Catch")
@@ -75,6 +93,7 @@ do
                                 FS.status = "Idle"
                             end
                         end)
+                        if type(regTask) == "function" then regTask(th) end
                     end
                 end
             end
@@ -82,9 +101,15 @@ do
     end
 
     spawnLoop("AutoFish", function()
-        if not S.fish.enabled then
-            FS.isWaitingBite = false
-            FS.status = "Idle"
+        if not S.fish.enabled or isGuardPaused() then
+            if FS.isWaitingBite then
+                castSeq = castSeq + 1
+                FS.isWaitingBite = false
+                if ClientCtx.TaskTokens and type(ClientCtx.bumpTaskTokens) == "function" then
+                    ClientCtx.bumpTaskTokens("fishCast")
+                end
+            end
+            FS.status = (S.fish.enabled and isGuardPaused()) and "Paused" or "Idle"
             task.wait(0.35)
             return
         end
@@ -118,7 +143,10 @@ do
                 local spotKey = S.fish.locationMode
                 local targetSpot = WATER_SPOTS[spotKey] or WATER_SPOTS["Hearthvale Dock"]
                 FS.status = "Traveling to water..."
-                moveToCFrame(CFrame.new(targetSpot + Vector3.new(0, 4, 0)), not S.ui.safeGlide)
+                moveToCFrame(CFrame.new(targetSpot + Vector3.new(0, 4, 0)), not S.ui.safeGlide, function()
+                    return S.fish.enabled and not isGuardPaused()
+                end)
+                if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then return end
                 task.wait(0.25)
                 waterPos = findNearestWaterSurface(getHRP() and getHRP().Position or targetSpot, 64)
             end
@@ -134,14 +162,19 @@ do
                 end
                 local okC, resC = pcall(function() return fishFn:InvokeServer("Cast", waterPos) end)
                 if okC and type(resC) == "table" and resC.Ok then
+                    castSeq = castSeq + 1
+                    local myCast = castSeq
+                    local castTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
                     FS.isWaitingBite = true
                     FS.status = "Waiting for bite..."
-                    -- Safety timeout reset if bite packet missed
-                    task.delay(14, function()
-                        if isAliveEpoch() and FS.isWaitingBite then
+                    -- Safety timeout reset if bite packet missed (scoped & tokenized to this cast only)
+                    local delayHandle = task.delay(14, function()
+                        local curTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
+                        if isAliveEpoch() and curTok == castTok and castSeq == myCast and FS.isWaitingBite then
                             FS.isWaitingBite = false
                         end
                     end)
+                    if type(regTask) == "function" then regTask(delayHandle) end
                 else
                     FS.status = (type(resC) == "table" and resC.Error) and tostring(resC.Error) or "Cast retry..."
                 end
@@ -156,7 +189,7 @@ do
     -- ========================================================================
     -- WORLD NAVIGATION / TELEPORTS API (Zones, Landmarks, Services, Bosses, NPCs)
     -- ========================================================================
-    function EldforgeHub.teleportToPlace(name)
+    function ClientCtx.teleportToPlace(name)
         for _, z in ipairs(ELD.ZONES) do
             if z.name == name or z.display == name then
                 moveToXZ(z.center.X, z.center.Z, not S.ui.safeGlide)
@@ -188,7 +221,7 @@ do
         return false
     end
 
-    function EldforgeHub.getNPCList()
+    function ClientCtx.getNPCList()
         local out = {}
         local inter = Workspace:FindFirstChild("Interactive")
         local npcs = inter and inter:FindFirstChild("NPCs")
@@ -201,7 +234,7 @@ do
         return out
     end
 
-    function EldforgeHub.teleportToNPC(npcName)
+    function ClientCtx.teleportToNPC(npcName)
         local inter = Workspace:FindFirstChild("Interactive")
         local npcs = inter and inter:FindFirstChild("NPCs")
         local npc = npcs and npcs:FindFirstChild(npcName)

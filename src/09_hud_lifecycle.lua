@@ -1,35 +1,35 @@
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 09 SERVER HOP, WEBHOOK, CODES, RADAR HUD & UNLOAD
+-- FLUFFY — 09 SESSION, WEBHOOK, RADAR HUD & CLEANUP
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local regCleanup     = EldforgeHub.regCleanup
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getHRP         = EldforgeHub.getHRP
-    local getModelPos    = EldforgeHub.getModelPos
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isBossModel    = EldforgeHub.isBossModel
-    local getMobDisplayName = EldforgeHub.getMobDisplayName
-    local getAllMobs      = EldforgeHub.getAllMobs
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local notify         = EldforgeHub.notify
-    local cancelMove     = EldforgeHub.cancelMove
+    local S              = ClientCtx.S
+    local ELD            = ClientCtx.ELD
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regCleanup     = ClientCtx.regCleanup
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getHRP         = ClientCtx.getHRP
+    local getModelPos    = ClientCtx.getModelPos
+    local isMobAlive     = ClientCtx.isMobAlive
+    local isBossModel    = ClientCtx.isBossModel
+    local getMobDisplayName = ClientCtx.getMobDisplayName
+    local getAllMobs      = ClientCtx.getAllMobs
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local notify         = ClientCtx.notify
+    local cancelMove     = ClientCtx.cancelMove
 
     -- ========================================================================
     -- 1. DISCORD WEBHOOK HELPER
     -- ========================================================================
     local httpRequest = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
-    function EldforgeHub.sendWebhook(title, desc, colorDec)
+    function ClientCtx.sendWebhook(title, desc, colorDec)
         if not S.guard.webhookEnabled then return false end
         local url = tostring(S.guard.webhookUrl or "")
         if url == "" or not url:find("^https://discord") then return false end
         if type(httpRequest) ~= "function" then return false end
 
         local payload = HttpService:JSONEncode({
-            username = "Fluffy Hub · Eldforge",
+            username = "Fluffy · Eldforge",
             embeds = {
                 {
                     title       = tostring(title or "Event"),
@@ -40,7 +40,8 @@ do
                 }
             }
         })
-        task.spawn(function()
+        local th = task.spawn(function()
+            if not isAliveEpoch() then return end
             pcall(httpRequest, {
                 Url     = url,
                 Method  = "POST",
@@ -48,25 +49,28 @@ do
                 Body    = payload,
             })
         end)
+        if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
         return true
     end
 
     -- ========================================================================
     -- 2. SERVER HOP & REJOIN
     -- ========================================================================
-    function EldforgeHub.rejoinServer()
+    function ClientCtx.rejoinServer()
         notify("Server", "Rejoining current server...", 3)
         pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
         end)
     end
 
-    function EldforgeHub.hopServer()
+    function ClientCtx.hopServer()
         notify("Server Hop", "Searching for a public Eldforge server...", 3.5)
-        task.spawn(function()
+        local th = task.spawn(function()
+            if not isAliveEpoch() then return end
             local ok, raw = pcall(function()
                 return game:HttpGet(("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId))
             end)
+            if not isAliveEpoch() then return end
             if ok and type(raw) == "string" then
                 local okJ, data = pcall(HttpService.JSONDecode, HttpService, raw)
                 if okJ and type(data) == "table" and type(data.data) == "table" then
@@ -91,14 +95,15 @@ do
             notify("Server Hop", "Fallback Teleporting to place...", 3)
             pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
         end)
+        if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
     end
 
     -- ========================================================================
     -- 3. PROMO CODE REDEEMER
     -- ========================================================================
-    EldforgeHub.KNOWN_CODES = { "RELEASE", "SORRYFORBUG" }
+    ClientCtx.KNOWN_CODES = { "RELEASE", "SORRYFORBUG" }
 
-    function EldforgeHub.redeemCode(codeStr)
+    function ClientCtx.redeemCode(codeStr)
         local c = tostring(codeStr or ""):gsub("^%s+", ""):gsub("%s+$", "")
         if c == "" then return false end
         local rem = getAddonRemote("RedeemCode")
@@ -112,9 +117,9 @@ do
         return ok
     end
 
-    function EldforgeHub.redeemAllKnownCodes()
-        for _, c in ipairs(EldforgeHub.KNOWN_CODES) do
-            EldforgeHub.redeemCode(c)
+    function ClientCtx.redeemAllKnownCodes()
+        for _, c in ipairs(ClientCtx.KNOWN_CODES) do
+            ClientCtx.redeemCode(c)
             task.wait(0.35)
         end
     end
@@ -127,17 +132,18 @@ do
         if mobs then
             regConn(mobs.ChildAdded:Connect(function(m)
                 if not isAliveEpoch() or not S.esp.bossNotifier then return end
-                task.delay(0.25, function()
+                local th = task.delay(0.25, function()
                     if not isAliveEpoch() or not m.Parent then return end
                     if isBossModel(m) and isMobAlive(m) then
                         local nm = getMobDisplayName(m)
                         local lv = m:GetAttribute("MobLevel") or "?"
                         notify("Boss Spawned", ("%s (Lv.%s) has appeared!"):format(nm, tostring(lv)), 5)
                         if S.guard.webhookEvents.Boss then
-                            EldforgeHub.sendWebhook("Boss Spawned", ("%s (Lv.%s) spawned in world!"):format(nm, tostring(lv)), 16492075)
+                            ClientCtx.sendWebhook("Boss Spawned", ("%s (Lv.%s) spawned in world!"):format(nm, tostring(lv)), 16492075)
                         end
                     end
                 end)
+                if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
             end))
         end
 
@@ -148,7 +154,7 @@ do
                     if not isAliveEpoch() or not S.esp.bossNotifier then return end
                     notify("World Drop", ("%s spawned: %s"):format(dropFolderName, ch.Name), 4)
                     if S.guard.webhookEvents.Drop then
-                        EldforgeHub.sendWebhook("Rare Drop Spawned", ("%s: %s"):format(dropFolderName, ch.Name), 5763719)
+                        ClientCtx.sendWebhook("Rare Drop Spawned", ("%s: %s"):format(dropFolderName, ch.Name), 5763719)
                     end
                 end))
             end
@@ -156,7 +162,7 @@ do
     end
 
     -- ========================================================================
-    -- 5. FLOATING DRAGGABLE PLAYER RADAR HUD (BeverlyRadarGui)
+    -- 5. FLOATING DRAGGABLE PLAYER RADAR HUD (ClientRadarGui)
     -- ========================================================================
     local radarGui, radarCanvas, radarCoordsLbl = nil, nil, nil
     local blipPool = {}
@@ -165,12 +171,12 @@ do
         if radarGui and radarGui.Parent then return radarGui end
         local parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
         local sg = Instance.new("ScreenGui")
-        sg.Name = "BeverlyRadarGui"
+        sg.Name = "ClientRadarGui"
         sg.ResetOnSpawn = false
         sg.IgnoreGuiInset = true
         sg.DisplayOrder = 40
         sg.Enabled = (S.esp.radarHud == true)
-        sg:SetAttribute("FluffyHubOwner", "Eldforge")
+        sg:SetAttribute("FluffyOwner", "Eldforge")
         sg.Parent = parent
 
         local frame = Instance.new("Frame")
@@ -300,7 +306,7 @@ do
             local dx = worldPos.X - myPos.X
             local dz = worldPos.Z - myPos.Z
             local rx = (-dx * cosY + dz * sinY) / range
-            local ry = (-dx * sinY - dz * cosY) / range
+            local ry = (dx * sinY + dz * cosY) / range
             local ux = math.clamp(0.5 + rx * 0.45, 0.04, 0.96)
             local uy = math.clamp(0.5 - ry * 0.45, 0.04, 0.96)
             idx = idx + 1
@@ -346,35 +352,160 @@ do
     end)
 
     -- ========================================================================
-    -- 6. CLEAN COMPLETE UNLOAD
+    -- 6. STRICT 6-PHASE CLEAN UNLOAD & BASELINE VERIFICATION
     -- ========================================================================
-    function EldforgeHub.Unload()
-        if EldforgeHub.Unloaded then return end
-        EldforgeHub.Unloaded = true
-        cancelMove()
-        if EldforgeHub.PE and type(EldforgeHub.PE.clearHitboxViz) == "function" then
-            pcall(EldforgeHub.PE.clearHitboxViz)
+    function ClientCtx.Unload()
+        if ClientCtx.Unloaded or ClientCtx.Unloading then return end
+
+        -- Phase 1: Stop all work producers
+        ClientCtx.Unloading = true
+        ClientCtx.Unloaded = true
+        if S.farm then
+            S.farm.enabled = false
+            S.farm.fastM1 = false
+            S.farm.instaKill = false
+            S.farm.instaKillVis = false
+        end
+        if S.quests then
+            S.quests.autoStoryQuest = false
+            S.quests.autoGuildBoard = false
+            S.quests.autoBossBounty = false
+        end
+        if S.gather then
+            S.gather.enabled = false
+            S.gather.mineEnabled = false
+            S.gather.chopEnabled = false
+            S.gather.harvestEnabled = false
+        end
+        if S.fish then S.fish.enabled = false end
+        if S.player then
+            S.player.flyEnabled = false
+            S.player.wsEnabled = false
+            S.player.jhEnabled = false
+            S.player.noclip = false
+        end
+        if S.parry then
+            S.parry.enabled = false
+            S.parry.recording = false
+            S.parry.autoClash = false
+            S.parry.autoQte = false
+        end
+        if S.lockon then S.lockon.enabled = false end
+        if S.esp then
+            S.esp.enabled = false
+            S.esp.radarHud = false
+        end
+        for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoStoryQuest", "AutoGather", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "FlyEnabled" }) do
+            local t = (ClientCtx.Toggles and ClientCtx.Toggles[id])
+                or (ClientCtx.Library and ClientCtx.Library.Toggles and ClientCtx.Library.Toggles[id])
+            if t and type(t.SetValue) == "function" then
+                pcall(function() t:SetValue(false) end)
+            end
+        end
+        if type(cancelMove) == "function" then pcall(cancelMove) end
+        if type(ClientCtx.clearCombatHold) == "function" then pcall(ClientCtx.clearCombatHold) end
+        if type(ClientCtx.stopFlightCleanly) == "function" then pcall(ClientCtx.stopFlightCleanly) end
+        if type(ClientCtx.releaseFallExemption) == "function" then pcall(ClientCtx.releaseFallExemption) end
+        if ClientCtx.PE and type(ClientCtx.PE.clearHitboxViz) == "function" then
+            pcall(ClientCtx.PE.clearHitboxViz)
         end
 
-        for _, conn in ipairs(EldforgeHub.Connections) do
-            pcall(function() conn:Disconnect() end)
-        end
-        table.clear(EldforgeHub.Connections)
+        -- Phase 2: Lock against any new installs / deferred re-arms
+        ClientCtx.InstallLocked = true
 
-        for _, th in ipairs(EldforgeHub.Threads) do
+        -- Phase 3: Cancel & drain all hub threads and pending tasks (zero backlog flush)
+        if type(ClientCtx.bumpTaskTokens) == "function" then
+            pcall(ClientCtx.bumpTaskTokens)
+        end
+        for _, th in ipairs(ClientCtx.Threads or {}) do
             pcall(task.cancel, th)
         end
-        table.clear(EldforgeHub.Threads)
+        table.clear(ClientCtx.Threads)
+        if type(ClientCtx.PendingTasks) == "table" then
+            for _, th in ipairs(ClientCtx.PendingTasks) do
+                pcall(task.cancel, th)
+            end
+            table.clear(ClientCtx.PendingTasks)
+        end
 
-        for _, fn in ipairs(EldforgeHub.Cleanups) do
+        -- Phase 4: Restore interventions (ownership-checked via Cleanups)
+        for _, fn in ipairs(ClientCtx.Cleanups or {}) do
             pcall(fn)
         end
-        table.clear(EldforgeHub.Cleanups)
+        table.clear(ClientCtx.Cleanups)
 
+        -- Phase 5: Disconnect all listeners, unbind RenderSteps, and unload UI
+        for _, conn in ipairs(ClientCtx.Connections or {}) do
+            pcall(function() conn:Disconnect() end)
+        end
+        table.clear(ClientCtx.Connections)
+        local ep = tostring(ClientCtx.Epoch or "")
+        if RunService and type(RunService.UnbindFromRenderStep) == "function" then
+            for _, bindName in ipairs({
+                "ClientCombatHold_" .. ep,
+                "ClientTargetLock_" .. ep,
+                "ClientPlayer_" .. ep,
+                "ClientOverlay_" .. ep,
+            }) do
+                pcall(function() RunService:UnbindFromRenderStep(bindName) end)
+            end
+        end
         pcall(function()
-            if EldforgeHub.Library and type(EldforgeHub.Library.Unload) == "function" then
-                EldforgeHub.Library:Unload()
+            if ClientCtx.Library and type(ClientCtx.Library.Unload) == "function" then
+                ClientCtx.Library:Unload()
             end
         end)
+
+        -- Phase 6: Verify baseline & write LastUnloadReport
+        local ledger = rawget(_G, "__ClientOwnership")
+        local restoredCount, conflictCount, untouchedCount = 0, 0, 0
+        local function tally(tbl)
+            if type(tbl) ~= "table" then return end
+            for _, entry in pairs(tbl) do
+                if type(entry) == "table" then
+                    if entry.state == "restored" then
+                        restoredCount = restoredCount + 1
+                    elseif entry.state == "restoreConflict" then
+                        conflictCount = conflictCount + 1
+                    elseif entry.state == "observedDisabled" or entry.state == "externallyOwned" then
+                        untouchedCount = untouchedCount + 1
+                    end
+                end
+            end
+        end
+        if type(ledger) == "table" then
+            tally(ledger.callbacks)
+            tally(ledger.upvalues)
+            tally(ledger.extLinks)
+            tally(ledger.closureHooks)
+            if type(ledger.sprint) == "table" then
+                if ledger.sprint.state == "restored" then
+                    restoredCount = restoredCount + 1
+                elseif ledger.sprint.state == "restoreConflict" then
+                    conflictCount = conflictCount + 1
+                elseif ledger.sprint.state == "observedDisabled" or ledger.sprint.state == "externallyOwned" then
+                    untouchedCount = untouchedCount + 1
+                end
+            end
+            if type(ledger.conflicts) == "table" then
+                conflictCount = math.max(conflictCount, #ledger.conflicts)
+            end
+        end
+        local remConn = #(ClientCtx.Connections or {})
+        local remThreads = #(ClientCtx.Threads or {})
+        local remTasks = #(ClientCtx.PendingTasks or {})
+        ClientCtx.LastUnloadReport = {
+            ok = (conflictCount == 0 and remConn == 0 and remThreads == 0 and remTasks == 0 and ClientCtx.Unloaded == true and ClientCtx.InstallLocked == true),
+            epoch = ClientCtx.Epoch,
+            at = os.clock(),
+            restoredCount = restoredCount,
+            conflictCount = conflictCount,
+            untouchedCount = untouchedCount,
+            remainingConnections = remConn,
+            remainingThreads = remThreads,
+            remainingPendingTasks = remTasks,
+            installLocked = ClientCtx.InstallLocked == true,
+        }
+        ClientCtx.Unloading = false
     end
 end

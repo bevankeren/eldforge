@@ -1,38 +1,38 @@
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 10 UI BUILDER (SAVEMANAGER & STATUS)
+-- FLUFFY — 10 UI BUILDER (SAVEMANAGER & STATUS)
 -- ============================================================================
 do
-    _G.__EldforgePreUIId = type(getthreadidentity) == "function" and getthreadidentity() or -1
+    _G.__ClientPreUIId = type(getthreadidentity) == "function" and getthreadidentity() or -1
     if type(setthreadidentity) == "function" then
         pcall(setthreadidentity, 8)
     end
     local okUI, errUI = xpcall(function()
-    local Library     = EldforgeHub.Library
-    local SaveManager = EldforgeHub.SaveManager
-    local S           = EldforgeHub.S
-    local ELD         = EldforgeHub.ELD
-    local PE          = EldforgeHub.PE
-    local THEMES      = EldforgeHub.THEMES
-    local applyTheme  = EldforgeHub.applyTheme
-    local isAliveEpoch= EldforgeHub.isAliveEpoch
-    local spawnLoop   = EldforgeHub.spawnLoop
-    local getPingSec  = EldforgeHub.getPingSec
-    local getStatVal  = EldforgeHub.getStatVal
-    local getEquippedToolInfo = EldforgeHub.getEquippedToolInfo
-    local notify      = EldforgeHub.notify
+    local Library     = ClientCtx.Library
+    local SaveManager = ClientCtx.SaveManager
+    local S           = ClientCtx.S
+    local ELD         = ClientCtx.ELD
+    local PE          = ClientCtx.PE
+    local THEMES      = ClientCtx.THEMES
+    local applyTheme  = ClientCtx.applyTheme
+    local isAliveEpoch= ClientCtx.isAliveEpoch
+    local spawnLoop   = ClientCtx.spawnLoop
+    local getPingSec  = ClientCtx.getPingSec
+    local getStatVal  = ClientCtx.getStatVal
+    local getEquippedToolInfo = ClientCtx.getEquippedToolInfo
+    local notify      = ClientCtx.notify
 
     -- Track screen FPS smoothly for footer readout
     local curFps = 60
-    if EldforgeHub.UIFpsConnection then EldforgeHub.UIFpsConnection:Disconnect() end
-    EldforgeHub.UIFpsConnection = EldforgeHub.regConn(RunService.RenderStepped:Connect(function(dt)
+    if ClientCtx.UIFpsConnection then ClientCtx.UIFpsConnection:Disconnect() end
+    ClientCtx.UIFpsConnection = ClientCtx.regConn(RunService.RenderStepped:Connect(function(dt)
         if dt > 0.001 then
             curFps = curFps * 0.9 + (1 / dt) * 0.1
         end
     end))
 
-    local brandLogo = type(EldforgeHub.resolveBrandLogo) == "function" and EldforgeHub.resolveBrandLogo() or nil
+    local brandLogo = type(ClientCtx.resolveBrandLogo) == "function" and ClientCtx.resolveBrandLogo() or nil
     local Window = Library:CreateWindow({
-        Title                  = "Fluffy Hub",
+        Title                  = "Fluffy",
         Icon                   = brandLogo,
         IconSize               = UDim2.fromOffset(30, 30),
         Version                = "Eldforge",
@@ -55,17 +55,17 @@ do
         NotifySide             = S.ui.notifySide or "Right",
         ToggleKeybind          = Enum.KeyCode.RightShift,
     })
-    EldforgeHub.Window = Window
+    ClientCtx.Window = Window
     applyTheme(S.ui.theme)
-    if type(EldforgeHub.styleBrandLogoImages) == "function" then
-        EldforgeHub.styleBrandLogoImages(brandLogo)
+    if type(ClientCtx.styleBrandLogoImages) == "function" then
+        ClientCtx.styleBrandLogoImages(brandLogo)
     end
-    if not brandLogo and EldforgeHub.Branding then
-        notify("Logo", "Logo belum termuat: " .. tostring(EldforgeHub.Branding.state), 5)
+    if not brandLogo and ClientCtx.Branding then
+        notify("Logo", "Logo failed to load: " .. tostring(ClientCtx.Branding.state), 5)
     end
 
     if Library.ScreenGui then
-        pcall(function() Library.ScreenGui:SetAttribute("FluffyHubOwner", "Eldforge") end)
+        pcall(function() Library.ScreenGui:SetAttribute("FluffyOwner", "Eldforge") end)
     end
     pcall(function() Window:SetScriptStatus("Ready", "Eldforge") end)
 
@@ -114,7 +114,7 @@ do
 
     -- Translate old toggle profiles into compact dropdowns. New-format values win.
     local legacyIds = {
-        FarmOptions = { "FarmSkyHeal", "FarmBossRoute" },
+        FarmOptions = { "FarmBossRoute" },
         FarmActions = { "AutoAttackM1", "AutoHeavy", "AutoSkills", "AutoWeaponArt", "AutoRaceSkill", "AutoSpirit" },
         ParryAssists = { "ParryFaceAttacker", "ParryHitboxCheck", "AutoClash", "AutoQte" },
         ParryTargets = { "ParryIgnoreMobs", "ParryIgnorePlrs" },
@@ -162,7 +162,7 @@ do
     end
     -- END COMPACT CONFIG MIGRATION
 
-    -- Compact multi-selects. BeverlyLIB expects an array for Default, a map for Value.
+    -- Compact multi-selects. ClientUI expects an array for Default, a map for Value.
     local function bindFlags(box, id, text, state, entries, tooltip)
         local values, defaults = {}, {}
         for _, entry in ipairs(entries) do
@@ -206,7 +206,7 @@ do
     local catSettings = Window:AddCategory("Settings")
 
     -- ========================================================================
-    -- TAB 1: FARM (COMBAT -> FARM)
+    -- TAB 1: ACTION LOOP
     -- ========================================================================
     local tabFarm = catCombat:AddTab("Farm", "sword", "Targets & attacks")
     local gbFarmMain   = tabFarm:AddLeftGroupbox("Farm")
@@ -218,19 +218,20 @@ do
         Tooltip = "Farms mobs or bosses using selected mode & position",
         Callback = function(v)
             S.farm.enabled = v
-            if v then EldforgeHub.resetCombatMovement() end
+            if v then ClientCtx.resetCombatMovement() end
             if not v and not S.quests.autoStoryQuest then
-                EldforgeHub.cancelMove()
-                EldforgeHub.clearCombatHold()
+                ClientCtx.cancelMove()
+                ClientCtx.clearCombatHold()
             end
         end,
     })
-    EldforgeHub.Toggles.FarmEnabled = tgFarm
+    ClientCtx.Toggles.FarmEnabled = tgFarm
 
     local ddFarmMode = gbFarmMain:AddDropdown("FarmMode", {
         Text = "Target",
         Default = S.farm.mode,
         Values = { "Nearest Mob", "Specific Mob", "Selected Zone", "Bosses Only", "Guild Hunt / Bounty" },
+        Tooltip = "Choose which enemies Auto Farm targets and patrols for",
         Callback = function(v) S.farm.mode = v end,
     })
 
@@ -265,25 +266,31 @@ do
         Text = "Position",
         Default = S.farm.posMode,
         Values = { "Behind", "Above", "Below", "Stand Front" },
+        Tooltip = "Stand position relative to target (Grounded mode projects Above/Below to Behind)",
         Callback = function(v) S.farm.posMode = v end,
     })
     gbFarmMain:AddSlider("FarmDist", {
         Text = "Distance", Default = S.farm.dist, Min = 2, Max = 30, Rounding = 1, Suffix = " studs",
+        Tooltip = "Standoff distance from target (overridden to 42+ studs when Bow Long Shot is active)",
         Callback = function(v) S.farm.dist = v end,
     })
 
-    bindFlags(gbFarmAction, "FarmOptions", "Options", S.farm, { { "Heal retreat", "skyHeal" }, { "Boss route", "bossRoute" } })
+    bindFlags(gbFarmMain, "FarmOptions", "Options", S.farm, {
+        { "Boss route", "bossRoute" },
+        { "Auto equip", "autoEquip" },
+        { "Bow auto-aim", "bowAutoAim" },
+    }, "Boss route cycles spawns; Auto equip holds your weapon; Bow auto-aim leads Bow/Staff/Gun shots")
 
     local lblFarmStatus = gbFarmMain:AddLabel("Idle", true)
 
     -- Combat Rotation Right Box
-    bindFlags(gbFarmAction, "FarmActions", "Attacks", S.farm, { { "Primary", "autoAttack" }, { "Heavy", "autoHeavy" }, { "Skills", "autoSkills" }, { "Weapon art", "autoWeaponArt" }, { "Race skill", "autoRaceSkill" }, { "Spirit", "autoSpirit" } })
+    bindFlags(gbFarmAction, "FarmActions", "Attacks", S.farm, { { "Primary", "autoAttack" }, { "Heavy", "autoHeavy" }, { "Skills", "autoSkills" }, { "Weapon art", "autoWeaponArt" }, { "Race skill", "autoRaceSkill" }, { "Spirit", "autoSpirit" } }, "Cooldown-aware combat rotation (skips on-CD skills, gates Weapon Art by Fury, cycles Spirit moves)")
     local tgFastM1 = gbFarmAction:AddToggle("FastM1", {
         Text = "Fast M1", Default = S.farm.fastM1,
         Tooltip = "Pulses melee/bow/staff attacks rapidly even manually",
         Callback = function(v)
             S.farm.fastM1 = v
-            if v then EldforgeHub.resetCombatMovement() end
+            if v then ClientCtx.resetCombatMovement() end
         end,
     })
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
@@ -292,17 +299,17 @@ do
         Tooltip = "Waits for an observed knock/stun then recovery. One selected target; early-rise timing. Already-zero HP is skipped; retries only if HP becomes positive again. No global NPC wipe; credit unverified.",
         Callback = function(v)
             S.farm.instaKill = v
-            if not v and type(EldforgeHub.resetInstaKillRecovery) == "function" then EldforgeHub.resetInstaKillRecovery() end
+            if not v and type(ClientCtx.resetInstaKillRecovery) == "function" then ClientCtx.resetInstaKillRecovery() end
         end,
     })
-    EldforgeHub.Toggles.AutoInstaKill = tgInstaKill
+    ClientCtx.Toggles.AutoInstaKill = tgInstaKill
     gbFarmAction:AddSlider("InstaKillRange", {
         Text = "Insta kill range", Default = S.farm.instaKillRange, Min = 20, Max = 500, Rounding = 0, Suffix = " studs",
         Callback = function(v) S.farm.instaKillRange = v end,
     })
     local lblInstaKillStatus = gbFarmAction:AddLabel("IK: Off", true)
     gbFarmAction:AddButton({ Text = "Copy insta-kill log", Func = function()
-        local report = EldforgeHub.getInstaKillReport()
+        local report = ClientCtx.getInstaKillReport()
         if type(setclipboard) == "function" then
             setclipboard(HttpService:JSONEncode(report))
             notify("Insta kill log", "Copied attempts/evidence; reward changes are not kill attribution", 5)
@@ -322,7 +329,7 @@ do
         Callback = function(v) S.farm.bowLongShot = v end,
     })
     -- ========================================================================
-    -- TAB 2: PARRY (COMBAT -> PARRY)
+    -- TAB 2: TIMING & LOGS
     -- ========================================================================
     local tabParry = catCombat:AddTab("Parry", "shield", "Defense & recording")
     local gbParryCore   = tabParry:AddLeftGroupbox("Defense")
@@ -346,22 +353,14 @@ do
     })
     gbParryCore:AddDropdown("ParryMode", {
         Text = "Style", Default = S.parry.mode,
-        Values = { "Block & Perfect", "Dodge Only" },
+        Values = { "Block & Perfect", "Block Then Dodge", "Smart (Cue+Evade)", "Dodge Only" },
+        Tooltip = "Block & Perfect blocks parriables; Block Then Dodge falls back to Dash if guard busy/unblockable; Smart (Cue+Evade) evades heavy/guard-break cues",
         Callback = function(v) S.parry.mode = v end,
     })
-    gbParryCore:AddSlider("ParryRange", { Text = "Range", Default = S.parry.range, Min = 10, Max = 70, Rounding = 0, Suffix = " studs", Callback = function(v) S.parry.range = v end })
-    gbParryCore:AddSlider("ParryTimingOffset", {
-        Text = "Timing offset", Default = math.round((S.parry.timingOffset or 0) * 1000), Min = -250, Max = 250, Rounding = 0, Suffix = " ms",
-        Tooltip = "Positive = parry later, Negative = parry earlier",
-        Callback = function(v) S.parry.timingOffset = v / 1000 end,
-    })
-    gbParryCore:AddSlider("ParryLeadMs", { Text = "Lead window", Default = S.parry.leadMs, Min = 0, Max = 220, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.leadMs = v end })
-    gbParryCore:AddSlider("ParryHoldMs", { Text = "Block hold", Default = S.parry.holdMs, Min = 60, Max = 350, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.holdMs = v end })
-    gbParryCore:AddSlider("ParryHitboxPad", { Text = "Hitbox padding", Default = S.parry.hitboxPadding, Min = -2, Max = 10, Rounding = 1, Suffix = " st", Callback = function(v) S.parry.hitboxPadding = v end })
-    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Hitbox check", "hitboxCheck" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } })
-    bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } })
+    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Hitbox check", "hitboxCheck" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } }, "Combat defense assists: auto-face, 3D hitbox filter, Power Clash mash, QTE solve")
+    bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } }, "Select which attacker types trigger Auto Parry")
     local gbRecorder = tabParry:AddRightGroupbox("Recorder")
-    gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Callback=function(v) S.parry.recording=v end})
+    gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Tooltip="Opt-in telemetry recorder for timing diagnostics (off by default for best FPS)", Callback=function(v) S.parry.recording=v end})
     bindFlags(gbRecorder, "RecorderOptions", "Options", S.parry, { { "Learn from hits", "learnFromHits" }, { "Show HUD", "logHud" }, { "Verbose logs", "verboseLog" } })
     gbRecorder:AddButton({Text="Clear recording",Func=function() table.clear(PE.records); PE.recordSeq=0 end})
     local lblRecorder=gbRecorder:AddLabel("Recorder starting",true)
@@ -383,22 +382,30 @@ do
 
     local tgLock = gbLockCore:AddToggle("LockEnabled", {
         Text = "Lock-On", Default = S.lockon.enabled,
+        Tooltip = "Locks camera, facing, and ranged/skill aim onto a selected enemy",
         Callback = function(v)
             S.lockon.enabled = v
-            if not v and EldforgeHub.LockState then EldforgeHub.LockState.target = nil end
+            if not v and ClientCtx.LockState then ClientCtx.LockState.target = nil end
         end,
     })
-    EldforgeHub.Toggles.LockEnabled = tgLock
-    tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On Toggle", Callback = function() EldforgeHub.toggleLockOnTarget() end })
+    ClientCtx.Toggles.LockEnabled = tgLock
+    tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On Toggle", Callback = function() ClientCtx.toggleLockOnTarget() end })
 
-    bindFlags(gbLockCore, "LockAssists", "Assists", S.lockon, { { "Camera lock", "camLock" }, { "Face target", "faceTarget" }, { "Skill aim", "skillAim" } })
-    gbLockCore:AddDropdown("LockPool",     { Text = "Targets", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Callback = function(v) S.lockon.pool = v end })
-    gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Callback = function(v) S.lockon.priority = v end })
-    gbLockCore:AddSlider("LockMaxDist",    { Text = "Range", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Callback = function(v) S.lockon.maxDist = v end })
-    gbLockCore:AddSlider("LockFovRadius",  { Text = "FOV radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Callback = function(v) S.lockon.fovRadius = v end })
+    bindFlags(gbLockCore, "LockAssists", "Assists", S.lockon, {
+        { "Camera lock", "camLock" },
+        { "Face target", "faceTarget" },
+        { "Skill aim", "skillAim" },
+        { "Velocity predict", "predict" },
+    }, "Camera tracking (dt-smoothed), character facing, skill/bow aim redirect, and target velocity lead")
+    gbLockCore:AddDropdown("LockPool",     { Text = "Targets", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Tooltip = "Filter which entities can be locked", Callback = function(v) S.lockon.pool = v end })
+    gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Tooltip = "Target acquisition priority when locking on", Callback = function(v) S.lockon.priority = v end })
+    gbLockCore:AddDropdown("LockAimPart",  { Text = "Aim part", Default = S.lockon.aimPart, Values = { "HumanoidRootPart", "Head", "Torso" }, Tooltip = "Body part aimed at by camera & projectiles", Callback = function(v) S.lockon.aimPart = v end })
+    gbLockCore:AddSlider("LockMaxDist",    { Text = "Range", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Tooltip = "Maximum lock acquisition and hold distance", Callback = function(v) S.lockon.maxDist = v end })
+    gbLockCore:AddSlider("LockFovRadius",  { Text = "FOV radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Tooltip = "Cursor cone radius in pixels (used when Priority = Cursor)", Callback = function(v) S.lockon.fovRadius = v end })
+    local lblLockStatus = gbLockCore:AddLabel("Lock-On: Idle", true)
 
-    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, { { "Line of sight", "losCheck" }, { "Ignore friends", "ignoreFriends" }, { "Ignore guild", "ignoreGuild" } })
-    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, { { "Highlight", "showHighlight" }, { "Reticle", "showReticle" }, { "Tracer", "showTracer" }, { "FOV circle", "showFov" }, { "HP banner", "showBanner" } })
+    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, { { "Line of sight", "losCheck" }, { "Ignore friends", "ignoreFriends" }, { "Ignore guild", "ignoreGuild" }, { "Ignore party", "ignoreParty" } }, "Skip obstructed targets, Roblox friends, guild, or party/war teammates")
+    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, { { "Highlight", "showHighlight" }, { "Reticle", "showReticle" }, { "Tracer", "showTracer" }, { "FOV circle", "showFov" }, { "HP banner", "showBanner" } }, "Visual indicators for the currently locked target")
 
     -- ========================================================================
     -- TAB 4: QUESTS & STORY PROGRESSION (WORLD -> QUESTS)
@@ -413,10 +420,10 @@ do
         Tooltip = "Runs quest objectives, combat and turn-in.",
         Callback = function(v)
             S.quests.autoStoryQuest = v
-            if v then EldforgeHub.resetCombatMovement() end
+            if v then ClientCtx.resetCombatMovement() end
             if not v and not S.farm.enabled then
-                EldforgeHub.cancelMove()
-                EldforgeHub.clearCombatHold()
+                ClientCtx.cancelMove()
+                ClientCtx.clearCombatHold()
             end
         end,
     })
@@ -431,32 +438,32 @@ do
         Callback = function(v) S.quests.fallbackGuildLvl = v end,
     })
 
-    local storyOpts = EldforgeHub.getStoryQuestOptions()
+    local storyOpts = ClientCtx.getStoryQuestOptions()
     if #storyOpts == 0 then storyOpts = { "01. [Lv.1] SlimeI (SlimeI)" } end
     local selStoryOpt = storyOpts[1]
     gbStory:AddDropdown("SelectStoryQuest", {
         Text = "Quest", Default = selStoryOpt, Values = storyOpts, Searchable = true,
         Callback = function(v) selStoryOpt = v end,
     })
-    gbStory:AddButton({ Text = "Accept quest", Func = function() task.spawn(EldforgeHub.acceptSpecificStoryQuest, selStoryOpt) end })
-    gbStory:AddButton({ Text = "Advance tutorial", Func = function() task.spawn(EldforgeHub.completeTutorialStepNow) end })
+    gbStory:AddButton({ Text = "Accept quest", Func = function() task.spawn(ClientCtx.acceptSpecificStoryQuest, selStoryOpt) end })
+    gbStory:AddButton({ Text = "Advance tutorial", Func = function() task.spawn(ClientCtx.completeTutorialStepNow) end })
     local lblStoryStatus = gbStory:AddLabel("Story: Idle | Done: 0/27", true)
 
     bindFlags(gbGuild, "GuildTasks", "Tasks", S.quests, { { "Hunts", "autoGuildBoard" }, { "Bounties", "autoBossBounty" } })
     gbGuild:AddDropdown("PreferHuntType",{ Text = "Hunts", Default = S.quests.preferHuntType, Values = { "All Available", "Non-Boss Only", "Boss Only" }, Callback = function(v) S.quests.preferHuntType = v end })
-    local huntOpts = type(EldforgeHub.getGuildHuntOptions) == "function" and EldforgeHub.getGuildHuntOptions() or { "Auto (Easiest)" }
+    local huntOpts = type(ClientCtx.getGuildHuntOptions) == "function" and ClientCtx.getGuildHuntOptions() or { "Auto (Easiest)" }
     if #huntOpts == 0 then huntOpts = { "Auto (Easiest)" } end
     local ddHuntTarget = gbGuild:AddDropdown("PreferHuntTarget", {
         Text = "Hunt quest", Default = S.quests.preferHuntTarget or "Auto (Easiest)", Values = huntOpts, Searchable = true,
         Callback = function(v) S.quests.preferHuntTarget = v or "Auto (Easiest)" end,
     })
-    EldforgeHub.onGuildHuntOptions = function(newOpts)
+    ClientCtx.onGuildHuntOptions = function(newOpts)
         if ddHuntTarget and type(ddHuntTarget.SetValues) == "function" and type(newOpts) == "table" and #newOpts > 0 then
             ddHuntTarget:SetValues(newOpts)
         end
     end
     gbGuild:AddButton({ Text = "Refresh hunts", Func = function()
-        local fresh = type(EldforgeHub.getGuildHuntOptions) == "function" and EldforgeHub.getGuildHuntOptions() or { "Auto (Easiest)" }
+        local fresh = type(ClientCtx.getGuildHuntOptions) == "function" and ClientCtx.getGuildHuntOptions() or { "Auto (Easiest)" }
         if #fresh > 0 and ddHuntTarget then ddHuntTarget:SetValues(fresh) end
     end })
     local lblQuestStatus = gbGuild:AddLabel("Guild: ? | Hunt: None | Bounty: None", true)
@@ -472,7 +479,7 @@ do
     local function syncGatherToggle()
         S.gather.enabled = (S.gather.mineEnabled or S.gather.chopEnabled or S.gather.harvestEnabled) and true or false
         if not S.gather.enabled and not S.farm.enabled and not S.quests.autoStoryQuest then
-            EldforgeHub.cancelMove()
+            ClientCtx.cancelMove()
         end
     end
 
@@ -510,7 +517,7 @@ do
     bindFlags(gbHarvest, "HarvestTargets", "Collect", S.gather, { { "Herbs", "herbs" }, { "Coin chests", "coinChests" }, { "Relics & drops", "relicsDrops" } })
     bindMulti(gbHarvest, "HarvestHerbs", "Herbs", S.gather, "herbTargets", { "Moss", "Cotton", "Vitalcap", "Honeycomb", "Pineroot", "Glowcap", "Emberthorn" }, "Leave empty to harvest all herbs")
     bindFlags(gbHarvest, "GatherTravel", "Travel", S.gather, { { "Smooth glide", "glideNodes" }, { "Underground", "stealthUnder" } })
-    gbHarvest:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(EldforgeHub.collectAllReadyCoinChestsNow) end })
+    gbHarvest:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(ClientCtx.collectAllReadyCoinChestsNow) end })
     local lblGatherStatus = gbHarvest:AddLabel("Gather: Idle | Nodes: 0 | Chests: 0", true)
 
     gbFish:AddToggle("AutoFish", { Text = "Auto Fish", Default = S.fish.enabled, Callback = function(v) S.fish.enabled = v end })
@@ -524,7 +531,7 @@ do
     local gbTpLeft  = tabTP:AddLeftGroupbox("Destination")
     local gbTpRight = tabTP:AddRightGroupbox("Movement")
 
-    local destinations = { Zone = zoneNames, Landmark = {}, Boss = bossNameList, Service = {}, NPC = EldforgeHub.getNPCList() }
+    local destinations = { Zone = zoneNames, Landmark = {}, Boss = bossNameList, Service = {}, NPC = ClientCtx.getNPCList() }
     for _, place in ipairs(ELD.PLACES) do table.insert(destinations.Landmark, place.name) end
     for _, service in ipairs(ELD.SERVICES) do table.insert(destinations.Service, service.name) end
     if #destinations.NPC == 0 then destinations.NPC = { "Bram the Guildmaster", "Sutz the Blacksmith", "Nils Netmender" } end
@@ -547,10 +554,10 @@ do
     })
     gbTpLeft:AddButton({ Text = "Travel", Func = function()
         if not travelDestination then return end
-        task.spawn(travelKind == "NPC" and EldforgeHub.teleportToNPC or EldforgeHub.teleportToPlace, travelDestination)
+        task.spawn(travelKind == "NPC" and ClientCtx.teleportToNPC or ClientCtx.teleportToPlace, travelDestination)
     end })
     gbTpLeft:AddButton({ Text = "Refresh NPCs", Func = function()
-        destinations.NPC = EldforgeHub.getNPCList()
+        destinations.NPC = ClientCtx.getNPCList()
         if travelKind == "NPC" then
             ddDestination:SetValues(destinations.NPC)
             ddDestination:SetValue(destinations.NPC[1])
@@ -565,17 +572,17 @@ do
         Text = "Movement engine", Default = S.ui.groundedMovement and "Grounded" or "Fast Physics", Values = { "Fast Physics", "Grounded" },
         Tooltip = "Fast Physics retains configured glide/fly speeds without position teleports. Grounded is optional walking, not a bypass.",
         Callback = function(value)
-            EldforgeHub.cancelMove()
+            ClientCtx.cancelMove()
             S.ui.groundedMovement = value == "Grounded"
-            if EldforgeHub.clearMovementOwners then EldforgeHub.clearMovementOwners() end
-            if EldforgeHub.clearCombatHold then EldforgeHub.clearCombatHold() end
-            if EldforgeHub.updateMovementCallbackGuard then EldforgeHub.updateMovementCallbackGuard() end
+            if ClientCtx.clearMovementOwners then ClientCtx.clearMovementOwners() end
+            if ClientCtx.clearCombatHold then ClientCtx.clearCombatHold() end
+            if ClientCtx.updateMovementCallbackGuard then ClientCtx.updateMovementCallbackGuard() end
         end,
     })
     gbTpRight:AddSlider("GlideSpeed", { Text = "Speed", Default = S.ui.glideSpeed, Min = 50, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
 
     -- ========================================================================
-    -- TAB 7: ESP & VISUALS (VISUALS -> ESP)
+    -- TAB 7: OVERLAY & VISUALS
     -- ========================================================================
     local tabESP = catPlayer:AddTab("Visuals", "eye", "ESP & camera")
     local gbEspMain  = tabESP:AddLeftGroupbox("ESP")
@@ -589,11 +596,11 @@ do
     bindFlags(gbEspWorld, "WorldOverlays", "HUD", S.esp, { { "Spawn alerts", "bossNotifier" }, { "Radar", "radarHud" } })
     gbEspWorld:AddDivider()
     bindFlags(gbEspWorld, "CameraOptions", "Camera", S.vis, {
-        { "Full bright", "fullBright", false, function(v) EldforgeHub.setFullBrightEnabled(v) end },
+        { "Full bright", "fullBright", false, function(v) ClientCtx.setFullBrightEnabled(v) end },
         { "No shake", "noShake" }, { "Custom FOV", "fovEnabled" }, { "Infinite zoom", "infZoom" },
     })
     gbEspWorld:AddSlider("FovVal",     { Text = "FOV", Default = S.vis.fov, Min = 45, Max = 120, Rounding = 0, Callback = function(v) S.vis.fov = v end })
-    gbEspWorld:AddButton({ Text = "FPS boost", Func = function() EldforgeHub.runFPSBoost() end })
+    gbEspWorld:AddButton({ Text = "FPS boost", Func = function() ClientCtx.runFPSBoost() end })
 
     -- ========================================================================
     -- TAB 8: PLAYER & SAFETY (CHARACTER -> PLAYER)
@@ -627,13 +634,13 @@ do
     local gbSrv   = tabUtil:AddLeftGroupbox("Server")
     local gbHook  = tabUtil:AddRightGroupbox("Webhook")
 
-    gbSrv:AddButton({ Text = "Server hop", Func = function() EldforgeHub.hopServer() end })
-    gbSrv:AddButton({ Text = "Rejoin", Func = function() EldforgeHub.rejoinServer() end })
+    gbSrv:AddButton({ Text = "Server hop", Func = function() ClientCtx.hopServer() end })
+    gbSrv:AddButton({ Text = "Rejoin", Func = function() ClientCtx.rejoinServer() end })
     gbSrv:AddDivider()
     local customCode = "RELEASE"
     gbSrv:AddInput("CodeInput", { Text = "Code", Default = "RELEASE", Placeholder = "Enter code...", Finished = false, Callback = function(v) customCode = v end })
-    gbSrv:AddButton({ Text = "Redeem code", Func = function() EldforgeHub.redeemCode(customCode) end })
-    gbSrv:AddButton({ Text = "Redeem known codes", Func = function() task.spawn(EldforgeHub.redeemAllKnownCodes) end })
+    gbSrv:AddButton({ Text = "Redeem code", Func = function() ClientCtx.redeemCode(customCode) end })
+    gbSrv:AddButton({ Text = "Redeem known codes", Func = function() task.spawn(ClientCtx.redeemAllKnownCodes) end })
 
     gbHook:AddToggle("WebhookEnabled", { Text = "Webhook", Default = S.guard.webhookEnabled, Callback = function(v) S.guard.webhookEnabled = v end })
     gbHook:AddInput("WebhookUrl", { Text = "Webhook URL", Default = S.guard.webhookUrl, Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v) S.guard.webhookUrl = v end })
@@ -641,7 +648,7 @@ do
     gbHook:AddButton({ Text = "Test webhook", Func = function()
         local prev = S.guard.webhookEnabled
         S.guard.webhookEnabled = true
-        local ok = EldforgeHub.sendWebhook("Fluffy Hub · Test", "Eldforge webhook connection verified!", 65380)
+        local ok = ClientCtx.sendWebhook("Fluffy · Test", "Eldforge webhook connection verified!", 65380)
         S.guard.webhookEnabled = prev
         notify("Webhook", ok and "Sent test embed!" or "Check Webhook URL & executor request()", 3)
     end })
@@ -665,7 +672,7 @@ do
         Tooltip = "Masks your username and display name in the UI and webhooks",
         Callback = function(v) applyHideName(v) end,
     })
-    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() EldforgeHub.Unload() end })
+    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() ClientCtx.Unload() end })
 
     local lblAccount = gbProf:AddLabel("Level: ? | Class: ? | Weapon: None", true)
     local lblStats   = gbProf:AddLabel("Race: ? | SkillPoints: 0 | Ping: 0ms", true)
@@ -687,9 +694,9 @@ do
                     return originalLoadJSON(self, content)
                 end
             end
-            SaveManager:SetFolder("FluffyHub/Eldforge")
+            SaveManager:SetFolder("Fluffy/Eldforge")
             SaveManager:BuildConfigSection(tabCfg)
-            if not EldforgeHub.SkipUIAutoload then SaveManager:LoadAutoloadConfig() end
+            if not ClientCtx.SkipUIAutoload then SaveManager:LoadAutoloadConfig() end
         end)
     end
     applyHideName(S.ui.hideName)
@@ -699,7 +706,7 @@ do
         S.player.acReportGuard=true
         local toggle=Library.Toggles and Library.Toggles.AcReportGuard
         if toggle and type(toggle.SetValue)=="function" then toggle:SetValue(true) end
-        if type(EldforgeHub.ensureNamecallHook)=="function" then EldforgeHub.ensureNamecallHook() end
+        if type(ClientCtx.ensureNamecallHook)=="function" then ClientCtx.ensureNamecallHook() end
     end
     -- END ALWAYS-ON GUARD POLICY
     enableAlwaysOnGuard()
@@ -707,8 +714,8 @@ do
     -- ========================================================================
     -- LIVE HEARTBEAT & TELEMETRY REFRESH LOOP
     -- ========================================================================
-    if EldforgeHub.UIHeartbeatThread then pcall(task.cancel, EldforgeHub.UIHeartbeatThread) end
-    EldforgeHub.UIHeartbeatThread = spawnLoop("UIHeartbeat", function()
+    if ClientCtx.UIHeartbeatThread then pcall(task.cancel, ClientCtx.UIHeartbeatThread) end
+    ClientCtx.UIHeartbeatThread = spawnLoop("UIHeartbeat", function()
         if not isAliveEpoch() then return end
 
         local lv  = tostring(getStatVal("Level") or 0)
@@ -724,12 +731,13 @@ do
         end)
 
         pcall(function()
-            local cs = EldforgeHub.Combat
+            local cs = ClientCtx.Combat
             local targetTxt = cs and cs.currentTargetName or "Idle"
+            local wCatTxt = (cs and cs.currentWeaponCat) and (" [" .. tostring(cs.currentWeaponCat) .. "]") or ""
             local guardTxt = (cs and cs.playerGuardPaused) and " [PAUSED: PLAYER]" or ""
             local movementTxt = (cs and cs.movement and cs.movement.blocked) and " [PAUSED: POSITION CORRECTION]" or ""
-            lblFarmStatus:SetText(("Target: %s%s%s"):format(targetTxt, guardTxt, movementTxt))
-            if EldforgeHub.InstaKill then lblInstaKillStatus:SetText("IK: " .. EldforgeHub.InstaKill.status) end
+            lblFarmStatus:SetText(("Target: %s%s%s%s"):format(targetTxt, wCatTxt, guardTxt, movementTxt))
+            if ClientCtx.InstaKill then lblInstaKillStatus:SetText("IK: " .. ClientCtx.InstaKill.status) end
             if cs and cs.movement and cs.movement.blocked then
                 for _, id in ipairs({ "FarmEnabled", "AutoStoryQuest", "FastM1" }) do
                     local toggle = Library.Toggles and Library.Toggles[id]
@@ -737,11 +745,22 @@ do
                 end
             end
 
-            lblRecorder:SetText(("%s | Events: %d | Timing sets: %d"):format(S.parry.recording and "Recording" or "Paused", #PE.records, PE.learnedCount))
-            lblParryStats:SetText(("%d animations · Block %d/%d perfect · Dodge %d/%d perfect")
-                :format(PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))
+            lblRecorder:SetText(("%s | Events: %d | Timing sets: %d"):format(S.parry.recording and "Recording" or "Idle", #PE.records, PE.learnedCount))
+            lblParryStats:SetText(("DB: %d verified · Blk %d (%d perf) · Ddg %d (%d perf)")
+                :format(PE.verifiedDbCount or PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))
 
-            local qs = EldforgeHub.QuestsState
+            local ls = ClientCtx.LockState
+            if S.lockon.enabled and ls then
+                if ls.target then
+                    lblLockStatus:SetText(("Locked: %s · %dm (%d%% HP)"):format(tostring(ls.targetName or "?"), tonumber(ls.dist) or 0, tonumber(ls.hpPct) or 0))
+                else
+                    lblLockStatus:SetText("Lock-On: Scanning...")
+                end
+            else
+                lblLockStatus:SetText("Lock-On: Idle")
+            end
+
+            local qs = ClientCtx.QuestsState
             if qs then
                 lblStoryStatus:SetText(("Quest: %s (%s) · %d/%d · Tutorial %s")
                     :format(qs.storyQuestName, qs.storyObjText, qs.storyDoneCount, qs.storyTotalCount, qs.tutorialStep))
@@ -751,7 +770,7 @@ do
                     :format(tostring(qs.gatherStatus or "Idle"), tonumber(qs.nodesGathered) or 0, tonumber(qs.chestsLooted) or 0))
             end
 
-            local fs = EldforgeHub.FishState
+            local fs = ClientCtx.FishState
             if fs then
                 lblFishStats:SetText(("Status: %s | Catches: %d | Last: %s"):format(fs.status, fs.catches, fs.lastFishName))
             end
@@ -764,10 +783,10 @@ do
         task.wait(0.6)
     end)
 
-    notify("Fluffy Hub", ("Eldforge v%s loaded! RightShift to toggle UI."):format(S.version), 4)
+    notify("Fluffy", ("Eldforge v%s loaded! RightShift to toggle UI."):format(S.version), 4)
     end, debug.traceback)
     if not okUI then
-        _G.__EldforgeUIErr = tostring(errUI)
+        _G.__ClientUIErr = tostring(errUI)
         warn("[Eldforge UI Error] " .. tostring(errUI))
     end
 end

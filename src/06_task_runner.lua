@@ -1,29 +1,29 @@
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 06 AUTO STORY QUESTS, GUILD BOARD, BOUNTY & GATHER
+-- FLUFFY — 06 TASK RUNNER, BOARDS & GATHERING
 -- ============================================================================
-do
-    local S                  = EldforgeHub.S
-    local ELD                = EldforgeHub.ELD
-    local isAliveEpoch       = EldforgeHub.isAliveEpoch
-    local regConn            = EldforgeHub.regConn
-    local spawnLoop          = EldforgeHub.spawnLoop
-    local getChar            = EldforgeHub.getChar
-    local getHRP             = EldforgeHub.getHRP
-    local getModelPos        = EldforgeHub.getModelPos
-    local isMobAlive         = EldforgeHub.isMobAlive
-    local getMobDisplayName  = EldforgeHub.getMobDisplayName
-    local matchesMobType     = EldforgeHub.matchesMobType
-    local getAllMobs          = EldforgeHub.getAllMobs
-    local isLocalAlive       = EldforgeHub.isLocalAlive
-    local getAddonRemote     = EldforgeHub.getAddonRemote
-    local getPlayerDataFolder= EldforgeHub.getPlayerDataFolder
-    local getStatVal         = EldforgeHub.getStatVal
-    local findGroundY        = EldforgeHub.findGroundY
-    local moveToCFrame       = EldforgeHub.moveToCFrame
-    local triggerPrompt      = EldforgeHub.triggerPrompt
-    local notify             = EldforgeHub.notify
+do (function()
+    local S                  = ClientCtx.S
+    local ELD                = ClientCtx.ELD
+    local isAliveEpoch       = ClientCtx.isAliveEpoch
+    local regConn            = ClientCtx.regConn
+    local spawnLoop          = ClientCtx.spawnLoop
+    local getChar            = ClientCtx.getChar
+    local getHRP             = ClientCtx.getHRP
+    local getModelPos        = ClientCtx.getModelPos
+    local isMobAlive         = ClientCtx.isMobAlive
+    local getMobDisplayName  = ClientCtx.getMobDisplayName
+    local matchesMobType     = ClientCtx.matchesMobType
+    local getAllMobs          = ClientCtx.getAllMobs
+    local isLocalAlive       = ClientCtx.isLocalAlive
+    local getAddonRemote     = ClientCtx.getAddonRemote
+    local getPlayerDataFolder= ClientCtx.getPlayerDataFolder
+    local getStatVal         = ClientCtx.getStatVal
+    local findGroundY        = ClientCtx.findGroundY
+    local moveToCFrame       = ClientCtx.moveToCFrame
+    local triggerPrompt      = ClientCtx.triggerPrompt
+    local notify             = ClientCtx.notify
 
-    EldforgeHub.QuestsState = {
+    ClientCtx.QuestsState = {
         guildRank       = "?",
         guildDone       = 0,
         guildTotal      = 0,
@@ -39,7 +39,11 @@ do
         nodesGathered   = 0,
         gatherStatus    = "Idle",
     }
-    local QS = EldforgeHub.QuestsState
+    local QS = ClientCtx.QuestsState
+    local function isGuardPaused()
+        local c = ClientCtx.Combat
+        return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
+    end
 
     -- Known item drop / resource / craft sources for HaveItem quest objectives
     local ITEM_SOURCE_MAP = {
@@ -151,7 +155,7 @@ do
         return _profData
     end
 
-    function EldforgeHub.getStoryQuestOptions()
+    function ClientCtx.getStoryQuestOptions()
         local out = {}
         local sqd = getSideQuestData()
         if type(sqd) == "table" and type(sqd.Order) == "table" and type(sqd.Quests) == "table" then
@@ -256,8 +260,8 @@ do
 
     -- Move reliably within SideQuest / Dialogue interaction range
     local function travelToNPC(npcName, maxDist)
-        if type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
         local limit = tonumber(maxDist) or 12.0
         local npc, pv = getLiveNpc(npcName)
@@ -310,7 +314,7 @@ do
         return opts
     end
 
-    function EldforgeHub.getGuildHuntOptions()
+    function ClientCtx.getGuildHuntOptions()
         local gbFn = getAddonRemote("GuildBoardFn")
         if gbFn and gbFn:IsA("RemoteFunction") then
             local ok, st = pcall(function() return gbFn:InvokeServer("State") end)
@@ -343,26 +347,26 @@ do
         QS.guildTotal = tonumber(st.Total) or 0
 
         local hunts = type(st.Hunts) == "table" and st.Hunts or {}
-        if type(EldforgeHub.onGuildHuntOptions) == "function" then
+        if type(ClientCtx.onGuildHuntOptions) == "function" then
             local opts = buildHuntOptionsFromList(hunts)
             local sig = table.concat(opts, "|")
             if sig ~= lastHuntOptsSig then
                 lastHuntOptsSig = sig
-                pcall(EldforgeHub.onGuildHuntOptions, opts)
+                pcall(ClientCtx.onGuildHuntOptions, opts)
             end
         end
 
         if type(st.Promo) == "table" then
             if st.Promo.Status == "active" then
                 local pm = tostring(st.Promo.Mob or "")
-                EldforgeHub.Combat.activeHuntMob = pm
+                ClientCtx.Combat.activeHuntMob = pm
                 QS.activeHuntText = "PROMO: " .. pm
                 return pm, st
             elseif st.Promo.Status == "ready" and (S.quests.autoAcceptPromo or forceAccept) then
                 local okP, resP = pcall(function() return gbFn:InvokeServer("AcceptPromo") end)
                 if okP and resP then
                     notify("Guild Board", "Accepted Promotion Trial: " .. tostring(st.Promo.Mob), 4)
-                    EldforgeHub.Combat.activeHuntMob = tostring(st.Promo.Mob or "")
+                    ClientCtx.Combat.activeHuntMob = tostring(st.Promo.Mob or "")
                     QS.activeHuntText = "PROMO: " .. tostring(st.Promo.Mob or "")
                     return tostring(st.Promo.Mob or ""), st
                 end
@@ -372,13 +376,13 @@ do
         for _, h in ipairs(hunts) do
             if type(h) == "table" and h.Status == "active" then
                 local hm = tostring(h.Mob or h.Target or "")
-                EldforgeHub.Combat.activeHuntMob = hm
+                ClientCtx.Combat.activeHuntMob = hm
                 QS.activeHuntText = ("%s (%d/%d)"):format(hm, tonumber(h.Progress) or 0, tonumber(h.Count) or 1)
                 return hm, st
             end
         end
 
-        EldforgeHub.Combat.activeHuntMob = nil
+        ClientCtx.Combat.activeHuntMob = nil
         QS.activeHuntText = "Idle"
 
         local eligible = {}
@@ -424,7 +428,7 @@ do
             local okA = pcall(function() return gbFn:InvokeServer("Accept", bestHunt.Id) end)
             if okA then
                 local hm = tostring(bestHunt.Mob or bestHunt.Id)
-                EldforgeHub.Combat.activeHuntMob = hm
+                ClientCtx.Combat.activeHuntMob = hm
                 QS.activeHuntText = "Accepted: " .. hm
                 notify("Guild Board", "Accepted Hunt: " .. hm, 3)
                 return hm, st
@@ -443,22 +447,22 @@ do
         if st.state == "claim" then
             pcall(function() return bbFn:InvokeServer("Claim") end)
             notify("Boss Bounty", "Claimed Boss Bounty reward!", 4)
-            EldforgeHub.Combat.activeBountyMob = nil
+            ClientCtx.Combat.activeBountyMob = nil
             QS.bountyText = "Claimed"
         elseif st.state == "offer" then
             local okA, res = pcall(function() return bbFn:InvokeServer("Accept") end)
             if okA and type(res) == "table" then
                 local mob = tostring(res.mob or res.boss or st.mob or "")
-                EldforgeHub.Combat.activeBountyMob = (mob ~= "") and mob or nil
+                ClientCtx.Combat.activeBountyMob = (mob ~= "") and mob or nil
                 QS.bountyText = "Accepted: " .. (mob ~= "" and mob or "Bounty")
                 notify("Boss Bounty", "Accepted Boss Bounty: " .. tostring(mob), 3.5)
             end
         elseif st.state == "active" then
             local mob = tostring(st.mob or st.boss or "")
-            EldforgeHub.Combat.activeBountyMob = (mob ~= "") and mob or nil
+            ClientCtx.Combat.activeBountyMob = (mob ~= "") and mob or nil
             QS.bountyText = mob ~= "" and ("Active: " .. mob) or "Active"
         else
-            EldforgeHub.Combat.activeBountyMob = nil
+            ClientCtx.Combat.activeBountyMob = nil
             QS.bountyText = tostring(st.state or "Cooldown")
         end
     end
@@ -740,8 +744,11 @@ do
         if type(ELD.BOSSES) == "table" then
             for _, b in ipairs(ELD.BOSSES) do
                 if normalizeMobKey(b.id) == normTarget or normalizeMobKey(b.name) == normTarget then
-                    appendUniqueXZPoint(pts, b.x, findGroundY(b.x, b.z, 550), b.z, 50)
-                    return pts
+                    if tonumber(b.x) and tonumber(b.z) then
+                        appendUniqueXZPoint(pts, b.x, findGroundY(b.x, b.z, 550), b.z, 50)
+                        return pts
+                    end
+                    break
                 end
             end
         end
@@ -781,22 +788,88 @@ do
         end
         mobPatrolState.idx = (mobPatrolState.idx % #pts) + 1
         local dest = pts[mobPatrolState.idx]
-        if EldforgeHub.Combat then
-            EldforgeHub.Combat.currentTargetName = ("Patrolling -> %s (%d/%d)"):format(tostring(mobTypeName), mobPatrolState.idx, #pts)
+        if ClientCtx.Combat then
+            ClientCtx.Combat.currentTargetName = ("Patrolling -> %s (%d/%d)"):format(tostring(mobTypeName), mobPatrolState.idx, #pts)
         end
         local gy = findGroundY(dest.X, dest.Z, (dest.Y or 80) + 250)
-        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true)
-        task.wait(0.45)
+        local lastMobCheck = 0
+        local function patrolStillWanted()
+            if not (S.farm.enabled or S.quests.autoStoryQuest) then return false end
+            if isGuardPaused() then return false end
+            local now = os.clock()
+            if (now - lastMobCheck) >= 0.35 then
+                lastMobCheck = now
+                if type(getAllMobs) == "function" and type(matchesMobType) == "function" then
+                    for _, m in ipairs(getAllMobs(650)) do
+                        local isFriendly = m.GetAttribute and (m:GetAttribute("PetOwner") ~= nil or m:GetAttribute("AddonHPFriendly") == true)
+                        if not isFriendly and matchesMobType(m, mobTypeName) then
+                            return false
+                        end
+                    end
+                end
+            end
+            return true
+        end
+        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true, patrolStillWanted)
+        task.wait(0.25)
         return true
     end
-    EldforgeHub.patrolMissingMob = patrolMissingMob
+    ClientCtx.patrolMissingMob = patrolMissingMob
+
+    local zonePatrolState = { key = nil, idx = 0 }
+    local function patrolZone(zoneName, useInstant)
+        local wanted = tostring(zoneName or "")
+        if wanted == "" then return false end
+        local wantedLow = wanted:lower()
+        local fallbackCenter = nil
+        for _, z in ipairs(ELD.ZONES or {}) do
+            if tostring(z.name or ""):lower() == wantedLow then
+                fallbackCenter = z.center
+                wanted = z.name
+                break
+            end
+        end
+        local pts = buildZonePatrolPoints(wanted, fallbackCenter)
+        if #pts == 0 then return false end
+        if zonePatrolState.key ~= wantedLow then
+            zonePatrolState.key = wantedLow
+            zonePatrolState.idx = 0
+        end
+        zonePatrolState.idx = (zonePatrolState.idx % #pts) + 1
+        local dest = pts[zonePatrolState.idx]
+        if ClientCtx.Combat then
+            ClientCtx.Combat.currentTargetName = ("Patrolling %s (%d/%d)"):format(wanted, zonePatrolState.idx, #pts)
+        end
+        local gy = findGroundY(dest.X, dest.Z, (dest.Y or 80) + 250)
+        local lastMobCheck = 0
+        local function zonePatrolStillWanted()
+            if not S.farm.enabled or S.farm.mode ~= "Selected Zone" then return false end
+            if isGuardPaused() then return false end
+            local now = os.clock()
+            if (now - lastMobCheck) >= 0.35 then
+                lastMobCheck = now
+                if type(getAllMobs) == "function" and type(ClientCtx.getMobZoneName) == "function" then
+                    for _, m in ipairs(getAllMobs(650)) do
+                        if tostring(ClientCtx.getMobZoneName(m) or ""):lower() == wantedLow then
+                            return false
+                        end
+                    end
+                end
+            end
+            return true
+        end
+        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true, zonePatrolStillWanted)
+        task.wait(0.25)
+        return true
+    end
+    ClientCtx.patrolZone = patrolZone
 
     -- Find and fight a specific mob by MobType / Name / PlateName / SideBoss cleanly
     local function fightMobType(mobTypeName, fallbackPos, preferredZone)
         if not mobTypeName or mobTypeName == "" then return false end
-        local combat = EldforgeHub.Combat
+        local combat = ClientCtx.Combat
         if combat and combat.holdTarget and not matchesMobType(combat.holdTarget, mobTypeName) then
-            if type(EldforgeHub.clearCombatHold) == "function" then EldforgeHub.clearCombatHold() end
+            if type(ClientCtx.clearCombatHold) == "function" then ClientCtx.clearCombatHold() end
             combat.currentTarget, combat.currentTargetName = nil, "Searching: " .. mobTypeName
         end
         local hrp = getHRP()
@@ -818,11 +891,11 @@ do
         end
 
         if not bestMob then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
-            if type(EldforgeHub.patrolMissingMob) == "function" then
-                EldforgeHub.patrolMissingMob(mobTypeName, fallbackPos, preferredZone, not S.ui.safeGlide)
+            if type(ClientCtx.patrolMissingMob) == "function" then
+                ClientCtx.patrolMissingMob(mobTypeName, fallbackPos, preferredZone, not S.ui.safeGlide)
             else
                 local dest = fallbackPos or resolveZoneCenterForMob(mobTypeName, preferredZone)
                 if dest then
@@ -833,10 +906,10 @@ do
             return false
         end
 
-        if type(EldforgeHub.stepCombatAgainst) == "function" then
-            EldforgeHub.stepCombatAgainst(bestMob)
-        elseif type(EldforgeHub.fireCombatRotation) == "function" then
-            EldforgeHub.fireCombatRotation(bestMob)
+        if type(ClientCtx.stepCombatAgainst) == "function" then
+            ClientCtx.stepCombatAgainst(bestMob)
+        elseif type(ClientCtx.fireCombatRotation) == "function" then
+            ClientCtx.fireCombatRotation(bestMob)
         end
         return true
     end
@@ -863,8 +936,8 @@ do
         end
 
         if bestModel and bestPP then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             local p = getModelPos(bestModel)
             local gy = findGroundY(p.X, p.Z, p.Y + 12)
@@ -1001,7 +1074,7 @@ do
             task.wait(0.05)
         end
 
-        local Events = type(EldforgeHub.getEvents) == "function" and EldforgeHub.getEvents() or nil
+        local Events = type(ClientCtx.getEvents) == "function" and ClientCtx.getEvents() or nil
         if not Events then
             local net = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Shared") and ReplicatedStorage.Modules.Shared:FindFirstChild("Network") and ReplicatedStorage.Modules.Shared.Network:FindFirstChild("Events")
             if net then
@@ -1058,8 +1131,8 @@ do
         if not recipe then return false end
 
         if (tonumber(recipe.Can) or 0) >= 1 and not recipe.Locked then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             local cauldronPos = Vector3.new(1792, -78, 212)
             local brewPP = nil
@@ -1088,7 +1161,7 @@ do
             if okB and type(resB) == "table" and resB.Ok ~= false then
                 local waitSecs = (tonumber(recipe.Time) or 2.5) * count + 0.6
                 local t0 = os.clock()
-                while isAliveEpoch() and S.quests.autoStoryQuest and (os.clock() - t0) < waitSecs do
+                while isAliveEpoch() and S.quests.autoStoryQuest and not isGuardPaused() and (os.clock() - t0) < waitSecs do
                     task.wait(0.25)
                 end
                 return true
@@ -1154,8 +1227,8 @@ do
         end
 
         if not bestNode or not bestPP then return false end
-        if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
         local nPos = getModelPos(bestNode)
         local gy = findGroundY(nPos.X, nPos.Z, nPos.Y + 12)
@@ -1166,7 +1239,7 @@ do
         if kind == "Tree" then
             pcall(function() bestPP:InputHoldBegin() end)
             local t0 = os.clock()
-            while isAliveEpoch() and S.quests.autoStoryQuest and bestNode.Parent do
+            while isAliveEpoch() and S.quests.autoStoryQuest and not isGuardPaused() and bestNode.Parent do
                 local hp = tonumber(bestNode:GetAttribute("Health"))
                 if (hp and hp <= 0) or not bestPP.Enabled or (os.clock() - t0) > 10 then break end
                 task.wait(0.25)
@@ -1217,8 +1290,8 @@ do
                 pt = spotDef.Points[1]
             end
             if typeof(pt) == "Vector3" then
-                if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                    EldforgeHub.clearCombatHold()
+                if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                    ClientCtx.clearCombatHold()
                 end
                 local gy = findGroundY(pt.X, pt.Z, pt.Y + 12)
                 if math.abs(gy - pt.Y) > 10 then gy = pt.Y + 1.5 end
@@ -1285,20 +1358,27 @@ do
                     end
                 end
                 if bestBee and bestPP and bestBody then
-                    if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                        EldforgeHub.clearCombatHold()
+                    if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                        ClientCtx.clearCombatHold()
                     end
                     local bPos = bestBody.Position
                     local gy = findGroundY(bPos.X, bPos.Z, bPos.Y + 10)
                     moveToCFrame(CFrame.new(bPos.X, gy, bPos.Z), not S.ui.safeGlide)
                     local ring = findBeeCatchRing(bestBody)
                     local t0 = os.clock()
-                    while isAliveEpoch() and S.quests.autoStoryQuest and bestBee.Parent and (os.clock() - t0) < 2.4 do
+                    while isAliveEpoch() and S.quests.autoStoryQuest and not isGuardPaused() and bestBee.Parent and (os.clock() - t0) < 2.4 do
                         local hrpNow = getHRP()
                         if hrpNow then
-                            hrpNow.AssemblyLinearVelocity = Vector3.zero
-                            if (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
-                                hrpNow.CFrame = CFrame.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z)
+                            if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
+                                local humNow = getHum()
+                                if humNow and (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
+                                    pcall(humNow.MoveTo, humNow, Vector3.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z))
+                                end
+                            else
+                                hrpNow.AssemblyLinearVelocity = Vector3.zero
+                                if (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
+                                    hrpNow.CFrame = CFrame.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z)
+                                end
                             end
                         end
                         local moving = ring and ring:FindFirstChild("Moving")
@@ -1419,7 +1499,7 @@ do
         return fallbackQid, fallbackQ
     end
 
-    function EldforgeHub.acceptSpecificStoryQuest(optionLabel)
+    function ClientCtx.acceptSpecificStoryQuest(optionLabel)
         local qid = tostring(optionLabel or ""):match("%(([^%)]+)%)$") or tostring(optionLabel or "")
         local sqd = getSideQuestData()
         local q = sqd and sqd.Quests and sqd.Quests[qid]
@@ -1433,7 +1513,7 @@ do
         end
     end
 
-    function EldforgeHub.completeTutorialStepNow()
+    function ClientCtx.completeTutorialStepNow()
         local adv = getAddonRemote("AdventurerFn")
         if not adv then
             notify("Tutorial", "AdventurerFn remote not found", 3)
@@ -1457,7 +1537,7 @@ do
     end
 
     -- Legacy alias kept cleanly
-    EldforgeHub.registerTutorialGuildNow = EldforgeHub.completeTutorialStepNow
+    ClientCtx.registerTutorialGuildNow = ClientCtx.completeTutorialStepNow
 
     -- Main Auto Story Quest & Guild / Bounty Coordination Loop
     local lastStoryNpcCheck = 0
@@ -1466,39 +1546,41 @@ do
         local now = os.clock()
 
         -- 1. Independent Guild Board / Boss Bounty toggles (if enabled directly)
-        if S.quests.autoGuildBoard and not S.quests.autoStoryQuest then
+        if S.quests.autoGuildBoard and not S.quests.autoStoryQuest and not isGuardPaused() then
             if (now - lastGuildPoll) >= 4.0 then
                 lastGuildPoll = now
                 pollGuildBoard(false)
             end
         elseif not S.quests.autoGuildBoard and not S.quests.autoStoryQuest then
-            EldforgeHub.Combat.activeHuntMob = nil
+            if ClientCtx.Combat then ClientCtx.Combat.activeHuntMob = nil end
         end
 
-        if S.quests.autoBossBounty then
+        if S.quests.autoBossBounty and not isGuardPaused() then
             if (now - lastBountyPoll) >= 5.0 then
                 lastBountyPoll = now
                 pollBossBounty()
             end
-        else
-            EldforgeHub.Combat.activeBountyMob = nil
+        elseif not S.quests.autoBossBounty then
+            if ClientCtx.Combat then ClientCtx.Combat.activeBountyMob = nil end
         end
 
         -- 2. Master Auto Story / Main Quest Loop
-        if not S.quests.autoStoryQuest or EldforgeHub.Combat.playerGuardPaused then
+        if not S.quests.autoStoryQuest or isGuardPaused() then
             if not S.quests.autoStoryQuest then
                 QS.storyQuestName = "Idle"
                 QS.storyObjText = "Off"
+            elseif isGuardPaused() then
+                QS.storyObjText = "Paused"
             end
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             task.wait(0.4)
             return
         end
         if not isLocalAlive() then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             task.wait(0.3)
             return
@@ -1526,8 +1608,8 @@ do
                             task.wait(0.5)
                             return
                         elseif QS.tutorialStep == "toBoard" then
-                            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                                EldforgeHub.clearCombatHold()
+                            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                                ClientCtx.clearCombatHold()
                             end
                             QS.storyObjText = "Accepting 1st Guild Board Hunt"
                             moveToCFrame(CFrame.new(1650, findGroundY(1650, 345, 300), 345), not S.ui.safeGlide)
@@ -1635,21 +1717,21 @@ do
 
         -- Phase E: Guild Board Hunt (when mode includes Guild OR fallback leveling when side quests locked/unready)
         if allowGuild or (S.quests.fallbackGuildLvl and (mode == "Story & Side Quests" or mode == "Story / Side Quests Only")) then
-            if (now - lastGuildPoll) >= 4.0 or not EldforgeHub.Combat.activeHuntMob then
+            if (now - lastGuildPoll) >= 4.0 or not ClientCtx.Combat.activeHuntMob then
                 lastGuildPoll = now
                 pollGuildBoard(true)
             end
-            if EldforgeHub.Combat.activeHuntMob and EldforgeHub.Combat.activeHuntMob ~= "" then
+            if ClientCtx.Combat.activeHuntMob and ClientCtx.Combat.activeHuntMob ~= "" then
                 QS.storyQuestName = "Guild Hunt"
                 QS.storyObjText   = QS.activeHuntText
-                fightMobType(EldforgeHub.Combat.activeHuntMob)
+                fightMobType(ClientCtx.Combat.activeHuntMob)
                 task.wait(0.12)
                 return
             end
         end
 
-        if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
         task.wait(0.35)
     end)
@@ -1858,16 +1940,16 @@ do
     end
 
     local function setGatherStealth(on)
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then on = false end
-        if type(EldforgeHub.setPhysicsHold) == "function" then
-            EldforgeHub.setPhysicsHold("Gather", on == true)
+        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then on = false end
+        if type(ClientCtx.setPhysicsHold) == "function" then
+            ClientCtx.setPhysicsHold("Gather", on == true)
         end
-        if type(EldforgeHub.setNoclipOwner) == "function" then
-            EldforgeHub.setNoclipOwner("Gather", on == true)
+        if type(ClientCtx.setNoclipOwner) == "function" then
+            ClientCtx.setNoclipOwner("Gather", on == true)
         end
     end
-    if type(EldforgeHub.regCleanup) == "function" then
-        EldforgeHub.regCleanup(function() setGatherStealth(false) end)
+    if type(ClientCtx.regCleanup) == "function" then
+        ClientCtx.regCleanup(function() setGatherStealth(false) end)
     end
 
     local function findAggressiveHiveBees()
@@ -1894,7 +1976,7 @@ do
     local function clearHiveBeesIfAny(waitSpawnSecs)
         if (waitSpawnSecs or 0) > 0 then
             local tWait = os.clock()
-            while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and (os.clock() - tWait) < waitSpawnSecs do
+            while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and (os.clock() - tWait) < waitSpawnSecs do
                 if #findAggressiveHiveBees() > 0 then break end
                 task.wait(0.08)
             end
@@ -1902,7 +1984,7 @@ do
 
         local startAt = os.clock()
         local killed = 0
-        while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and (os.clock() - startAt) < 16 do
+        while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and (os.clock() - startAt) < 16 do
             local list = findAggressiveHiveBees()
             local first = list[1]
             if not first then break end
@@ -1910,11 +1992,11 @@ do
             local bee = first.mob
             QS.gatherStatus = ("Killing Bee (%d left)"):format(#list)
             local beeStart = os.clock()
-            while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and isMobAlive(bee) and (os.clock() - beeStart) < 10 do
-                if type(EldforgeHub.burstAttackTarget) == "function" then
-                    EldforgeHub.burstAttackTarget(bee)
-                elseif type(EldforgeHub.stepCombatAgainst) == "function" then
-                    EldforgeHub.stepCombatAgainst(bee)
+            while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and isMobAlive(bee) and (os.clock() - beeStart) < 10 do
+                if type(ClientCtx.burstAttackTarget) == "function" then
+                    ClientCtx.burstAttackTarget(bee)
+                elseif type(ClientCtx.stepCombatAgainst) == "function" then
+                    ClientCtx.stepCombatAgainst(bee)
                 end
                 task.wait(0.12)
             end
@@ -1922,9 +2004,9 @@ do
                 killed = killed + 1
             end
         end
-        if killed > 0 or (EldforgeHub.Combat and EldforgeHub.Combat.holdTarget ~= nil) then
-            if not S.farm.enabled and not S.quests.autoStoryQuest and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+        if killed > 0 or (ClientCtx.Combat and ClientCtx.Combat.holdTarget ~= nil) then
+            if not S.farm.enabled and not S.quests.autoStoryQuest and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
         end
         return killed
@@ -2144,7 +2226,7 @@ do
             local offset = cached.Position-promptPos
             if offset.X*toward.X+offset.Z*toward.Z > 0 then return cached end
         end
-        local hum = type(EldforgeHub.getHum)=="function" and EldforgeHub.getHum() or nil
+        local hum = type(ClientCtx.getHum)=="function" and ClientCtx.getHum() or nil
         local groundOffset = math.max(3,(hum and hum.HipHeight or 0)+(root and root.Size and root.Size.Y*0.5 or 1))
         local rp = RaycastParams.new()
         rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -2187,7 +2269,7 @@ do
     end
 
     local function computeGatherStandCF(target)
-        local grounded = EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()
+        local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()
         local pp = target.prompt
         local maxAct = (pp and pp.MaxActivationDistance) or 8
         local safeDist = math.clamp(maxAct * 0.55, 2.2, 4.8)
@@ -2210,12 +2292,12 @@ do
         local standPos = Vector3.new(standXZ.X, gy, standXZ.Z)
         return CFrame.lookAt(standPos, Vector3.new(p.X, gy, p.Z))
     end
-    EldforgeHub.computeGatherStandCF = computeGatherStandCF
-    EldforgeHub.isTreeGatherPositionClear = isTreeGatherPositionClear
+    ClientCtx.computeGatherStandCF = computeGatherStandCF
+    ClientCtx.isTreeGatherPositionClear = isTreeGatherPositionClear
 
     spawnLoop("AutoGather", function()
         S.gather.enabled = (S.gather.mineEnabled == true) or (S.gather.chopEnabled == true) or (S.gather.harvestEnabled == true)
-        if not S.gather.enabled or EldforgeHub.Combat.playerGuardPaused then
+        if not S.gather.enabled or isGuardPaused() then
             setGatherStealth(false)
             QS.gatherStatus = S.gather.enabled and "Paused" or "Idle"
             task.wait(0.35)
@@ -2283,7 +2365,9 @@ do
                 if hrpCur and (hrpCur.Position - anchorPos).Magnitude > 140 then
                     QS.gatherStatus = ("Traveling -> biome (%.0fm)"):format((hrpCur.Position - anchorPos).Magnitude)
                     local gy = findGroundY(anchorPos.X, anchorPos.Z, anchorPos.Y + 40)
-                    moveToCFrame(CFrame.new(anchorPos.X, gy + 2, anchorPos.Z), not S.gather.glideNodes)
+                    moveToCFrame(CFrame.new(anchorPos.X, gy + 2, anchorPos.Z), not S.gather.glideNodes, function()
+                        return S.gather.enabled and not isGuardPaused()
+                    end)
                     task.wait(0.4)
                     return
                 end
@@ -2294,8 +2378,8 @@ do
             return
         end
 
-        if not S.farm.enabled and not S.quests.autoStoryQuest and type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if not S.farm.enabled and not S.quests.autoStoryQuest and type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
 
         QS.gatherStatus = ("Moving -> %s (%.0fm)"):format(tostring(target.inst.Name), target.dist)
@@ -2307,8 +2391,10 @@ do
             task.wait(0.2)
             return
         end
-        local okMove = moveToCFrame(destCF, not S.gather.glideNodes)
-        if not okMove or not S.gather.enabled or not target.inst.Parent then
+        local okMove = moveToCFrame(destCF, not S.gather.glideNodes, function()
+            return S.gather.enabled and not isGuardPaused()
+        end)
+        if not okMove or not S.gather.enabled or isGuardPaused() or not target.inst.Parent then
             setGatherStealth(false)
             task.wait(0.15)
             return
@@ -2317,12 +2403,16 @@ do
         local livePos = getPromptWorldPos(target.prompt, target.inst)
         local maxAct = (target.prompt and target.prompt.MaxActivationDistance) or 8
         local hrpNow = getHRP()
-        local treeOutside = target.kind=="Tree" and (EldforgeHub.isGroundedMovement() or not S.gather.stealthUnder)
+        local treeOutside = target.kind=="Tree" and (ClientCtx.isGroundedMovement() or not S.gather.stealthUnder)
         if livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > (maxAct - 0.3)
             or (treeOutside and not isTreeGatherPositionClear(target,hrpNow.Position))) then
             -- Re-snap closer if target shifted slightly
             local retryCF = computeGatherStandCF(target)
-            if retryCF then moveToCFrame(retryCF, not S.gather.glideNodes) end
+            if retryCF then
+                moveToCFrame(retryCF, not S.gather.glideNodes, function()
+                    return S.gather.enabled and not isGuardPaused()
+                end)
+            end
             hrpNow = getHRP()
             livePos = getPromptWorldPos(target.prompt, target.inst)
             if not retryCF or (livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > maxAct
@@ -2348,7 +2438,7 @@ do
                 local t0 = os.clock()
                 local lastDropAt = t0
                 pcall(function() pp:InputHoldBegin() end)
-                while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and target.inst.Parent do
+                while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and target.inst.Parent do
                     local hpNow = tonumber(target.inst:GetAttribute("Health"))
                     local now = os.clock()
                     if hpNow and hpNow <= 0 then break end
@@ -2368,7 +2458,7 @@ do
                     local hrp = getHRP()
                     local curPos = getPromptWorldPos(pp, target.inst) or target.pos
                     if hrp then
-                        if S.gather.stealthUnder and not EldforgeHub.isGroundedMovement() then
+                        if S.gather.stealthUnder and not ClientCtx.isGroundedMovement() then
                             hrp.AssemblyLinearVelocity = Vector3.zero
                             hrp.AssemblyAngularVelocity = Vector3.zero
                         end
@@ -2376,8 +2466,10 @@ do
                             or (treeOutside and not isTreeGatherPositionClear(target,hrp.Position)) then
                             local recoveryCF = computeGatherStandCF(target)
                             if not recoveryCF then gatherBlacklist[target.inst]=now+20;break end
-                            if treeOutside or EldforgeHub.isGroundedMovement() then
-                                if not moveToCFrame(recoveryCF,not S.gather.glideNodes) then break end
+                            if treeOutside or ClientCtx.isGroundedMovement() then
+                                if not moveToCFrame(recoveryCF, not S.gather.glideNodes, function()
+                                    return S.gather.enabled and not isGuardPaused()
+                                end) then break end
                             else
                                 hrp.CFrame = recoveryCF
                             end
@@ -2401,8 +2493,8 @@ do
                 if target.inst.Parent and pp.Parent and pp.Enabled then
                     pcall(function() pp:InputHoldBegin() end)
                     local t0 = os.clock()
-                    while isAliveEpoch() and S.gather.enabled and target.inst.Parent and pp.Parent and pp.Enabled and (os.clock() - t0) < (holdDur + 0.4) do
-                        if S.gather.stealthUnder then
+                    while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and target.inst.Parent and pp.Parent and pp.Enabled and (os.clock() - t0) < (holdDur + 0.4) do
+                        if S.gather.stealthUnder and not (ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()) then
                             local hrp = getHRP()
                             if hrp then
                                 hrp.AssemblyLinearVelocity = Vector3.zero
@@ -2448,7 +2540,7 @@ do
         task.wait(0.12)
     end)
 
-    function EldforgeHub.collectAllReadyCoinChestsNow()
+    function ClientCtx.collectAllReadyCoinChestsNow()
         local hrp = getHRP()
         if not hrp then return end
         local origCF = hrp.CFrame
@@ -2481,4 +2573,4 @@ do
         moveToCFrame(origCF, not S.ui.safeGlide)
         notify("Coin Chests", ("Sweep finished: looted %d ready chests!"):format(count), 4)
     end
-end
+end)() end

@@ -1,34 +1,36 @@
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 05 LOCK-ON AIM ENGINE & AUTO PROGRESSION / HEAL
+-- FLUFFY — 05 TARGET TRACKING & PROGRESSION
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local regCleanup     = EldforgeHub.regCleanup
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local getModelPos    = EldforgeHub.getModelPos
-    local getMobHP       = EldforgeHub.getMobHP
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isBossModel    = EldforgeHub.isBossModel
-    local getMobDisplayName = EldforgeHub.getMobDisplayName
-    local getAllMobs      = EldforgeHub.getAllMobs
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local getPingSec     = EldforgeHub.getPingSec
-    local getEvents      = EldforgeHub.getEvents
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local getStatVal     = EldforgeHub.getStatVal
-    local notify         = EldforgeHub.notify
+    local S              = ClientCtx.S
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regCleanup     = ClientCtx.regCleanup
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getChar        = ClientCtx.getChar
+    local getHRP         = ClientCtx.getHRP
+    local getHum         = ClientCtx.getHum
+    local getModelPos    = ClientCtx.getModelPos
+    local getMobHP       = ClientCtx.getMobHP
+    local isMobAlive     = ClientCtx.isMobAlive
+    local isBossModel    = ClientCtx.isBossModel
+    local getMobDisplayName = ClientCtx.getMobDisplayName
+    local getAllMobs      = ClientCtx.getAllMobs
+    local isLocalAlive   = ClientCtx.isLocalAlive
+    local getPingSec     = ClientCtx.getPingSec
+    local getEvents      = ClientCtx.getEvents
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local getStatVal     = ClientCtx.getStatVal
+    local notify         = ClientCtx.notify
 
     local LockState = {
         target = nil,
         targetName = "None",
         aimPos = nil,
+        dist = 0,
+        hpPct = 0,
     }
-    EldforgeHub.LockState = LockState
+    ClientCtx.LockState = LockState
 
     local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "function")
     local fovCircle, tracerLine, reticleSq = nil, nil, nil
@@ -77,10 +79,10 @@ do
         if bannerGui and bannerGui.Parent then return bannerGui end
         local parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
         local sg = Instance.new("ScreenGui")
-        sg.Name = "BeverlyLockBanner"
+        sg.Name = "ClientLockBanner"
         sg.ResetOnSpawn = false
         sg.Enabled = false
-        sg:SetAttribute("FluffyHubOwner", "Eldforge")
+        sg:SetAttribute("FluffyOwner", "Eldforge")
         sg.Parent = parent
 
         local f = Instance.new("Frame")
@@ -140,6 +142,24 @@ do
         return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChild("Head") or model:FindFirstChildWhichIsA("BasePart")
     end
 
+    -- Async friend cache so RenderStepped lock-on never yields on IsFriendsWith
+    local friendCache = {}
+    local function cacheFriendStatus(plr)
+        if not plr or plr == LocalPlayer or friendCache[plr.UserId] ~= nil then return end
+        friendCache[plr.UserId] = false
+        task.spawn(function()
+            local okFr, isFr = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
+            if okFr and isAliveEpoch() then
+                friendCache[plr.UserId] = (isFr == true)
+            end
+        end)
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do cacheFriendStatus(plr) end
+    regConn(Players.PlayerAdded:Connect(cacheFriendStatus))
+    regConn(Players.PlayerRemoving:Connect(function(plr)
+        if plr then friendCache[plr.UserId] = nil end
+    end))
+
     local function isTargetValid(model)
         if not model or not model.Parent or model == getChar() then return false end
         local plr = Players:GetPlayerFromCharacter(model)
@@ -147,13 +167,21 @@ do
         if plr then
             if pool == "Mobs Only" or pool == "Bosses Only" then return false end
             if S.lockon.ignoreFriends then
-                local okFr, isFr = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
-                if okFr and isFr then return false end
+                if friendCache[plr.UserId] == nil then cacheFriendStatus(plr) end
+                if friendCache[plr.UserId] == true then return false end
             end
             if S.lockon.ignoreGuild then
                 local myG = LocalPlayer:GetAttribute("GuildId") or LocalPlayer:GetAttribute("Guild")
                 local thG = plr:GetAttribute("GuildId") or plr:GetAttribute("Guild")
                 if myG and myG ~= "" and myG == thG then return false end
+            end
+            if S.lockon.ignoreParty ~= false then
+                local myParty = LocalPlayer:GetAttribute("PartyK0412c")
+                local thParty = plr:GetAttribute("PartyK0412c")
+                if myParty and myParty ~= "" and myParty == thParty then return false end
+                local myTeam = LocalPlayer:GetAttribute("WarTeam")
+                local thTeam = plr:GetAttribute("WarTeam")
+                if myTeam and myTeam ~= "" and myTeam == thTeam then return false end
             end
             local hum = model:FindFirstChildOfClass("Humanoid")
             if not hum or hum.Health <= 0 then return false end
@@ -166,15 +194,18 @@ do
         end
     end
 
+    local losRayParams = nil
     local function hasLineOfSight(part)
         if not S.lockon.losCheck or not part then return true end
         local cam = Workspace.CurrentCamera
         if not cam then return true end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.FilterDescendantsInstances = { getChar(), part.Parent }
+        if not losRayParams then
+            losRayParams = RaycastParams.new()
+            losRayParams.FilterType = Enum.RaycastFilterType.Exclude
+        end
+        losRayParams.FilterDescendantsInstances = { getChar(), part.Parent }
         local dir = part.Position - cam.CFrame.Position
-        local hit = Workspace:Raycast(cam.CFrame.Position, dir, rp)
+        local hit = Workspace:Raycast(cam.CFrame.Position, dir, losRayParams)
         return hit == nil
     end
 
@@ -241,10 +272,22 @@ do
         if S.lockon.predict then
             local hrp = getHRP()
             local dist = hrp and (pos - hrp.Position).Magnitude or 30
-            local lead = math.clamp(dist / 160, 0.02, 0.35) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+            local uid = ClientCtx.getEquippedToolInfo and (ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon"))
+            local isBow = ClientCtx.getWeaponCategory and (ClientCtx.getWeaponCategory(uid) == "Bow")
+            local lead
+            if isBow then
+                local cFrac = math.clamp((tonumber(S.farm and S.farm.bowChargeSec) or 1.35) / 1.4, 0, 1)
+                local arrowSpd = 80 + (400 - 80) * cFrac
+                lead = math.clamp(dist / arrowSpd, 0.01, 0.45) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+            else
+                lead = math.clamp(dist / 160, 0.02, 0.35) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+            end
             local vel = part.AssemblyLinearVelocity
             if vel.Magnitude < 160 then
                 pos = pos + Vector3.new(vel.X * lead, S.lockon.airPitch and vel.Y * lead * 0.5 or 0, vel.Z * lead)
+            end
+            if isBow then
+                pos = pos + Vector3.new(0, 0.5 * 35 * (lead * lead), 0)
             end
         end
         return pos
@@ -259,26 +302,27 @@ do
         if mhuMod then
             local ok, mhu = pcall(require, mhuMod)
             if ok and type(mhu) == "table" and type(mhu.GetMouseHit) == "function" then
-                if type(_G.__BeverlyCleanMouseHitFn) ~= "function" then
-                    _G.__BeverlyCleanMouseHitFn = function()
+                if type(_G.__ClientCleanMouseHitFn) ~= "function" then
+                    _G.__ClientCleanMouseHitFn = function()
                         local lpMouse = Players.LocalPlayer and Players.LocalPlayer:GetMouse()
                         return lpMouse and lpMouse.Hit or CFrame.new()
                     end
                 end
 
                 -- Store dynamic callback used by singleton wrapper so re-executions never stack hooks
-                _G.__BeverlyMouseHitRedirect = function(origFn, ...)
+                _G.__ClientMouseHitRedirect = function(origFn, ...)
                     if isAliveEpoch() then
                         if S.lockon.enabled and S.lockon.skillAim and LockState.aimPos then
                             return CFrame.new(LockState.aimPos)
                         end
-                        local uid = EldforgeHub.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
-                        if S.farm.bowAutoAim and EldforgeHub.getWeaponCategory(uid) == "Bow" then
-                            local cs = EldforgeHub.Combat
+                        local uid = ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+                        local wCat = ClientCtx.getWeaponCategory(uid)
+                        if S.farm.bowAutoAim and (wCat == "Bow" or wCat == "Staff" or wCat == "Gun") then
+                            local cs = ClientCtx.Combat
                             if cs and cs.combatAimPos and (S.farm.enabled or S.quests.autoStoryQuest or S.farm.fastM1) then
                                 return CFrame.new(cs.combatAimPos)
-                            elseif type(EldforgeHub.findManualBowAimPos) == "function" then
-                                local mPos = EldforgeHub.findManualBowAimPos()
+                            elseif wCat == "Bow" and type(ClientCtx.findManualBowAimPos) == "function" then
+                                local mPos = ClientCtx.findManualBowAimPos()
                                 if mPos then
                                     return CFrame.new(mPos)
                                 end
@@ -288,11 +332,11 @@ do
                     if type(origFn) == "function" then
                         return origFn(...)
                     end
-                    return _G.__BeverlyCleanMouseHitFn()
+                    return _G.__ClientCleanMouseHitFn()
                 end
 
-                if _G.__BeverlyMHUInstalled ~= 3 then
-                    _G.__BeverlyMHUInstalled = 3
+                if _G.__ClientMHUInstalled ~= 3 then
+                    _G.__ClientMHUInstalled = 3
                     local wrappedUpval = false
                     -- Prefer hooking BowCenterAim wrapper's GetMouseHit upvalue (NOT centerHit!) so mhu.GetMouseHit == wrapper stays untouched
                     if type(debug) == "table" and type(debug.getupvalues) == "function" and type(debug.setupvalue) == "function" then
@@ -325,12 +369,12 @@ do
                                     end
                                     if highestLoadIdx then
                                         targetIdx = highestLoadIdx
-                                        baseFn = _G.__BeverlyCleanMouseHitFn
+                                        baseFn = _G.__ClientCleanMouseHitFn
                                     end
                                 end
                                 if targetIdx and baseFn then
                                     debug.setupvalue(mhu.GetMouseHit, targetIdx, function(...)
-                                        local cb = _G.__BeverlyMouseHitRedirect
+                                        local cb = _G.__ClientMouseHitRedirect
                                         if type(cb) == "function" then
                                             return cb(baseFn, ...)
                                         end
@@ -344,7 +388,7 @@ do
                     if not wrappedUpval then
                         local origFn = mhu.GetMouseHit
                         mhu.GetMouseHit = function(...)
-                            local cb = _G.__BeverlyMouseHitRedirect
+                            local cb = _G.__ClientMouseHitRedirect
                             if type(cb) == "function" then
                                 return cb(origFn, ...)
                             end
@@ -359,46 +403,64 @@ do
     -- Native PlayerAim streams every 0.05 s and otherwise overwrites the combat aim.
     -- Redirect its source too, using the same dynamic callback as MouseHitUtil.
     if type(filtergc) == "function" and type(hookfunction) == "function" then
-        _G.__BeverlyPlayerAimHooks = _G.__BeverlyPlayerAimHooks or {}
+        _G.__ClientAimHooks = _G.__ClientAimHooks or {}
         local okAimHook, aimHookErr = pcall(function()
             for _, fn in ipairs(filtergc("function", { Name = "currentAim" }, false)) do
                 local src = debug.info(fn, "s")
                 if type(src) == "string" and src:find("RojoClient.PlayerAim", 1, true)
-                    and not _G.__BeverlyPlayerAimHooks[fn] then
+                    and not _G.__ClientAimHooks[fn] then
                     local original
                     original = hookfunction(fn, function(...)
-                        local redirect = _G.__BeverlyMouseHitRedirect
+                        local redirect = _G.__ClientMouseHitRedirect
                         if type(redirect) == "function" then
                             local hit = redirect(function() return nil end)
                             if typeof(hit) == "CFrame" then return hit.Position end
                         end
                         return original(...)
                     end)
-                    _G.__BeverlyPlayerAimHooks[fn] = true
+                    _G.__ClientAimHooks[fn] = true
                 end
             end
         end)
         if not okAimHook then warn("[Eldforge PlayerAim] " .. tostring(aimHookErr)) end
     end
 
-    -- Lock-On RenderStep
-    local BIND_NAME = "BeverlyEldforgeLockOn_" .. tostring(EldforgeHub.Epoch)
-    RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 2, function()
+    -- Lock-On RenderStep (zero-work idle gate, 10 Hz idle target rescan, dt-normalized camera smoothing)
+    local lockWasActive = false
+    local lastLockScanAt = 0
+    local BIND_NAME = "ClientTargetLock_" .. tostring(ClientCtx.Epoch)
+    RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 2, function(dt)
         if not isAliveEpoch() then return end
-        local cam = Workspace.CurrentCamera
-        local mouseLoc = UserInputService:GetMouseLocation()
+        if not S.lockon.enabled then
+            if lockWasActive then
+                lockWasActive = false
+                LockState.target = nil
+                LockState.targetName = "None"
+                LockState.aimPos = nil
+                LockState.dist = 0
+                LockState.hpPct = 0
+                clearLockVisuals()
+                if bannerGui then bannerGui.Enabled = false end
+            end
+            return
+        end
+        lockWasActive = true
 
+        local cam = Workspace.CurrentCamera
         if fovCircle then
-            fovCircle.Visible = (S.lockon.enabled and S.lockon.showFov) == true
+            fovCircle.Visible = (S.lockon.showFov == true)
             if fovCircle.Visible then
-                fovCircle.Position = mouseLoc
+                fovCircle.Position = UserInputService:GetMouseLocation()
                 fovCircle.Radius = tonumber(S.lockon.fovRadius) or 260
             end
         end
 
-        if not S.lockon.enabled or not isLocalAlive() then
+        if not isLocalAlive() then
             LockState.target = nil
+            LockState.targetName = "None"
             LockState.aimPos = nil
+            LockState.dist = 0
+            LockState.hpPct = 0
             clearLockVisuals()
             if bannerGui then bannerGui.Enabled = false end
             return
@@ -407,7 +469,9 @@ do
         if LockState.target and not isTargetValid(LockState.target) then
             LockState.target = nil
         end
-        if not LockState.target then
+        local now = os.clock()
+        if not LockState.target and (now - lastLockScanAt) >= 0.10 then
+            lastLockScanAt = now
             LockState.target = pickLockTarget()
         end
 
@@ -415,6 +479,8 @@ do
         if not target then
             LockState.targetName = "Scanning..."
             LockState.aimPos = nil
+            LockState.dist = 0
+            LockState.hpPct = 0
             if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
             if tracerLine then tracerLine.Visible = false end
             if reticleSq then reticleSq.Visible = false end
@@ -423,16 +489,32 @@ do
         end
 
         local aimPos = getPredictedPosition(target)
-        LockState.aimPos = aimPos
-        LockState.targetName = getMobDisplayName(target)
-
         local hrp = getHRP()
         if hrp and aimPos then
-            if (aimPos - hrp.Position).Magnitude > (tonumber(S.lockon.maxDist) or 350) then
+            local distNow = (aimPos - hrp.Position).Magnitude
+            if distNow > (tonumber(S.lockon.maxDist) or 350) then
                 LockState.target = nil
+                LockState.aimPos = nil
+                LockState.dist = 0
+                if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
+                if tracerLine then tracerLine.Visible = false end
+                if reticleSq then reticleSq.Visible = false end
+                if bannerGui then bannerGui.Enabled = false end
                 return
             end
-            if S.lockon.faceTarget then
+            LockState.dist = math.floor(distNow)
+        end
+
+        LockState.aimPos = aimPos
+        local lockedPlr = Players:GetPlayerFromCharacter(target)
+        LockState.targetName = lockedPlr and lockedPlr.DisplayName or getMobDisplayName(target)
+        local hp, maxHp = getMobHP(target)
+        LockState.hpPct = (maxHp > 0) and math.floor(math.clamp(hp / maxHp, 0, 1) * 100 + 0.5) or 0
+
+        if hrp and aimPos then
+            local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
+            local farmHolding = ClientCtx.Combat and ClientCtx.Combat.holdTarget ~= nil
+            if S.lockon.faceTarget and not grounded and not farmHolding then
                 local flat = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
                 if (flat - hrp.Position).Magnitude > 0.3 then
                     hrp.CFrame = CFrame.lookAt(hrp.Position, flat)
@@ -440,7 +522,9 @@ do
             end
             if S.lockon.camLock and cam then
                 local desired = CFrame.lookAt(cam.CFrame.Position, aimPos)
-                cam.CFrame = cam.CFrame:Lerp(desired, math.clamp(tonumber(S.lockon.smooth) or 0.42, 0.08, 1))
+                local smooth = math.clamp(tonumber(S.lockon.smooth) or 0.42, 0.08, 0.99)
+                local alpha = 1 - ((1 - smooth) ^ (math.clamp(tonumber(dt) or (1 / 60), 0.001, 0.1) * 60))
+                cam.CFrame = cam.CFrame:Lerp(desired, alpha)
             end
         end
 
@@ -449,7 +533,7 @@ do
             if not lockHighlight or lockHighlight.Parent ~= target then
                 if lockHighlight then pcall(function() lockHighlight:Destroy() end) end
                 local hl = Instance.new("Highlight")
-                hl.Name = "BeverlyLockHL"
+                hl.Name = "TargetHighlight"
                 hl.FillColor = Color3.fromRGB(251, 191, 36)
                 hl.OutlineColor = Color3.fromRGB(255, 255, 255)
                 hl.FillTransparency = 0.72
@@ -488,11 +572,9 @@ do
         if S.lockon.showBanner then
             local b = ensureBanner()
             b.Enabled = true
-            local hp, maxHp = getMobHP(target)
-            local dist = (hrp and aimPos) and math.floor((aimPos - hrp.Position).Magnitude) or 0
             local lv = target:GetAttribute("MobLevel")
             local lvTxt = lv and ("Lv." .. tostring(lv) .. " ") or ""
-            bannerTitle.Text = ("%s%s · %dm"):format(lvTxt, LockState.targetName, dist)
+            bannerTitle.Text = ("%s%s · %dm"):format(lvTxt, LockState.targetName, LockState.dist or 0)
             if maxHp > 0 then
                 bannerHpFill.Size = UDim2.fromScale(math.clamp(hp / maxHp, 0, 1), 1)
             end
@@ -505,15 +587,20 @@ do
         pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
     end)
 
-    function EldforgeHub.toggleLockOnTarget()
+    function ClientCtx.toggleLockOnTarget()
         S.lockon.enabled = not S.lockon.enabled
+        lastLockScanAt = 0
         if not S.lockon.enabled then
             LockState.target = nil
+            LockState.targetName = "None"
+            LockState.aimPos = nil
+            LockState.dist = 0
+            LockState.hpPct = 0
         else
             LockState.target = pickLockTarget()
         end
-        if EldforgeHub.Toggles.LockEnabled and EldforgeHub.Toggles.LockEnabled.SetValue then
-            pcall(function() EldforgeHub.Toggles.LockEnabled:SetValue(S.lockon.enabled) end)
+        if ClientCtx.Toggles.LockEnabled and ClientCtx.Toggles.LockEnabled.SetValue then
+            pcall(function() ClientCtx.Toggles.LockEnabled:SetValue(S.lockon.enabled) end)
         end
     end
 
@@ -553,8 +640,8 @@ do
                 if firstId and firstId ~= "" then
                     local qu = getAddonRemote("QuickUse")
                     if qu and qu:IsA("RemoteFunction") then
-                        local ok = pcall(function() return qu:InvokeServer("Use", firstId) end)
-                        used = ok
+                        local ok, res = pcall(function() return qu:InvokeServer("Use", firstId) end)
+                        used = ok and (res == true or (type(res) == "table" and (res.Ok == true or res.ok == true or res.Success == true or res.Used == true)))
                     end
                 end
                 if not used then

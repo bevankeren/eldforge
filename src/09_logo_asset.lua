@@ -3,21 +3,21 @@ do
     local branding = {
         asset = "assets/fluffy-logo-ui.png",
         url = "https://raw.githubusercontent.com/bevankeren/eldforge/refs/heads/main/assets/fluffy-logo-ui.png",
-        cache = "FluffyHubLogo-a15c144f340e.png",
+        cache = "ClientBrandLogo-a15c144f340e.png",
         sha256 = "a15c144f340eba24df14393d3f1140db87ff19bd993e118a5974f3134a3d6e6d",
         bytes = 49117,
         state = "UNRESOLVED",
         revision = "native-logo-v2",
     }
     -- Keep the supplied design, pink color and dark background; no AI redrawing.
-    EldforgeHub.Branding = branding
+    ClientCtx.Branding = branding
 
     local function validLogo(data)
         return type(data) == "string" and #data == branding.bytes
             and data:sub(1, 8) == "\137PNG\r\n\26\n"
     end
 
-    function EldforgeHub.resolveBrandLogo()
+    function ClientCtx.resolveBrandLogo()
         if branding.image then return branding.image end
         local register = getcustomasset or getsynasset
         if type(register) ~= "function" then
@@ -81,8 +81,8 @@ do
         return nil -- Leave the library's default icon intact if an executor cannot load images.
     end
 
-    function EldforgeHub.styleBrandLogoImages(image)
-        local library = EldforgeHub.Library
+    function ClientCtx.styleBrandLogoImages(image)
+        local library = ClientCtx.Library
         local gui = library and library.ScreenGui
         if not image or not gui then return end
         for _, object in ipairs(gui:GetDescendants()) do
@@ -92,14 +92,14 @@ do
                 if type(registry) == "table" then registry.ImageColor3 = nil end
                 object.ImageColor3 = Color3.new(1, 1, 1)
                 object.ScaleType = Enum.ScaleType.Fit
-                object:SetAttribute("FluffyBrandLogo", true)
+                object:SetAttribute("ClientBrandLogo", true)
             end
         end
         -- Older cached library builds can silently ignore WindowInfo.Icon. Mount a
         -- native ImageLabel in the real header instead of relying on icon parsing.
         local holder
         for _, object in ipairs(gui:GetDescendants()) do
-            if object:IsA("TextLabel") and object.Text == "Fluffy Hub" then
+            if object:IsA("TextLabel") and object.Text == "Fluffy" then
                 local parent = object.Parent
                 for _ = 1, 4 do
                     if not parent then break end
@@ -111,17 +111,17 @@ do
             end
         end
         if not holder then branding.mountState = "HEADER_NOT_FOUND"; return end
-        local logo = holder:FindFirstChild("FluffyBrandLogo")
+        local logo = holder:FindFirstChild("ClientBrandLogo")
         if not logo then
             logo = Instance.new("ImageLabel")
-            logo.Name = "FluffyBrandLogo"
+            logo.Name = "ClientBrandLogo"
             logo.BackgroundTransparency = 1
             logo.Size = UDim2.fromOffset(30, 30)
             logo.LayoutOrder = -1
             logo.Parent = holder
         end
         logo.Image, logo.ImageColor3, logo.ScaleType = image, Color3.new(1, 1, 1), Enum.ScaleType.Fit
-        logo:SetAttribute("FluffyBrandLogo", true)
+        logo:SetAttribute("ClientBrandLogo", true)
         for _, object in ipairs(holder:GetChildren()) do
             if object ~= logo and (object:IsA("ImageLabel")
                 or (object:IsA("TextLabel") and (object.Text == "F" or object.Text == "FH"))) then
@@ -132,12 +132,12 @@ do
         -- Desktop minimized handles use a TextButton, not ToggleButtonIcon.
         -- Keep its original click/drag behavior and replace only the text artwork.
         for _, object in ipairs(gui:GetDescendants()) do
-            if object:IsA("TextLabel") and object.Text:find("Fluffy Hub", 1, true) == 1 and object.Parent:IsA("TextButton") then
+            if object:IsA("TextLabel") and object.Text:find("Fluffy", 1, true) == 1 and object.Parent:IsA("TextButton") then
                 local button = object.Parent
-                local menuLogo = button:FindFirstChild("FluffyBrandMenuLogo")
+                local menuLogo = button:FindFirstChild("ClientBrandMenuLogo")
                 if not menuLogo then
                     menuLogo = Instance.new("ImageLabel")
-                    menuLogo.Name = "FluffyBrandMenuLogo"
+                    menuLogo.Name = "ClientBrandMenuLogo"
                     menuLogo.BackgroundTransparency = 1
                     menuLogo.Size = UDim2.fromOffset(26, 26)
                     menuLogo.Parent = button
@@ -145,14 +145,14 @@ do
                 menuLogo.AnchorPoint = Vector2.new(0, 0.5)
                 menuLogo.Position = UDim2.new(0, 12, 0.5, 0)
                 menuLogo.Image, menuLogo.ImageColor3, menuLogo.ScaleType = image, Color3.new(1, 1, 1), Enum.ScaleType.Fit
-                menuLogo:SetAttribute("FluffyBrandLogo", true)
+                menuLogo:SetAttribute("ClientBrandLogo", true)
                 for _, label in ipairs(button:GetChildren()) do
                     if label:IsA("TextLabel") then
-                        if label.Text:find("Fluffy Hub", 1, true) == 1 then label.Visible = true; label.TextTransparency = 0 end
-                        if not label:GetAttribute("FluffyLogoTextOffsetApplied") then
+                        if label.Text:find("Fluffy", 1, true) == 1 then label.Visible = true; label.TextTransparency = 0 end
+                        if not label:GetAttribute("ClientLogoTextOffsetApplied") then
                             label.Position = UDim2.new(label.Position.X.Scale, label.Position.X.Offset + 15,
                                 label.Position.Y.Scale, label.Position.Y.Offset)
-                            label:SetAttribute("FluffyLogoTextOffsetApplied", true)
+                            label:SetAttribute("ClientLogoTextOffsetApplied", true)
                         end
                     end
                 end
@@ -160,29 +160,29 @@ do
             end
         end
         -- A registered URI is not proof that Roblox decoded and displayed it.
-        if type(EldforgeHub.regConn) == "function" then
+        if type(ClientCtx.regConn) == "function" then
             local function loaded()
                 if logo.IsLoaded then branding.state = "READY" end
             end
             if branding.watchedImage ~= logo then
                 if branding.loadConnection then branding.loadConnection:Disconnect() end
                 branding.watchedImage = logo
-                branding.loadConnection = EldforgeHub.regConn(logo:GetPropertyChangedSignal("IsLoaded"):Connect(loaded))
+                branding.loadConnection = ClientCtx.regConn(logo:GetPropertyChangedSignal("IsLoaded"):Connect(loaded))
                 if task and type(task.delay) == "function" then
                     local timer = task.delay(8, function()
-                        if type(EldforgeHub.isAliveEpoch) == "function" and not EldforgeHub.isAliveEpoch() then return end
+                        if type(ClientCtx.isAliveEpoch) == "function" and not ClientCtx.isAliveEpoch() then return end
                         if logo.Parent then
                             if logo.IsLoaded then
                                 branding.state = "READY"
                             else
                                 branding.state = "LOAD_FAILED"
-                                if type(EldforgeHub.notify) == "function" then
-                                    EldforgeHub.notify("Logo", "Executor belum berhasil memuat gambar logo.", 5)
+                                if type(ClientCtx.notify) == "function" then
+                                    ClientCtx.notify("Logo", "Executor failed to load logo image.", 5)
                                 end
                             end
                         end
                     end)
-                    if type(EldforgeHub.Threads) == "table" then table.insert(EldforgeHub.Threads, timer) end
+                    if type(ClientCtx.Threads) == "table" then table.insert(ClientCtx.Threads, timer) end
                 end
             end
             loaded()

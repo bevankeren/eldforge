@@ -41,7 +41,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 
-public static class EldforgeLuaVerifier
+public static class LuauBlockVerifier
 {
     public static string Check(string src)
     {
@@ -273,13 +273,13 @@ Add-Type -TypeDefinition $CSharpSource -Language CSharp -ErrorAction SilentlyCon
 
 foreach ($File in $Files) {
     $SrcText = [System.IO.File]::ReadAllText($File.FullName, $Utf8NoBom)
-    $Res = [EldforgeLuaVerifier]::Check($SrcText)
+    $Res = [LuauBlockVerifier]::Check($SrcText)
     if ($Res -ne "OK") {
         throw "Syntax/block error in $($File.Name): $Res"
     }
 }
 
-$BundleRes = [EldforgeLuaVerifier]::Check($Bundle)
+$BundleRes = [LuauBlockVerifier]::Check($Bundle)
 if ($BundleRes -ne "OK") {
     throw "Syntax/block error in bundled main.lua: $BundleRes"
 }
@@ -300,6 +300,6 @@ if (Test-Path $UiPath) {
 if (-not $Quiet) {
     $TotalLines = ($Bundle -split "`n").Count
     $Kb = [Math]::Round($Bundle.Length / 1024.0, 1)
-    Write-Host "[BeverlyHub Eldforge] Built main.lua: $TotalLines lines ($Kb KB) from $($Files.Count) modules | Block check: OK"
-    Write-Host "[BeverlyHub Eldforge] UI metrics: $TabCount tabs | $ToggleCount toggles | $BindMultiCount multi-binds | $DepBoxCount dependency boxes"
+    Write-Host "[Fluffy] Built main.lua: $TotalLines lines ($Kb KB) from $($Files.Count) modules | Block check: OK"
+    Write-Host "[Fluffy] UI metrics: $TabCount tabs | $ToggleCount toggles | $BindMultiCount multi-binds | $DepBoxCount dependency boxes"
 }

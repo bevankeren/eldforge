@@ -1,29 +1,106 @@
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 01 CORE STATE, LOADER, THEMES, GLIDE ENGINE & DATA
+-- FLUFFY — 01 CORE STATE, LOADER, THEMES, GLIDE ENGINE & DATA
 -- ============================================================================
-local PlaceCheck = (game.GameId == 9256885673) or (game.PlaceId == 102667004801396)
-if not PlaceCheck then
-    warn(("[FluffyHub Eldforge] Unexpected GameId/PlaceId (%s / %s); proceeding cautiously."):format(tostring(game.GameId), tostring(game.PlaceId)))
+if not ((game.GameId == 9256885673) or (game.PlaceId == 102667004801396)) then
+    warn(("[Fluffy Eldforge] Unexpected GameId/PlaceId (%s / %s); proceeding cautiously."):format(tostring(game.GameId), tostring(game.PlaceId)))
 end
 
 -- Remove the previous standalone experiment before loading the new full hub.
 do
     local e = type(getgenv)=="function" and getgenv() or _G
-    if type(e.EldforgeParry)=="table" and type(e.EldforgeParry.Unload)=="function" then pcall(function() e.EldforgeParry:Unload() end) end
-    e.EldforgeParry=nil
+    if type(e.ClientTiming)=="table" and type(e.ClientTiming.Unload)=="function" then pcall(function() e.ClientTiming:Unload() end) end
+    e.ClientTiming=nil
 end
--- Unload previous instance cleanly if re-executed
+-- Unload previous instance cleanly if re-executed and sweep orphaned ownership
 do
-    local prev = rawget(_G, "EldforgeHub") or rawget(shared, "EldforgeHub")
-    if type(prev) == "table" and type(prev.Unload) == "function" then
-        pcall(prev.Unload)
-        task.wait(0.1)
+    local e = type(getgenv) == "function" and getgenv() or _G
+    local seenPrev = {}
+    for _, envTbl in ipairs({ e, _G, shared }) do
+        if type(envTbl) == "table" then
+            local prev = rawget(envTbl, "ClientCtx")
+            if type(prev) == "table" and not seenPrev[prev] then
+                seenPrev[prev] = true
+                if type(prev.Unload) == "function" and prev.Unloaded ~= true then
+                    pcall(prev.Unload)
+                    task.wait(0.1)
+                end
+                if prev.Unloaded ~= true then
+                    prev.Unloading = true
+                    prev.Unloaded = true
+                    prev.InstallLocked = true
+                    if type(prev.bumpTaskTokens) == "function" then pcall(prev.bumpTaskTokens) end
+                    for _, th in ipairs(prev.Threads or {}) do pcall(task.cancel, th) end
+                    for _, th in ipairs(prev.PendingTasks or {}) do pcall(task.cancel, th) end
+                    for _, fn in ipairs(prev.Cleanups or {}) do pcall(fn) end
+                    for _, conn in ipairs(prev.Connections or {}) do pcall(function() conn:Disconnect() end) end
+                end
+            end
+        end
+    end
+    local ledger = rawget(_G, "__ClientOwnership")
+    local crashedPrev = (next(seenPrev) == nil)
+    for prev in pairs(seenPrev) do
+        if prev.Unloaded ~= true then crashedPrev = true end
+    end
+    if type(ledger) == "table" and crashedPrev then
+        local setUp = setupvalue or (debug and debug.setupvalue)
+        local getUps = getupvalues or (debug and debug.getupvalues)
+        for _, entry in pairs(ledger.callbacks or {}) do
+            if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") and entry.baseline == true and entry.connection then
+                local okE = pcall(function() entry.connection:Enable() end)
+                local nowEnabled = okE and pcall(function() return entry.connection.Enabled end) and entry.connection.Enabled
+                entry.state = (okE and nowEnabled == true) and "restored" or "restoreConflict"
+            end
+        end
+        if type(setUp) == "function" then
+            for _, entry in pairs(ledger.upvalues or {}) do
+                if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") and entry.fn and entry.idx and entry.orig ~= nil then
+                    local cur = nil
+                    if type(getUps) == "function" then
+                        local okU, ups = pcall(getUps, entry.fn)
+                        if okU and type(ups) == "table" then cur = ups[entry.idx] end
+                    end
+                    if type(cur) == "table" and rawget(cur, "__clientProxy") then
+                        local okS = pcall(setUp, entry.fn, entry.idx, entry.orig)
+                        entry.state = okS and "restored" or "restoreConflict"
+                    elseif cur ~= nil and cur ~= entry.orig then
+                        entry.state = "restoreConflict"
+                    else
+                        entry.state = "restored"
+                    end
+                end
+            end
+        end
+        if type(restorefunction) == "function" then
+            for fn, entry in pairs(ledger.closureHooks or {}) do
+                if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") then
+                    local okR = pcall(restorefunction, fn)
+                    entry.state = okR and "restored" or "restoreConflict"
+                end
+            end
+            for fn, entry in pairs(ledger.extLinks or {}) do
+                if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") then
+                    local okR = pcall(restorefunction, fn)
+                    entry.state = okR and "restored" or "restoreConflict"
+                end
+            end
+            ledger.extLinksByScript = {}
+        end
+        if type(ledger.sprint) == "table" and (ledger.sprint.state == "disabledByThisEpoch" or ledger.sprint.state == "inheritedOwned") then
+            local sp = ledger.sprint
+            if type(sp.mod) == "table" then
+                local conflict = false
+                if sp.ourSprint and sp.mod.GetSprintSpeed ~= sp.ourSprint then conflict = true else sp.mod.GetSprintSpeed = sp.origSprint end
+                if sp.ourWalk and sp.mod.GetWalkSpeed ~= sp.ourWalk then conflict = true else sp.mod.GetWalkSpeed = sp.origWalk end
+                sp.state = conflict and "restoreConflict" or "restored"
+            end
+        end
     end
 end
 
-local EPOCH = ((rawget(_G, "__BeverlyEldforgeEpoch") or 0) + 1)
-_G.__BeverlyEldforgeEpoch = EPOCH
-_G.__EldforgeBootId = type(getthreadidentity) == "function" and getthreadidentity() or -1
+local EPOCH = ((rawget(_G, "__ClientSessionEpoch") or 0) + 1)
+_G.__ClientSessionEpoch = EPOCH
+_G.__ClientBootId = type(getthreadidentity) == "function" and getthreadidentity() or -1
 if type(setthreadidentity) == "function" then
     pcall(setthreadidentity, 8)
 end
@@ -49,102 +126,163 @@ if not LocalPlayer then
     LocalPlayer = Players.LocalPlayer
 end
 
--- Clean orphaned BeverlyLIB / Hub GUIs across CoreGui & PlayerGui
-local function purgeOrphanGuis()
+-- Clean orphaned ClientUI / Hub GUIs across CoreGui & PlayerGui
+do
     local names = {
-        BeverlyParryHud = true,
-        BeverlyEldforgeParry = true,
-        BeverlyRadarGui = true,
-        BeverlyLockBanner = true,
-        BeverlyBossAlert = true,
+        ClientTimingHud = true,
+        ClientTiming = true,
+        ClientRadarGui = true,
+        ClientLockBanner = true,
+        ClientBossAlert = true,
     }
     for _, root in ipairs({ CoreGui, LocalPlayer:FindFirstChild("PlayerGui") }) do
         if root then
             for _, ch in ipairs(root:GetChildren()) do
                 if names[ch.Name] then
                     pcall(function() ch:Destroy() end)
-                elseif ch:IsA("ScreenGui") and (ch:GetAttribute("FluffyHubOwner") == "Eldforge" or ch:GetAttribute("BeverlyHubOwner") == "Eldforge" or ch.Name == "BeverlyLib" or ch.Name == "Obsidian") then
+                elseif ch:IsA("ScreenGui") and (ch:GetAttribute("FluffyOwner") == "Eldforge" or ch:GetAttribute("FluffyOwner") == "Eldforge" or ch.Name == "BeverlyLib" or ch.Name == "Obsidian") then
                     pcall(function() ch:Destroy() end)
                 end
             end
         end
     end
 end
-purgeOrphanGuis()
 
--- Load BeverlyLIB & SaveManager
-local LIB_URL = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/main/Library.lua"
-local SM_URL  = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/main/addons/SaveManager.lua"
+-- Load ClientUI & SaveManager
+local Library, SaveManager
+do
+    local LIB_URL = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/main/Library.lua"
+    local SM_URL  = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/main/addons/SaveManager.lua"
 
-local function safeFetchCode(url, fallbackPath, cacheKey)
-    if cacheKey and type(_G[cacheKey]) == "string" and #_G[cacheKey] > 200 then
-        return _G[cacheKey]
+    local function safeFetchCode(url, fallbackPath, cacheKey)
+        if cacheKey and type(_G[cacheKey]) == "string" and #_G[cacheKey] > 200 then
+            return _G[cacheKey]
+        end
+        local ok, src = pcall(function() return game:HttpGet(url) end)
+        if ok and type(src) == "string" and #src > 200 then
+            if cacheKey then _G[cacheKey] = src end
+            return src
+        end
+        if type(isfile) == "function" and type(readfile) == "function" and fallbackPath and isfile(fallbackPath) then
+            local okF, fsrc = pcall(readfile, fallbackPath)
+            if okF and type(fsrc) == "string" and #fsrc > 200 then
+                if cacheKey then _G[cacheKey] = fsrc end
+                return fsrc
+            end
+        end
+        return nil
     end
-    local ok, src = pcall(function() return game:HttpGet(url) end)
-    if ok and type(src) == "string" and #src > 200 then
-        if cacheKey then _G[cacheKey] = src end
-        return src
-    end
-    if type(isfile) == "function" and type(readfile) == "function" and fallbackPath and isfile(fallbackPath) then
-        local okF, fsrc = pcall(readfile, fallbackPath)
-        if okF and type(fsrc) == "string" and #fsrc > 200 then
-            if cacheKey then _G[cacheKey] = fsrc end
-            return fsrc
+
+    local libSrc = safeFetchCode(LIB_URL, "ClientUI/Library.lua", "__ClientUISrcCache")
+    assert(libSrc, "[Fluffy Eldforge] Failed to load UI Library.lua")
+    Library = loadstring(libSrc)()
+    assert(type(Library) == "table", "[Fluffy Eldforge] UI Library returned invalid table")
+
+    local smSrc = safeFetchCode(SM_URL, "ClientUI/addons/SaveManager.lua", "__ClientSMSrcCache")
+    if smSrc then
+        local okSm, mod = pcall(function() return loadstring(smSrc)() end)
+        if okSm and type(mod) == "table" then
+            SaveManager = mod
         end
     end
-    return nil
 end
 
-local libSrc = safeFetchCode(LIB_URL, "BeverlyLIB/Library.lua", "__BeverlyLIBSrcCache")
-assert(libSrc, "[FluffyHub Eldforge] Failed to load UI Library.lua")
-local Library = loadstring(libSrc)()
-assert(type(Library) == "table", "[FluffyHub Eldforge] UI Library returned invalid table")
-
-local smSrc = safeFetchCode(SM_URL, "BeverlyLIB/addons/SaveManager.lua", "__BeverlySMSrcCache")
-local SaveManager = nil
-if smSrc then
-    local okSm, mod = pcall(function() return loadstring(smSrc)() end)
-    if okSm and type(mod) == "table" then
-        SaveManager = mod
+-- ============================================================================
+-- GLOBAL HUB TABLE, SHARED OWNERSHIP LEDGER & LIFECYCLE MANAGEMENT
+-- ============================================================================
+do
+    local ledger = rawget(_G, "__ClientOwnership")
+    if type(ledger) ~= "table" or ledger.version ~= 1 then
+        ledger = {
+            version = 1,
+            callbacks = {},
+            upvalues = {},
+            extLinks = {},
+            closureHooks = {},
+            sprint = nil,
+            conflicts = {},
+            runtimeMap = {},
+        }
+        _G.__ClientOwnership = ledger
+    else
+        ledger.callbacks = ledger.callbacks or {}
+        ledger.upvalues = ledger.upvalues or {}
+        ledger.extLinks = ledger.extLinks or {}
+        ledger.closureHooks = ledger.closureHooks or {}
+        ledger.conflicts = ledger.conflicts or {}
+        ledger.runtimeMap = ledger.runtimeMap or {}
     end
 end
 
--- ============================================================================
--- GLOBAL HUB TABLE & LIFECYCLE MANAGEMENT
--- ============================================================================
-local EldforgeHub = {
-    Version     = "1.0",
-    Epoch       = EPOCH,
-    Unloaded    = false,
-    Connections = {},
-    Threads     = {},
-    Cleanups    = {},
-    Toggles     = {},
-    Library     = Library,
-    SaveManager = SaveManager,
-    Window      = nil,
+local ClientCtx = {
+    Version       = "1.0",
+    Epoch         = EPOCH,
+    Unloading     = false,
+    Unloaded      = false,
+    InstallLocked = false,
+    Connections   = {},
+    Threads       = {},
+    PendingTasks  = {},
+    TaskTokens    = { bow = 0, holdSkill = 0, acAlert = 0, fishCast = 0, staffCheck = 0, misc = 0 },
+    PhaseInstr    = { buf = {}, head = 0, size = 64, count = 0 },
+    RestoreConflicts = {},
+    Cleanups      = {},
+    Toggles       = {},
+    Library       = Library,
+    SaveManager   = SaveManager,
+    Window        = nil,
 }
-_G.EldforgeHub = EldforgeHub
-shared.EldforgeHub = EldforgeHub
+do
+    local e = type(getgenv) == "function" and getgenv() or _G
+    if type(e) == "table" then e.ClientCtx = ClientCtx end
+end
+_G.ClientCtx = ClientCtx
+shared.ClientCtx = ClientCtx
 
 local function isAliveEpoch()
-    return (not EldforgeHub.Unloaded) and (_G.__BeverlyEldforgeEpoch == EPOCH)
+    return (not ClientCtx.Unloaded) and (not ClientCtx.Unloading) and (_G.__ClientSessionEpoch == EPOCH)
 end
 
 local function regConn(conn)
-    if conn then
-        table.insert(EldforgeHub.Connections, conn)
+    if not conn then return nil end
+    if not isAliveEpoch() or ClientCtx.InstallLocked then
+        pcall(function() conn:Disconnect() end)
+        return nil
     end
+    table.insert(ClientCtx.Connections, conn)
     return conn
 end
 
 local function regCleanup(fn)
     if type(fn) == "function" then
-        table.insert(EldforgeHub.Cleanups, fn)
+        table.insert(ClientCtx.Cleanups, fn)
+    end
+end
+
+local function regTask(handle)
+    if handle == nil then return nil end
+    if not isAliveEpoch() or ClientCtx.InstallLocked then
+        if task and type(task.cancel) == "function" then pcall(task.cancel, handle) end
+        return nil
+    end
+    table.insert(ClientCtx.PendingTasks, handle)
+    return handle
+end
+
+local function bumpTaskTokens(kindOpt)
+    local tokens = ClientCtx.TaskTokens
+    if type(tokens) ~= "table" then return end
+    if type(kindOpt) == "string" and tokens[kindOpt] ~= nil then
+        tokens[kindOpt] = tokens[kindOpt] + 1
+    else
+        for k, v in pairs(tokens) do
+            if type(v) == "number" then tokens[k] = v + 1 end
+        end
     end
 end
 
 local function spawnLoop(name, fn)
+    if not isAliveEpoch() or ClientCtx.InstallLocked then return nil end
     local th = task.spawn(function()
         while isAliveEpoch() do
             local ok, err = pcall(fn)
@@ -155,7 +293,7 @@ local function spawnLoop(name, fn)
             task.wait()
         end
     end)
-    table.insert(EldforgeHub.Threads, th)
+    table.insert(ClientCtx.Threads, th)
     return th
 end
 
@@ -186,9 +324,6 @@ local S = {
         autoRaceSkill  = true,
         autoSpirit     = true,
         autoEquip      = true,
-        skyHeal        = true,
-        healPct        = 35,
-        resumePct      = 80,
         instaKill      = false,
         instaKillMode  = "Hybrid",      -- Hybrid | HP Zero | Void Drop
         instaKillThreshold = 85,
@@ -203,11 +338,11 @@ local S = {
     parry = {
         enabled        = false,
         mode           = "Block & Perfect", -- Block & Perfect | Dodge Only | Block Then Dodge | Smart (Cue+Evade)
-        range          = 26,
+        range          = 32,
         timingOffset   = 0.00,
         reactionDelay  = 0.00,
         holdMs         = 200,
-        recordRange = 100, leadMs = 55, recording = true, learnFromHits = false, hitboxPadding = 1, verticalTolerance = 8,
+        recordRange = 100, leadMs = 55, recording = false, learnFromHits = false, hitboxPadding = 0.5, verticalTolerance = 8,
         smartEvade     = true,
         faceAttacker   = true,
         multiAttacker  = true,
@@ -242,6 +377,7 @@ local S = {
         losCheck       = false,
         ignoreFriends  = true,
         ignoreGuild    = false,
+        ignoreParty    = true,
         showHighlight  = true,
         showReticle    = true,
         showTracer     = false,
@@ -307,6 +443,7 @@ local S = {
         noDashCd       = false,
         noFallDmg      = true,
         acReportGuard  = true,
+        hookExternalLinks = false,
         instantPrompts = false,
         clickTp        = false,
         tpBackOnDeath  = false,
@@ -320,6 +457,7 @@ local S = {
         retreatAction  = "Sky Retreat", -- Sky Retreat | Hearthvale Safe | Server Hop
         staffDetect    = true,
         staffAction    = "Notify",      -- Notify | Sky Hide | Server Hop
+        acAlertGuard   = true,
         webhookEnabled = false,
         webhookUrl     = "",
         webhookEvents  = { Staff = true, Boss = true, Death = true, Drop = false },
@@ -478,11 +616,12 @@ local ELD = {
         { id = "Greyhowl",       name = "Greyhowl",           level = 22, zone = "Fangwood",      x = 1776,  z = 1880 },
         { id = "Centipede Boss", name = "Great Centipede",    level = 30, zone = "Viperstone",    x = -250,  z = 1700 },
         { id = "Bloodmother",    name = "Bloodmother",        level = 33, zone = "Gloomfen",      x = -2040, z = 228 },
-        { id = "Snake",          name = "Hydra",              level = 40, zone = "HydraLair",     x = -1860, z = -640 },
+        { id = "Snake",          name = "Hydra",              level = 40, zone = "HydraLair",     x = -2482, z = -709 },
         { id = "Werebear",       name = "Werebear (WB)",      level = 50, zone = "Fangwood",      x = 1915,  z = 1475 },
         { id = "Dragon",         name = "Magma Dragon (WB)",  level = 50, zone = "Viperstone",    x = -420,  z = 850 },
         { id = "Golem",          name = "Colossus (WB)",      level = 50, zone = "Gloomfen",      x = -1116, z = -1268 },
         { id = "Skeleton King",  name = "Skeleton King (WB)", level = 50, zone = "Bonegrave",     x = -1015, z = -1790 },
+        { id = "Shellbreaker",   name = "Shellbreaker",       level = 50, zone = "HydraLair" },
     },
     PLACES = {
         { name = "Hearthvale",           x = 1800,  z = 200 },
@@ -590,11 +729,16 @@ end
 local function isMobAlive(mob)
     if not mob or not mob.Parent then return false end
     if mob.Name:sub(1, 8) == "Hurtbox_" then return false end
-    if mob:GetAttribute("Died") == true or mob:GetAttribute("AddonBossDead") == true then return false end
+    if mob:GetAttribute("Died") == true
+        or mob:GetAttribute("AddonBossDead") == true
+        or mob:GetAttribute("AddonHPDead") == true
+        or mob:GetAttribute("AddonTrialAlly") == true
+        or mob:GetAttribute("AddonTestAlly") == true
+        or mob:GetAttribute("AddonHPFriendly") == true then return false end
     if isPetModel(mob) then return false end
     -- A client HP-zero attempt is not a server-confirmed kill. Keep the same
     -- farm target while its server death flags/AddonHP/removal are unresolved.
-    local ik = EldforgeHub.InstaKill
+    local ik = ClientCtx.InstaKill
     local pending = ik and ik.pendingHPZero and ik.pendingHPZero[mob]
     if pending then
         local attemptedHum = mob:FindFirstChildOfClass("Humanoid")
@@ -649,6 +793,7 @@ for _, name in ipairs(ELD.MOB_NAMES or {}) do
     local key = normalizeMobType(name)
     if key then mobTypeAliases[key] = key end
 end
+mobTypeAliases["mireape"] = "kingkong"
 for _, boss in ipairs(ELD.BOSSES or {}) do
     local key, label = normalizeMobType(boss.id), normalizeMobType(boss.name)
     local plainLabel = type(boss.name) == "string" and normalizeMobType(boss.name:gsub("%s*%(%s*WB%s*%)%s*$", "")) or nil
@@ -687,19 +832,51 @@ end
 
 local function getAllMobs(maxDist)
     local out = {}
+    local seen = {}
     local myPos = getHRP() and getHRP().Position
-    local mobsFolder = Workspace:FindFirstChild("Mobs")
-    if not mobsFolder then return out end
-    for _, mob in ipairs(mobsFolder:GetChildren()) do
-        if mob:IsA("Model") and isMobAlive(mob) then
-            local p = getModelPos(mob)
-            if p then
-                local d = myPos and (p - myPos).Magnitude or 0
-                if not maxDist or d <= maxDist then
-                    table.insert(out, mob)
+    local function pushMob(mob)
+        if not mob or not mob:IsA("Model") or seen[mob] or not isMobAlive(mob) then return end
+        local p = getModelPos(mob)
+        if p then
+            local d = myPos and (p - myPos).Magnitude or 0
+            if not maxDist or d <= maxDist then
+                seen[mob] = true
+                table.insert(out, mob)
+            end
+        end
+    end
+    local mobsFolder = nil
+    if Workspace then
+        mobsFolder = Workspace:FindFirstChild("Mobs")
+        if mobsFolder then
+            for _, mob in ipairs(mobsFolder:GetChildren()) do
+                pushMob(mob)
+            end
+        end
+        local trialsFolder = Workspace:FindFirstChild("EldforgeAddonsTrials")
+        if trialsFolder then
+            for _, desc in ipairs(trialsFolder:GetDescendants()) do
+                if desc:IsA("Model") and (desc:GetAttribute("AddonBoss") == true or desc:GetAttribute("NPC") == true) then
+                    pushMob(desc)
                 end
             end
         end
+        local titan = Workspace:FindFirstChild("BeastforgeTitan")
+        if titan then
+            pushMob(titan)
+        end
+    end
+    if CollectionService then
+        pcall(function()
+            for _, tag in ipairs({ "WorldBossBar", "AddonBoss" }) do
+                for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+                    local m = inst:IsA("Model") and inst or inst:FindFirstAncestorOfClass("Model")
+                    if m and (not mobsFolder or m.Parent ~= mobsFolder) then
+                        pushMob(m)
+                    end
+                end
+            end
+        end)
     end
     return out
 end
@@ -783,13 +960,75 @@ local function getEquippedToolInfo()
     return nil, nil
 end
 
+local function getWeaponStats()
+    if _cacheMods.WeaponStats ~= nil then return _cacheMods.WeaponStats or nil end
+    local rs = ReplicatedStorage and ReplicatedStorage:FindFirstChild("RojoShared")
+    local wsMod = rs and rs:FindFirstChild("WeaponStats")
+    if wsMod then
+        local ok, ws = pcall(require, wsMod)
+        _cacheMods.WeaponStats = (ok and type(ws) == "table") and ws or false
+    else
+        _cacheMods.WeaponStats = false
+    end
+    return _cacheMods.WeaponStats or nil
+end
+
+local function getGameDataModule()
+    if _cacheMods.GameData ~= nil then return _cacheMods.GameData or nil end
+    local mods = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Modules")
+    local shared = mods and mods:FindFirstChild("Shared")
+    local gdMod = shared and shared:FindFirstChild("GameData")
+    if gdMod then
+        local ok, gd = pcall(require, gdMod)
+        _cacheMods.GameData = (ok and type(gd) == "table") and gd or false
+    else
+        _cacheMods.GameData = false
+    end
+    return _cacheMods.GameData or nil
+end
+
 local function getWeaponCategory(uid)
-    uid = tostring(uid or ""):lower()
-    if uid == "" then return "None" end
-    if uid:find("bow") or uid:find("crossbow") then return "Bow" end
-    if uid:find("staff") or uid:find("scepter") or uid:find("wand") or uid:find("tome") then return "Staff" end
-    if uid:find("magnum") or uid:find("gun") or uid:find("pistol") or uid:find("rifle") or uid:find("musket") then return "Gun" end
-    if uid:find("fist") or uid:find("gauntlet") or uid:find("cestus") or uid:find("claw") or uid == "brawler" then return "Brawler" end
+    local rawUid = tostring(uid or "")
+    local lowUid = rawUid:lower()
+    if lowUid == "" then return "None" end
+    local ws = getWeaponStats()
+    if ws then
+        local fam = type(ws.FAMILY_OF) == "table" and (ws.FAMILY_OF[rawUid] or ws.FAMILY_OF[lowUid]) or nil
+        if not fam and type(ws.Family) == "function" then
+            local itemTbl = nil
+            local gd = getGameDataModule()
+            if gd and type(gd.func) == "table" and type(gd.func.get) == "function" then
+                local okI, resI = pcall(gd.func.get, rawUid)
+                if okI and type(resI) == "table" then
+                    itemTbl = resI
+                end
+            end
+            local okF, resF
+            if itemTbl then
+                okF, resF = pcall(ws.Family, itemTbl, rawUid)
+            else
+                okF, resF = pcall(ws.Family, nil, rawUid)
+            end
+            if okF and type(resF) == "string" and resF ~= "" then
+                fam = resF
+            else
+                local okF2, resF2 = pcall(ws.Family, rawUid)
+                if okF2 and type(resF2) == "string" and resF2 ~= "" then fam = resF2 end
+            end
+        end
+        if type(fam) == "string" and fam ~= "" then
+            local fl = fam:lower()
+            if fl == "bow" then return "Bow" end
+            if fl == "staff" then return "Staff" end
+            if fl == "gun" then return "Gun" end
+            if fl == "fist" or fl == "brawler" or fl == "gauntlet" then return "Brawler" end
+            if fl == "sword" or fl == "dagger" or fl == "blade" or fl == "axe" or fl == "spear" or fl == "greatsword" or fl == "katana" or fl == "dualsword" or fl == "dual_sword" then return "Melee" end
+        end
+    end
+    if lowUid:find("bow") or lowUid:find("crossbow") then return "Bow" end
+    if lowUid:find("staff") or lowUid:find("scepter") or lowUid:find("wand") or lowUid:find("tome") then return "Staff" end
+    if lowUid:find("magnum") or lowUid:find("gun") or lowUid:find("pistol") or lowUid:find("rifle") or lowUid:find("musket") then return "Gun" end
+    if lowUid:find("fist") or lowUid:find("gauntlet") or lowUid:find("cestus") or lowUid:find("claw") or lowUid:find("knuckle") or lowUid:find("handwrap") or lowUid:find("basher") or lowUid == "brawler" then return "Brawler" end
     return "Melee"
 end
 
@@ -816,10 +1055,90 @@ local function findGroundY(x, z, startY)
     return 45
 end
 
+-- ============================================================================
+-- BOSS WORLD POSITION RESOLVER
+-- The static BOSSES table drifts from the real spawner data. Resolve from a
+-- live model first, then Workspace.Spawners.WildPoints, then the static XZ.
+-- ============================================================================
+local _bossSpawnCache, _bossSpawnCacheAt = nil, 0
+local function getBossSpawnCache()
+    local now = os.clock()
+    if _bossSpawnCache and (now - _bossSpawnCacheAt) < 5 then return _bossSpawnCache end
+    local cache = {}
+    local spawners = Workspace:FindFirstChild("Spawners")
+    local wild = spawners and spawners:FindFirstChild("WildPoints")
+    if wild then
+        for _, region in ipairs(wild:GetChildren()) do
+            for _, point in ipairs(region:GetChildren()) do
+                local mob = point:GetAttribute("Mob")
+                local key = type(mob) == "string" and normalizeMobType(mob) or nil
+                if key and point:IsA("BasePart") then
+                    key = mobTypeAliases[key] or key
+                    local list = cache[key]
+                    if not list then list = {}; cache[key] = list end
+                    table.insert(list, {
+                        pos = point.Position,
+                        respawn = tonumber(point:GetAttribute("Respawn")) or 0,
+                        region = tostring(point:GetAttribute("Region") or region.Name),
+                        boss = point:GetAttribute("Boss") == true,
+                    })
+                end
+            end
+        end
+    end
+    _bossSpawnCache, _bossSpawnCacheAt = cache, now
+    return cache
+end
+
+local function bossIdentityKeys(boss)
+    local keys = {}
+    for _, value in ipairs({ boss.id, boss.name }) do
+        local key = normalizeMobType(value)
+        if key then keys[mobTypeAliases[key] or key] = true end
+    end
+    if type(boss.name) == "string" then
+        local plain = normalizeMobType((boss.name:gsub("%s*%(.-%)%s*$", "")))
+        if plain then keys[mobTypeAliases[plain] or plain] = true end
+    end
+    return keys
+end
+
+local function getBossWorldPos(boss, requireLive)
+    if type(boss) ~= "table" then return nil end
+    local myPos = getHRP() and getHRP().Position
+    local bestLive, bestLiveD = nil, math.huge
+    for _, mob in ipairs(getAllMobs(nil)) do
+        if matchesMobType(mob, boss.id) or matchesMobType(mob, boss.name) then
+            local pos = getModelPos(mob)
+            local dist = (pos and myPos) and (pos - myPos).Magnitude or 0
+            if pos and dist < bestLiveD then bestLiveD, bestLive = dist, pos end
+        end
+    end
+    if bestLive then return bestLive, true, bestLiveD end
+    if requireLive then return nil end
+
+    local cache = getBossSpawnCache()
+    local bestSpawn, bestSpawnD, bestEntry = nil, math.huge, nil
+    for key in pairs(bossIdentityKeys(boss)) do
+        for _, entry in ipairs(cache[key] or {}) do
+            local dist = myPos and (entry.pos - myPos).Magnitude or 0
+            if dist < bestSpawnD then bestSpawnD, bestSpawn, bestEntry = dist, entry.pos, entry end
+        end
+    end
+    if bestSpawn then return bestSpawn, false, bestSpawnD, bestEntry end
+
+    if tonumber(boss.x) and tonumber(boss.z) then
+        local x, z = tonumber(boss.x), tonumber(boss.z)
+        local pos = Vector3.new(x, findGroundY(x, z, 550), z)
+        return pos, false, myPos and (pos - myPos).Magnitude or 0, nil
+    end
+    return nil
+end
+
 local _moveToken, _moveActive = 0, false
 local _nativeHum = nil
 local _nativeGate = { untilTime = 0, blocked = false, events = {} }
-EldforgeHub.GroundedMovementSafety = _nativeGate
+ClientCtx.GroundedMovementSafety = _nativeGate
 local function isGroundedMovement()
     return S.ui and S.ui.groundedMovement == true
 end
@@ -837,10 +1156,66 @@ end
 local _movementCharacter = getChar()
 local _physicsOwners, _physicsBaselines = {}, {}
 local _noclipOwners, _noclipBaselines = {}, {}
+local _noclipParts, _noclipPartsChar, _noclipPartConns = {}, nil, {}
+
+local function disconnectNoclipPartConns()
+    for _, conn in ipairs(_noclipPartConns) do
+        pcall(function() conn:Disconnect() end)
+    end
+    _noclipPartConns = {}
+    _noclipParts = {}
+    _noclipPartsChar = nil
+end
+
+local function ensureNoclipParts(char)
+    if not char then
+        disconnectNoclipPartConns()
+        return _noclipParts
+    end
+    if _noclipPartsChar == char then return _noclipParts end
+    disconnectNoclipPartConns()
+    _noclipPartsChar = char
+    local parts = {}
+    if type(char.GetDescendants) == "function" then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                parts[#parts + 1] = part
+            end
+        end
+    end
+    _noclipParts = parts
+    if char.DescendantAdded and type(char.DescendantAdded.Connect) == "function" then
+        _noclipPartConns[#_noclipPartConns + 1] = char.DescendantAdded:Connect(function(inst)
+            if _noclipPartsChar ~= char then return end
+            if inst:IsA("BasePart") then
+                _noclipParts[#_noclipParts + 1] = inst
+                if next(_noclipOwners) ~= nil then
+                    if _noclipBaselines[inst] == nil then
+                        _noclipBaselines[inst] = inst.CanCollide
+                    end
+                    inst.CanCollide = false
+                end
+            end
+        end)
+    end
+    if char.DescendantRemoving and type(char.DescendantRemoving.Connect) == "function" then
+        _noclipPartConns[#_noclipPartConns + 1] = char.DescendantRemoving:Connect(function(inst)
+            if _noclipPartsChar ~= char then return end
+            for i = #_noclipParts, 1, -1 do
+                if _noclipParts[i] == inst then
+                    table.remove(_noclipParts, i)
+                    break
+                end
+            end
+            _noclipBaselines[inst] = nil
+        end)
+    end
+    return _noclipParts
+end
 
 local function clearMovementOwners()
     stopNativeMovement()
-    if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CHARACTER_OR_UNLOAD" end
+    if ClientCtx.MovementStatus then ClientCtx.MovementStatus.active=false; ClientCtx.MovementStatus.reason="CHARACTER_OR_UNLOAD" end
     _moveToken = _moveToken + 1
     _moveActive = false
     for hum, state in pairs(_physicsBaselines) do
@@ -851,6 +1226,7 @@ local function clearMovementOwners()
     end
     _physicsOwners, _physicsBaselines = {}, {}
     _noclipOwners, _noclipBaselines = {}, {}
+    disconnectNoclipPartConns()
 end
 
 local function syncMovementCharacter()
@@ -908,6 +1284,9 @@ local function setNoclipOwner(owner, on)
         if not char or not isAliveEpoch() then return false end
         _noclipOwners[owner] = true
     else
+        if _noclipOwners[owner] == nil and next(_noclipBaselines) == nil then
+            return true
+        end
         _noclipOwners[owner] = nil
     end
     if next(_noclipOwners) == nil then
@@ -916,12 +1295,16 @@ local function setNoclipOwner(owner, on)
         end
         _noclipBaselines = {}
     elseif char then
-        for _, part in ipairs(char:GetDescendants()) do
-            if part:IsA("BasePart") then
+        local parts = ensureNoclipParts(char)
+        for i = 1, #parts do
+            local part = parts[i]
+            if part and part.Parent then
                 if _noclipBaselines[part] == nil then
                     _noclipBaselines[part] = part.CanCollide
                 end
-                part.CanCollide = false
+                if part.CanCollide then
+                    part.CanCollide = false
+                end
             end
         end
     end
@@ -936,8 +1319,20 @@ local function refreshMovementOwners()
     for hum, state in pairs(_physicsBaselines) do
         if hum.Parent and next(state.owners) ~= nil then hum.PlatformStand = true end
     end
-    local owner = next(_noclipOwners)
-    if owner then setNoclipOwner(owner, true) end
+    if next(_noclipOwners) ~= nil then
+        local parts = ensureNoclipParts(char)
+        for i = 1, #parts do
+            local part = parts[i]
+            if part and part.Parent then
+                if _noclipBaselines[part] == nil then
+                    _noclipBaselines[part] = part.CanCollide
+                end
+                if part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
 end
 if RunService.PreSimulation then
     regConn(RunService.PreSimulation:Connect(refreshMovementOwners))
@@ -950,7 +1345,7 @@ end
 
 local function cancelMove()
     stopNativeMovement()
-    if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false; EldforgeHub.MovementStatus.reason="CANCELLED" end
+    if ClientCtx.MovementStatus then ClientCtx.MovementStatus.active=false; ClientCtx.MovementStatus.reason="CANCELLED" end
     _moveToken = _moveToken + 1
     _moveActive = false
     setPhysicsHold("Glide", false)
@@ -997,6 +1392,9 @@ end
 -- The fallback is retained for old fixtures/configs that do not opt into physics travel.
 local function applyMovementStep(root, targetCF, dt, speed)
     local nextCF = stepMovementCF(root.CFrame, targetCF, dt, speed)
+    if ClientCtx and type(ClientCtx.recordHubCommand) == "function" then
+        ClientCtx.recordHubCommand("applyMovementStep", root.Position, nextCF.Position)
+    end
     if S.ui and S.ui.physicsMovement then
         local stepDt = tonumber(dt) or 0
         if stepDt ~= stepDt then stepDt = 0 end
@@ -1015,6 +1413,9 @@ local function snapCFrame(cf)
     local char = getChar()
     local hrp = getHRP(char)
     if not hrp then return false end
+    if ClientCtx and type(ClientCtx.recordHubCommand) == "function" then
+        ClientCtx.recordHubCommand("snapCFrame", hrp.Position, cf.Position)
+    end
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
     hrp.CFrame = cf
@@ -1023,35 +1424,139 @@ end
 
 -- Guarded long travel follows sampled world surfaces instead of tunnelling through
 -- hills on a single ascending chord. This is real geometry, not a grounded flag.
-local function getSurfaceTransitLeg(currentCF, targetCF)
-    local rp = RaycastParams.new()
-    rp.FilterType = Enum.RaycastFilterType.Exclude
-    rp.FilterDescendantsInstances = { getChar() }
-    rp.RespectCanCollide = true
+local _surfaceRayParams = nil
+local function getSurfaceTransitLeg(currentCF, targetCF, opts)
     local delta = targetCF.Position - currentCF.Position
     local flat = Vector3.new(delta.X, 0, delta.Z)
     if flat.Magnitude <= 32 then return { cf = targetCF, surface = false, final = true } end
-    local point = currentCF.Position + flat.Unit * 32
-    local top = math.max(currentCF.Position.Y, targetCF.Position.Y) + 384
-    local hit = Workspace:Raycast(Vector3.new(point.X, top, point.Z), Vector3.new(0, -1200, 0), rp)
-    if not hit or hit.Normal.Y < 0.5 then return nil end
+    local rp = _surfaceRayParams
+    if not rp then
+        rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.RespectCanCollide = true
+        rp.IgnoreWater = true
+        _surfaceRayParams = rp
+    end
+    rp.IgnoreWater = true
+    rp.FilterDescendantsInstances = { getChar() }
+    local unitFlat = flat.Unit
+    local curY = currentCF.Position.Y
+    local highTop = math.max(curY, targetCF.Position.Y) + 384
+    local localTop = curY + 28
+
+    local function isWalkableHit(h, minNY)
+        if not h then return false end
+        if h.Normal and h.Normal.Y < (minNY or 0.5) then return false end
+        if Enum and Enum.Material and h.Material == Enum.Material.Water then return false end
+        return true
+    end
+
+    -- Probe near current elevation first so roofs/overhangs/caves above the character
+    -- don't force an unnecessary sky-high CLIFF_RISE when walkable ground exists below.
+    local function probeSolidGround(x, z, minNY)
+        local hLocal = Workspace:Raycast(Vector3.new(x, localTop, z), Vector3.new(0, -420, 0), rp)
+        if isWalkableHit(hLocal, minNY) then
+            return hLocal
+        end
+        local hHigh = Workspace:Raycast(Vector3.new(x, highTop, z), Vector3.new(0, -1200, 0), rp)
+        if isWalkableHit(hHigh, minNY) then
+            return hHigh
+        end
+        return nil
+    end
+
     local hum, root = getHum(), getHRP()
     local clearance = hum and root and (hum.HipHeight + root.Size.Y * 0.5) or 3
     clearance = math.clamp(clearance, 2.5, 5)
+
+    local point = currentCF.Position + unitFlat * 32
+    local hit = probeSolidGround(point.X, point.Z, 0.5)
+    local stepDir = unitFlat
+    local isDetour = false
+
+    -- If straight ahead is open sea/void (no solid seabed/ground), fan-out reroute
+    -- along solid coastline instead of hovering over water via DIRECT_NO_SURFACE.
+    if not hit then
+        local prefSign = (type(opts) == "table" and opts.detourSign) or 0
+        local angles = (prefSign < 0)
+            and { -25, 25, -50, 50, -75, 75, -100, 100, -125, 125 }
+            or  { 25, -25, 50, -50, 75, -75, 100, -100, 125, -125 }
+        local bestScore, bestHit, bestPt, bestDir, bestSign = math.huge, nil, nil, nil, 0
+        for _, deg in ipairs(angles) do
+            local rad = math.rad(deg)
+            local c, s = math.cos(rad), math.sin(rad)
+            local candDir = Vector3.new(unitFlat.X * c - unitFlat.Z * s, 0, unitFlat.X * s + unitFlat.Z * c)
+            local candPt = currentCF.Position + candDir * 32
+            local candHit = probeSolidGround(candPt.X, candPt.Z, 0.5)
+            if candHit then
+                local candPos = Vector3.new(candPt.X, candHit.Position.Y + clearance, candPt.Z)
+                local distGoal = (Vector3.new(targetCF.Position.X, candPos.Y, targetCF.Position.Z) - candPos).Magnitude
+                -- Prefer directions that also keep solid ground 64 studs ahead (avoid dead-end piers)
+                local farPt = currentCF.Position + candDir * 64
+                local farHit = probeSolidGround(farPt.X, farPt.Z, 0.45)
+                local penalty = math.abs(deg) * 0.35 + (farHit and 0 or 28)
+                local sign = deg >= 0 and 1 or -1
+                if prefSign ~= 0 and sign ~= prefSign then
+                    penalty = penalty + 18
+                end
+                local score = distGoal + penalty
+                if score < bestScore then
+                    bestScore, bestHit, bestPt, bestDir, bestSign = score, candHit, candPt, candDir, sign
+                end
+            end
+        end
+        if not bestHit then return nil end
+        hit, point, stepDir, isDetour = bestHit, bestPt, bestDir, true
+        if type(opts) == "table" then opts.detourSign = bestSign end
+    end
+
     local y = hit.Position.Y + clearance
+    -- Sample midpoint surface to avoid clipping horizontally through ridges/hills between legs.
+    local mid = currentCF.Position + stepDir * 16
+    local midHit = probeSolidGround(mid.X, mid.Z, 0.35)
+    if midHit then
+        local midY = midHit.Position.Y + clearance
+        if midY > y + 2 then
+            y = midY
+        end
+    end
     -- Cliffs rise vertically in clear near-side space before moving over the edge.
     -- Both legs still pass through stepMovementCF, so no coordinate jump is added.
-    if y > currentCF.Position.Y + 10 then
-        point = Vector3.new(currentCF.Position.X, y + 2, currentCF.Position.Z)
-        return { cf = CFrame.lookAt(point, point + flat.Unit), surface = false, rise = true }
+    local allowRise = not (type(opts) == "table" and opts.skipRise)
+    if allowRise and y > curY + 10 then
+        local risePt = Vector3.new(currentCF.Position.X, y + 2, currentCF.Position.Z)
+        return { cf = CFrame.lookAt(risePt, risePt + stepDir), surface = false, rise = true, detour = isDetour }
     end
     point = Vector3.new(point.X, y, point.Z)
-    return { cf = CFrame.lookAt(point, point + flat.Unit), surface = true }
+    return { cf = CFrame.lookAt(point, point + stepDir), surface = true, detour = isDetour }
 end
 -- END SURFACE TRANSIT PLANNER
 
 local transitProfiles, transitProfileOrder = {}, {}
-EldforgeHub.TransitGuardProfiles = transitProfiles
+local _globalTransitSpeedCap = nil
+local _airborneSince = nil
+ClientCtx.TransitGuardProfiles = transitProfiles
+ClientCtx.resetTransitSpeedCap = function()
+    _globalTransitSpeedCap = nil
+    _airborneSince = nil
+end
+
+local _sprintCtrlCached = nil
+local function getNativeSprintController()
+    if _sprintCtrlCached ~= nil then return _sprintCtrlCached or nil end
+    if ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+        local ok, sc = pcall(function()
+            return require(ReplicatedStorage.Modules.Client.Controllers.SprintController)
+        end)
+        if ok and type(sc) == "table" and type(sc.ChangeState) == "function" then
+            _sprintCtrlCached = sc
+            return sc
+        end
+    end
+    _sprintCtrlCached = false
+    return nil
+end
+
 -- Native travel: normal collisions, game-owned speed, real pathfinding and jumping.
 -- No position/velocity writes, spoofed attributes, or report suppression are needed.
 local function moveGroundedToCFrame(targetCF, stillWanted)
@@ -1061,8 +1566,15 @@ local function moveGroundedToCFrame(targetCF, stillWanted)
     if not char or not root or not hum or hum.Health <= 0 then return false end
     local tok, started = _moveToken, os.clock()
     _moveActive, _nativeHum = true, hum
+    local sprintCtrl = getNativeSprintController()
+    local prevSprint = nil
+    if sprintCtrl then
+        local okS, curS = pcall(function() return sprintCtrl.IsSprinting and sprintCtrl.IsSprinting() or false end)
+        prevSprint = okS and curS or false
+        pcall(sprintCtrl.ChangeState, true)
+    end
     local status = { active = true, route = "GROUNDED_PATH", corrections = 0, paths = 0 }
-    EldforgeHub.MovementStatus = status
+    ClientCtx.MovementStatus = status
     local goal = targetCF.Position
     local function valid()
         return tok == _moveToken and isAliveEpoch() and isGroundedMovement()
@@ -1071,10 +1583,13 @@ local function moveGroundedToCFrame(targetCF, stillWanted)
     end
     local function finish(reason, success)
         status.active, status.reason = false, reason
+        if sprintCtrl and prevSprint ~= nil then
+            pcall(sprintCtrl.ChangeState, prevSprint)
+        end
         if tok == _moveToken then
             _moveActive = false
             stopNativeMovement()
-            if not success then _nativeGate.untilTime = os.clock() + 2 end
+            if not success and reason ~= "CANCELLED" then _nativeGate.untilTime = os.clock() + 2 end
         end
         return success == true and tok == _moveToken and isAliveEpoch()
     end
@@ -1088,14 +1603,67 @@ local function moveGroundedToCFrame(targetCF, stillWanted)
         if near(root.Position, goal) then return finish("ARRIVED", true) end
         local delta = goal-root.Position
         local segment = delta.Magnitude > 96 and root.Position+delta.Unit*96 or goal
-        local path
-        local ok, err = pcall(function()
-            path = game:GetService("PathfindingService"):CreatePath({
-                AgentRadius = 2.5, AgentHeight = 6, AgentCanJump = true, WaypointSpacing = 4,
-            })
-            path:ComputeAsync(root.Position, segment)
-        end)
+        local function snapSegmentToTerrain(pt)
+            if not (Workspace and type(Workspace.Raycast) == "function" and RaycastParams) then
+                return pt, true
+            end
+            local rp = _surfaceRayParams
+            if not rp then
+                rp = RaycastParams.new()
+                rp.FilterType = Enum.RaycastFilterType.Exclude
+                rp.RespectCanCollide = true
+                _surfaceRayParams = rp
+            end
+            rp.FilterDescendantsInstances = { char }
+            local topY = math.max(root.Position.Y, goal.Y) + 220
+            local segHit = Workspace:Raycast(Vector3.new(pt.X, topY, pt.Z), Vector3.new(0, -1000, 0), rp)
+            if segHit then
+                return Vector3.new(pt.X, segHit.Position.Y + 2.5, pt.Z), (segHit.Normal == nil or segHit.Normal.Y >= 0.45)
+            end
+            return pt, false
+        end
+        if delta.Magnitude > 96 then
+            segment = snapSegmentToTerrain(segment)
+        end
+        local function computeSegmentPath(destPos)
+            local p
+            local okP, errP = pcall(function()
+                p = game:GetService("PathfindingService"):CreatePath({
+                    AgentRadius = 2.5, AgentHeight = 6, AgentCanJump = true, WaypointSpacing = 4,
+                })
+                p:ComputeAsync(root.Position, destPos)
+            end)
+            return okP, errP, p
+        end
+        local ok, err, path = computeSegmentPath(segment)
         if not valid() then return finish("CANCELLED", false) end
+        -- On long outdoor routes, if the straight-line 96-stud point lands on a cliff/house/obstacle,
+        -- try bounded shorter/angled fan-out waypoints around it before failing with NO_PATH.
+        if (not ok or path.Status ~= Enum.PathStatus.Success) and delta.Magnitude > 96
+            and Workspace and type(Workspace.Raycast) == "function" then
+            local flatDir = Vector3.new(delta.X, 0, delta.Z)
+            if flatDir.Magnitude > 0.1 then
+                local unitF = flatDir.Unit
+                local fanOffsets = {
+                    { 64, 0 }, { 64, 35 }, { 64, -35 }, { 48, 65 }, { 48, -65 },
+                }
+                for _, spec in ipairs(fanOffsets) do
+                    if not valid() then return finish("CANCELLED", false) end
+                    local rad = math.rad(spec[2])
+                    local c, s = math.cos(rad), math.sin(rad)
+                    local dir = Vector3.new(unitF.X * c - unitF.Z * s, 0, unitF.X * s + unitF.Z * c)
+                    local cand, walkable = snapSegmentToTerrain(root.Position + dir * spec[1])
+                    if walkable then
+                        local okF, errF, pathF = computeSegmentPath(cand)
+                        if not valid() then return finish("CANCELLED", false) end
+                        if okF and pathF and pathF.Status == Enum.PathStatus.Success then
+                            ok, err, path, segment = okF, errF, pathF, cand
+                            break
+                        end
+                    end
+                end
+            end
+        end
         if not ok or path.Status ~= Enum.PathStatus.Success then
             status.error = not ok and tostring(err) or tostring(path.Status)
             return finish("NO_PATH", false)
@@ -1152,8 +1720,8 @@ end
 
 local function moveToCFrame(targetCF, forceInstant, stillWanted)
     if typeof(targetCF) ~= "CFrame" then return false end
-    if type(EldforgeHub.releaseFallExemption) == "function" then
-        EldforgeHub.releaseFallExemption()
+    if type(ClientCtx.releaseFallExemption) == "function" then
+        ClientCtx.releaseFallExemption()
     end
     local char = getChar()
     local hrp = getHRP(char)
@@ -1171,6 +1739,9 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
     local tok = _moveToken
     local speed = math.clamp(tonumber(S.ui.glideSpeed) or 145, 45, 420)
     local moveHum = hum
+    local startedGrounded = (not hum.PlatformStand)
+        and (not Enum or not Enum.Material or hum.FloorMaterial ~= Enum.Material.Air)
+    if startedGrounded then _airborneSince = nil end
     if not setPhysicsHold("Glide", true) or not setNoclipOwner("Glide", true) then
         setPhysicsHold("Glide", false)
         setNoclipOwner("Glide", false)
@@ -1179,9 +1750,12 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
     _moveActive = true
     local completed = false
     local lastT = os.clock()
+    if not _airborneSince then _airborneSince = lastT end
     local lastCommandedCF, stableArrivalAt = nil, nil
     local surfaceTravel = S.farm and S.farm.movementGuard and (targetCF.Position - hrp.Position).Magnitude > 80
     local transitLeg, lastSurfacePause = nil, os.clock()
+    local transitOpts = { detourSign = 0, skipRise = false }
+    local consecutiveRises = 0
     local profileKey = string.format("%.0f:%.0f:%.0f", targetCF.Position.X / 32, targetCF.Position.Y / 32, targetCF.Position.Z / 32)
     local profile = surfaceTravel and transitProfiles[profileKey] or nil
     if surfaceTravel and not profile then
@@ -1191,19 +1765,27 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
         if #transitProfileOrder > 16 then transitProfiles[table.remove(transitProfileOrder, 1)] = nil end
     end
     if profile and profile.speedCap then speed = math.min(speed, profile.speedCap) end
-    EldforgeHub.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0, largeCorrections=0, maxExternalDisplacement=0, surfaceLegs=0, groundedPauses=0, effectiveSpeed=speed}
+    if surfaceTravel and _globalTransitSpeedCap then speed = math.min(speed, _globalTransitSpeedCap) end
+    local lastWantedCheck = os.clock()
+    local lastTouchdownProbe = 0
+    ClientCtx.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0, largeCorrections=0, maxExternalDisplacement=0, surfaceLegs=0, groundedPauses=0, effectiveSpeed=speed, globalSpeedCap=_globalTransitSpeedCap}
 
     while isAliveEpoch() and tok == _moveToken do
         char = getChar()
         hrp = getHRP(char)
         hum = getHum(char)
         if not hrp or not hum or hum ~= moveHum or hum.Health <= 0 then break end
+        local now = os.clock()
+        if not _airborneSince then _airborneSince = now end
+        if stillWanted and (now - lastWantedCheck) >= 0.2 then
+            lastWantedCheck = now
+            if not stillWanted() then break end
+        end
         setPhysicsHold("Glide", true)
         setNoclipOwner("Glide", true)
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
 
-        local now = os.clock()
         local dt = now - lastT
         lastT = now
 
@@ -1211,23 +1793,39 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
         local rem = diff.Magnitude
         if lastCommandedCF then
             local correction=(hrp.Position-lastCommandedCF.Position).Magnitude
-            EldforgeHub.MovementStatus.maxExternalDisplacement = math.max(EldforgeHub.MovementStatus.maxExternalDisplacement, correction)
+            ClientCtx.MovementStatus.maxExternalDisplacement = math.max(ClientCtx.MovementStatus.maxExternalDisplacement, correction)
             if correction > 8 then
-                EldforgeHub.MovementStatus.largeCorrections = EldforgeHub.MovementStatus.largeCorrections + 1
+                ClientCtx.MovementStatus.largeCorrections = ClientCtx.MovementStatus.largeCorrections + 1
                 if profile then
                     profile.corrections = profile.corrections + 1
                     local minimum = math.clamp(tonumber(hum.WalkSpeed) or 16, 16, 48)
-                    profile.speedCap = math.max(minimum, speed * 0.5)
-                    speed = math.min(speed, profile.speedCap)
-                    EldforgeHub.MovementStatus.effectiveSpeed = speed
-                    EldforgeHub.MovementStatus.adaptation = "CORRECTION_SPEED_BACKOFF"
+                    local globalFloor = math.min(55, math.clamp(tonumber(S.ui.glideSpeed) or 55, 45, 420))
+                    local newCap = math.max(minimum, globalFloor, speed * 0.5)
+                    profile.speedCap = newCap
+                    _globalTransitSpeedCap = math.min(_globalTransitSpeedCap or math.huge, newCap)
+                    speed = math.min(speed, newCap)
+                    ClientCtx.MovementStatus.effectiveSpeed = speed
+                    ClientCtx.MovementStatus.globalSpeedCap = _globalTransitSpeedCap
+                    ClientCtx.MovementStatus.adaptation = "CORRECTION_SPEED_BACKOFF"
                 end
             end
             if correction>0.5 then
-                EldforgeHub.MovementStatus.corrections=EldforgeHub.MovementStatus.corrections+1
-                EldforgeHub.MovementStatus.lastCorrection=correction
+                ClientCtx.MovementStatus.corrections=ClientCtx.MovementStatus.corrections+1
+                ClientCtx.MovementStatus.lastCorrection=correction
                 stableArrivalAt=nil
                 if correction > 8 then transitLeg = nil end
+                if type(ClientCtx.classifyDisplacement) == "function" then
+                    local cls, action = ClientCtx.classifyDisplacement("GLIDE", hrp.Position, lastCommandedCF.Position, {
+                        correction = correction,
+                        surfaceTravel = surfaceTravel,
+                        hum = hum,
+                    })
+                    ClientCtx.MovementStatus.lastClassification = cls
+                    if action == "STOP" then
+                        ClientCtx.MovementStatus.reason = "REPEATED_CORRECTIONS"
+                        break
+                    end
+                end
             end
         end
         if rem<=0.25 then
@@ -1238,8 +1836,40 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
         end
         local stepTarget = targetCF
         if surfaceTravel and rem > 0.25 then
+            -- Enforce bounded continuous airtime across legs and across back-to-back moveToCFrame calls:
+            -- if airborne >= 2.4s (e.g. descending a tall cliff), touch down on real walkable ground below.
+            -- Never abort an active CLIFF_RISE leg into AIRTIME_TOUCHDOWN, which would drop back to the
+            -- same floor and repeat CLIFF_RISE indefinitely.
+            local airborneDur = _airborneSince and (now - _airborneSince) or 0
+            if airborneDur >= 2.4 and (not transitLeg or (not transitLeg.touchdown and not transitLeg.rise))
+                and (now - lastTouchdownProbe) >= 0.4
+                and Workspace and type(Workspace.Raycast) == "function" and RaycastParams then
+                lastTouchdownProbe = now
+                local rp = _surfaceRayParams
+                if not rp then
+                    rp = RaycastParams.new()
+                    rp.FilterType = Enum.RaycastFilterType.Exclude
+                    rp.RespectCanCollide = true
+                    rp.IgnoreWater = true
+                    _surfaceRayParams = rp
+                end
+                rp.IgnoreWater = true
+                rp.FilterDescendantsInstances = { char }
+                local downHit = Workspace:Raycast(hrp.Position + Vector3.new(0, 4, 0), Vector3.new(0, -160, 0), rp)
+                if downHit and (downHit.Normal == nil or downHit.Normal.Y >= 0.45)
+                    and (not Enum or not Enum.Material or downHit.Material ~= Enum.Material.Water) then
+                    local clearance = math.clamp((hum.HipHeight or 2) + (hrp.Size and hrp.Size.Y * 0.5 or 1), 2.5, 5)
+                    local groundPt = Vector3.new(hrp.Position.X, downHit.Position.Y + clearance, hrp.Position.Z)
+                    local flatLook = Vector3.new(diff.X, 0, diff.Z)
+                    if flatLook.Magnitude < 0.05 then flatLook = Vector3.new(0, 0, -1) end
+                    transitLeg = { cf = CFrame.lookAt(groundPt, groundPt + flatLook.Unit), surface = true, touchdown = true }
+                    ClientCtx.MovementStatus.route = "AIRTIME_TOUCHDOWN"
+                end
+            end
             if not transitLeg or (transitLeg.cf.Position - hrp.Position).Magnitude < 0.6 then
-                if transitLeg and transitLeg.surface and now - lastSurfacePause >= 1.2 then
+                local needLanding = transitLeg and transitLeg.surface
+                    and (transitLeg.touchdown or (now - lastSurfacePause >= 1.2) or airborneDur >= 2.0)
+                if needLanding then
                     -- A real brief landing resets unsupported travel; feature toggles stay on.
                     setPhysicsHold("Glide", false)
                     setNoclipOwner("Glide", false)
@@ -1254,35 +1884,45 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
                     until (groundedAt and os.clock() - groundedAt >= 0.22)
                         or os.clock() - landingStart >= 0.85 or tok ~= _moveToken or not isAliveEpoch()
                     if groundedAt and os.clock() - groundedAt >= 0.22 then
-                        EldforgeHub.MovementStatus.confirmedLandings = (EldforgeHub.MovementStatus.confirmedLandings or 0) + 1
+                        ClientCtx.MovementStatus.confirmedLandings = (ClientCtx.MovementStatus.confirmedLandings or 0) + 1
+                        _airborneSince = nil
                     end
                     if tok ~= _moveToken or not isAliveEpoch() or getHum(getChar()) ~= moveHum or moveHum.Health <= 0 then break end
                     hrp = getHRP(getChar())
                     if not hrp then break end
                     setPhysicsHold("Glide", true)
                     setNoclipOwner("Glide", true)
-                    EldforgeHub.MovementStatus.groundedPauses = EldforgeHub.MovementStatus.groundedPauses + 1
+                    ClientCtx.MovementStatus.groundedPauses = ClientCtx.MovementStatus.groundedPauses + 1
                     lastSurfacePause, lastT, lastCommandedCF = os.clock(), os.clock(), nil
+                    if not _airborneSince then _airborneSince = lastT end
                     dt = 0
                 end
-                transitLeg = getSurfaceTransitLeg(hrp.CFrame, targetCF)
+                transitOpts.skipRise = (consecutiveRises >= 2)
+                transitLeg = getSurfaceTransitLeg(hrp.CFrame, targetCF, transitOpts)
                 if transitLeg then
-                    EldforgeHub.MovementStatus.surfaceLegs = EldforgeHub.MovementStatus.surfaceLegs + 1
-                    EldforgeHub.MovementStatus.route = transitLeg.rise and "CLIFF_RISE" or "SURFACE"
+                    ClientCtx.MovementStatus.surfaceLegs = ClientCtx.MovementStatus.surfaceLegs + 1
+                    if transitLeg.rise then
+                        consecutiveRises = consecutiveRises + 1
+                        ClientCtx.MovementStatus.route = "CLIFF_RISE"
+                    else
+                        consecutiveRises = 0
+                        ClientCtx.MovementStatus.route = transitLeg.detour and "COAST_REROUTE" or "SURFACE"
+                    end
                 else
-                    EldforgeHub.MovementStatus.route = "DIRECT_NO_SURFACE"
+                    consecutiveRises = 0
+                    ClientCtx.MovementStatus.route = "DIRECT_NO_SURFACE"
                 end
             end
             if transitLeg then stepTarget = transitLeg.cf end
         end
         lastCommandedCF = applyMovementStep(hrp, stepTarget, dt, speed)
-        EldforgeHub.MovementStatus.engine = S.ui.physicsMovement and "PHYSICS_VELOCITY" or "CFRAME"
+        ClientCtx.MovementStatus.engine = S.ui.physicsMovement and "PHYSICS_VELOCITY" or "CFRAME"
         if RunService.PreSimulation then RunService.PreSimulation:Wait() else RunService.Heartbeat:Wait() end
     end
 
     -- A cancelled coroutine must never restore over its replacement's state.
     if tok == _moveToken then
-        if EldforgeHub.MovementStatus then EldforgeHub.MovementStatus.active=false end
+        if ClientCtx.MovementStatus then ClientCtx.MovementStatus.active=false end
         _moveActive = false
         setPhysicsHold("Glide", false)
         setNoclipOwner("Glide", false)
@@ -1317,96 +1957,211 @@ local function triggerPrompt(pp, holdSecs)
     return true
 end
 
-EldforgeHub.S              = S
-EldforgeHub.isGroundedMovement = isGroundedMovement
-EldforgeHub.resetGroundedMovement = function()
+ClientCtx.S              = S
+ClientCtx.isGroundedMovement = isGroundedMovement
+ClientCtx.resetGroundedMovement = function()
     _nativeGate.blocked, _nativeGate.untilTime, _nativeGate.events = false, 0, {}
 end
-EldforgeHub.clearMovementOwners = clearMovementOwners
-EldforgeHub.ELD            = ELD
-EldforgeHub.THEMES         = THEMES
-EldforgeHub.applyTheme     = applyTheme
-EldforgeHub.notify         = notify
-EldforgeHub.isAliveEpoch   = isAliveEpoch
-EldforgeHub.regConn        = regConn
-EldforgeHub.regCleanup     = regCleanup
-EldforgeHub.spawnLoop      = spawnLoop
-EldforgeHub.getChar        = getChar
-EldforgeHub.getHRP         = getHRP
-EldforgeHub.getHum         = getHum
-EldforgeHub.getModelPos    = getModelPos
-EldforgeHub.getMobHP       = getMobHP
-EldforgeHub.isMobAlive     = isMobAlive
-EldforgeHub.isBossModel    = isBossModel
-EldforgeHub.getMobDisplayName = getMobDisplayName
-EldforgeHub.matchesMobType    = matchesMobType
-EldforgeHub.getAllMobs      = getAllMobs
-EldforgeHub.isLocalAlive   = isLocalAlive
-EldforgeHub.getPingSec     = getPingSec
-EldforgeHub.getEvents      = getEvents
-EldforgeHub.getAddonRemote = getAddonRemote
-EldforgeHub.getToolManager = getToolManager
-EldforgeHub.getPlayerDataFolder = getPlayerDataFolder
-EldforgeHub.getStatVal     = getStatVal
-EldforgeHub.getEquippedToolInfo = getEquippedToolInfo
-EldforgeHub.getWeaponCategory   = getWeaponCategory
-EldforgeHub.findGroundY    = findGroundY
-EldforgeHub.cancelMove     = cancelMove
-EldforgeHub.setPhysicsHold = setPhysicsHold
-EldforgeHub.setNoclipOwner  = setNoclipOwner
-EldforgeHub.refreshMovementOwners = refreshMovementOwners
-EldforgeHub.getSurfaceTransitLeg = getSurfaceTransitLeg
-EldforgeHub.isMoveActive   = isMoveActive
-EldforgeHub.stepMovementCF = stepMovementCF
-EldforgeHub.applyMovementStep = applyMovementStep
-EldforgeHub.snapCFrame     = snapCFrame
-EldforgeHub.moveToCFrame   = moveToCFrame
-EldforgeHub.moveToXZ       = moveToXZ
-EldforgeHub.triggerPrompt  = triggerPrompt
+ClientCtx.clearMovementOwners = clearMovementOwners
+ClientCtx.ELD            = ELD
+ClientCtx.THEMES         = THEMES
+ClientCtx.applyTheme     = applyTheme
+ClientCtx.notify         = notify
+ClientCtx.isAliveEpoch   = isAliveEpoch
+ClientCtx.regConn        = regConn
+ClientCtx.regCleanup     = regCleanup
+ClientCtx.regTask        = regTask
+ClientCtx.bumpTaskTokens = bumpTaskTokens
+ClientCtx.spawnLoop      = spawnLoop
+
+do
+    local cmdSeq = 0
+    local corrEvents = {}
+    ClientCtx.recordHubCommand = function(kind, fromPos, toPos)
+        cmdSeq = cmdSeq + 1
+        local now = os.clock()
+        local cmd = { seq = cmdSeq, kind = tostring(kind or "step"), fromPos = fromPos, toPos = toPos, at = now }
+        ClientCtx.LastHubCommand = cmd
+        local pi = ClientCtx.PhaseInstr
+        if type(pi) == "table" and type(pi.buf) == "table" then
+            local sz = pi.size or 64
+            local idx = (pi.head % sz) + 1
+            pi.head = idx
+            pi.count = math.min((pi.count or 0) + 1, sz)
+            pi.buf[idx] = cmd
+        end
+        return cmd
+    end
+
+    ClientCtx.stopAutomatedMovement = function(reason, detail)
+        local c = ClientCtx.Combat
+        if type(c) == "table" then
+            c.movement = c.movement or {}
+            c.movement.blocked = true
+            c.movement.pauseReason = tostring(reason or "STOPPED")
+            c.movement.stopDetail = detail
+            c.holdTarget = nil
+            c.holdCF = nil
+        end
+        S.farm.enabled = false
+        S.farm.fastM1 = false
+        S.quests.autoStoryQuest = false
+        S.gather.enabled = false
+        S.gather.mineEnabled = false
+        S.gather.chopEnabled = false
+        S.gather.harvestEnabled = false
+        S.fish.enabled = false
+        S.player.flyEnabled = false
+        for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoStoryQuest", "AutoGather", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "FlyEnabled" }) do
+            local t = (ClientCtx.Toggles and ClientCtx.Toggles[id]) or (Library and Library.Toggles and Library.Toggles[id])
+            if t and type(t.SetValue) == "function" then
+                pcall(function() t:SetValue(false) end)
+            end
+        end
+        bumpTaskTokens("bow")
+        bumpTaskTokens("holdSkill")
+        if type(cancelMove) == "function" then pcall(cancelMove) end
+        if type(ClientCtx.clearCombatHold) == "function" then pcall(ClientCtx.clearCombatHold) end
+        if type(ClientCtx.stopFlightCleanly) == "function" then pcall(ClientCtx.stopFlightCleanly) end
+    end
+
+    ClientCtx.classifyDisplacement = function(phase, actualPos, expectedPos, ctx)
+        ctx = ctx or {}
+        local now = os.clock()
+        local dist = tonumber(ctx.correction) or ((actualPos and expectedPos) and (actualPos - expectedPos).Magnitude or 0)
+        local cmd = ClientCtx.LastHubCommand
+        local cls = "UNKNOWN"
+        if ctx.rootChanged or (cmd and (now - (cmd.at or 0)) <= 0.12 and cmd.kind == "snapCFrame") then
+            cls = "hub-ordered"
+        elseif ctx.recentDamage == true then
+            cls = "normal gameplay"
+        else
+            local qState = ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.quarantineState
+            if qState == "DEGRADED" or (ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.ready == false) then
+                cls = "attributable local correction"
+            elseif dist > 25 and qState == "ACTIVE" then
+                cls = "confirmed server correction"
+            end
+        end
+        local pi = ClientCtx.PhaseInstr
+        if type(pi) == "table" and type(pi.buf) == "table" then
+            local sz = pi.size or 64
+            local idx = (pi.head % sz) + 1
+            pi.head = idx
+            pi.count = math.min((pi.count or 0) + 1, sz)
+            pi.buf[idx] = {
+                at = now,
+                phase = tostring(phase or "GLIDE"),
+                class = cls,
+                dist = dist,
+                serverUnverified = (cls == "confirmed server correction") or nil,
+            }
+        end
+        if cls ~= "hub-ordered" and cls ~= "normal gameplay" and dist > 8 then
+            local fresh = {}
+            local largeCount, medCount = 0, 0
+            for _, ev in ipairs(corrEvents) do
+                if (now - ev.at) <= 20 then
+                    fresh[#fresh + 1] = ev
+                    if ev.dist > 30 then largeCount = largeCount + 1 end
+                    medCount = medCount + 1
+                end
+            end
+            fresh[#fresh + 1] = { at = now, dist = dist, class = cls }
+            if dist > 30 then largeCount = largeCount + 1 end
+            medCount = medCount + 1
+            corrEvents = fresh
+            local qState = ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.quarantineState
+            if largeCount >= 2 or medCount >= 3 or qState == "DEGRADED" then
+                ClientCtx.stopAutomatedMovement("REPEATED_CORRECTIONS", {
+                    classification = cls,
+                    dist = dist,
+                    largeCount = largeCount,
+                    medCount = medCount,
+                    serverUnverified = (cls == "confirmed server correction"),
+                })
+                return cls, "STOP"
+            end
+        end
+        return cls, "CONTINUE"
+    end
+end
+ClientCtx.getChar        = getChar
+ClientCtx.getHRP         = getHRP
+ClientCtx.getHum         = getHum
+ClientCtx.getModelPos    = getModelPos
+ClientCtx.getMobHP       = getMobHP
+ClientCtx.isMobAlive     = isMobAlive
+ClientCtx.isBossModel    = isBossModel
+ClientCtx.getMobDisplayName = getMobDisplayName
+ClientCtx.matchesMobType    = matchesMobType
+ClientCtx.getAllMobs      = getAllMobs
+ClientCtx.isLocalAlive   = isLocalAlive
+ClientCtx.getPingSec     = getPingSec
+ClientCtx.getEvents      = getEvents
+ClientCtx.getAddonRemote = getAddonRemote
+ClientCtx.getToolManager = getToolManager
+ClientCtx.getPlayerDataFolder = getPlayerDataFolder
+ClientCtx.getStatVal     = getStatVal
+ClientCtx.getEquippedToolInfo = getEquippedToolInfo
+ClientCtx.getWeaponCategory   = getWeaponCategory
+ClientCtx.findGroundY    = findGroundY
+ClientCtx.getBossWorldPos = getBossWorldPos
+ClientCtx.cancelMove     = cancelMove
+ClientCtx.setPhysicsHold = setPhysicsHold
+ClientCtx.setNoclipOwner  = setNoclipOwner
+ClientCtx.refreshMovementOwners = refreshMovementOwners
+ClientCtx.getSurfaceTransitLeg = getSurfaceTransitLeg
+ClientCtx.isMoveActive   = isMoveActive
+ClientCtx.stepMovementCF = stepMovementCF
+ClientCtx.applyMovementStep = applyMovementStep
+ClientCtx.snapCFrame     = snapCFrame
+ClientCtx.moveToCFrame   = moveToCFrame
+ClientCtx.moveToXZ       = moveToXZ
+ClientCtx.triggerPrompt  = triggerPrompt
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 02 COMBAT, MOB/BOSS FARM, SKILLS & INSTAKILL
+-- FLUFFY — 02 ACTION LOOP, TARGETING & SKILLS
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local regCleanup     = EldforgeHub.regCleanup
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local getModelPos    = EldforgeHub.getModelPos
-    local getMobHP       = EldforgeHub.getMobHP
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isBossModel    = EldforgeHub.isBossModel
-    local getMobDisplayName = EldforgeHub.getMobDisplayName
-    local matchesMobType = EldforgeHub.matchesMobType
-    local getAllMobs      = EldforgeHub.getAllMobs
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local getEvents      = EldforgeHub.getEvents
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local getToolManager = EldforgeHub.getToolManager
-    local getPlayerDataFolder = EldforgeHub.getPlayerDataFolder
-    local getEquippedToolInfo = EldforgeHub.getEquippedToolInfo
-    local getWeaponCategory   = EldforgeHub.getWeaponCategory
-    local moveToCFrame   = EldforgeHub.moveToCFrame
-    local cancelMove     = EldforgeHub.cancelMove
-    local notify         = EldforgeHub.notify
+    local S              = ClientCtx.S
+    local ELD            = ClientCtx.ELD
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local spawnLoop      = ClientCtx.spawnLoop
+    local regCleanup     = ClientCtx.regCleanup
+    local getChar        = ClientCtx.getChar
+    local getHRP         = ClientCtx.getHRP
+    local getHum         = ClientCtx.getHum
+    local getModelPos    = ClientCtx.getModelPos
+    local getMobHP       = ClientCtx.getMobHP
+    local isMobAlive     = ClientCtx.isMobAlive
+    local isBossModel    = ClientCtx.isBossModel
+    local getMobDisplayName = ClientCtx.getMobDisplayName
+    local matchesMobType = ClientCtx.matchesMobType
+    local getAllMobs      = ClientCtx.getAllMobs
+    local isLocalAlive   = ClientCtx.isLocalAlive
+    local getEvents      = ClientCtx.getEvents
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local getToolManager = ClientCtx.getToolManager
+    local getPlayerDataFolder = ClientCtx.getPlayerDataFolder
+    local getEquippedToolInfo = ClientCtx.getEquippedToolInfo
+    local getWeaponCategory   = ClientCtx.getWeaponCategory
+    local moveToCFrame   = ClientCtx.moveToCFrame
+    local cancelMove     = ClientCtx.cancelMove
+    local getBossWorldPos = ClientCtx.getBossWorldPos
+    local notify         = ClientCtx.notify
 
     -- Runtime status shared across modules
-    EldforgeHub.Combat = EldforgeHub.Combat or {
+    ClientCtx.Combat = ClientCtx.Combat or {
         currentTarget      = nil,
         holdTarget         = nil,
         holdCF             = nil,
-        retreatCF          = nil,
-        retreatRecovering  = false,
         combatAimPos       = nil,
         currentTargetName  = "None",
         activeHuntMob      = nil,   -- Populated by 06 Guild Board / Boss Bounty
         activeBountyMob    = nil,
         playerGuardPaused  = false, -- Populated by 08 PlayerGuard
-        inSkyHeal          = false,
+        acAlertPaused      = false, -- Populated by 08 ACAlert listener
         killsSession       = 0,
         lastSkillCastAt    = {},
         lastFastM1At       = 0,
@@ -1414,7 +2169,7 @@ do
         _bowBusy           = false,
         _bowCooldownUntil  = 0,
     }
-    local CombatState = EldforgeHub.Combat
+    local CombatState = ClientCtx.Combat
 
     -- EQUIPPED SKILL LIST
     -- Only cast skills that are actually equipped (EquippedClassSkills, or active skill Tools if PlayerData is absent).
@@ -1475,8 +2230,9 @@ do
     -- Equip the selected weapon slot (E here), never the first numeric skill Tool.
     local _lastEquipTry, _equipCharacter, _equipUID = -math.huge, nil, nil
     local _equipData = nil
+    local _equipUidCache = {}
     local equipStatus = { state = "IDLE", attempts = 0 }
-    EldforgeHub.WeaponEquipStatus = equipStatus
+    ClientCtx.WeaponEquipStatus = equipStatus
 
     local function weaponToolIdentity(tool, selectedUID)
         if not tool or not tool:IsA("Tool") or tool:GetAttribute("activateWithoutEquip") == true then return nil end
@@ -1488,14 +2244,22 @@ do
         end
         local item, skill = nil, nil
         if _equipData and type(_equipData.func) == "table" then
-            if type(_equipData.func.getSkillData) == "function" then
-                local ok, result = pcall(_equipData.func.getSkillData, uid)
-                if ok then skill = result end
+            local cached = _equipUidCache[uid]
+            if cached == nil then
+                local cSkill, cItem = false, false
+                if type(_equipData.func.getSkillData) == "function" then
+                    local ok, result = pcall(_equipData.func.getSkillData, uid)
+                    if ok and result then cSkill = result end
+                end
+                if type(_equipData.func.get) == "function" then
+                    local ok, result = pcall(_equipData.func.get, uid)
+                    if ok and result then cItem = result end
+                end
+                cached = { skill = cSkill, item = cItem }
+                _equipUidCache[uid] = cached
             end
-            if type(_equipData.func.get) == "function" then
-                local ok, result = pcall(_equipData.func.get, uid)
-                if ok then item = result end
-            end
+            skill = cached.skill or nil
+            item = cached.item or nil
         end
         if skill then return nil end
         local metadata = type(item) == "table" and item.Metadata or nil
@@ -1721,6 +2485,8 @@ do
             end
         end
 
+        local wantedZone = (mode == "Selected Zone") and tostring(S.farm.selectedZone or ""):lower() or nil
+
         local bestMob, bestScore = nil, math.huge
         for _, mob in ipairs(getAllMobs(maxRange)) do
             local allowed = true
@@ -1735,8 +2501,8 @@ do
                         end
                     end
                 end
-            elseif mode == "Selected Zone" then
-                allowed = (getMobZoneName(mob):lower() == tostring(S.farm.selectedZone or ""):lower())
+            elseif wantedZone then
+                allowed = (getMobZoneName(mob):lower() == wantedZone)
             elseif desiredName and desiredName ~= "" then
                 allowed = matchesMobType(mob, desiredName)
             end
@@ -1773,12 +2539,12 @@ do
         local dist = math.clamp(tonumber(S.farm.dist) or 7, 2, 45)
         if S.farm.bowLongShot then
             local eqUid = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
-            if EldforgeHub.getWeaponCategory(eqUid) == "Bow" then
+            if ClientCtx.getWeaponCategory(eqUid) == "Bow" then
                 dist = math.max(dist, 42)
             end
         end
         local posMode = S.farm.posMode
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()
+        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()
             and (posMode == "Above" or posMode == "Below") then posMode = "Behind" end
         local standPos
         if posMode == "Above" then
@@ -1803,18 +2569,32 @@ do
     -- ========================================================================
     local prevHoldActive = false
     local lastWrittenCF, lastWrittenRoot = nil, nil
+    local lastWriteInfo = {}
+    CombatState._localBowToken = CombatState._localBowToken or 0
+    CombatState._localHoldSkillToken = CombatState._localHoldSkillToken or 0
     local reportGuardReady = false
     CombatState.movement = {
         blocked = false, corrections = 0, maxStepStuds = 0,
-        maxExternalDisplacement = 0, history = {}, guardUntil = 0,
+        maxExternalDisplacement = 0, history = {}, recentCorrections = {},
+        guardUntil = 0, backoffUntil = 0, speedCap = nil,
     }
     local function setFarmNoclip(on)
-        EldforgeHub.setNoclipOwner("Combat", on)
+        ClientCtx.setNoclipOwner("Combat", on)
     end
 
     local function releaseCombatHover()
         setFarmNoclip(false)
-        EldforgeHub.setPhysicsHold("Combat", false)
+        ClientCtx.setPhysicsHold("Combat", false)
+    end
+
+    local function invalidatePendingCombatTasks()
+        CombatState._localBowToken = (CombatState._localBowToken or 0) + 1
+        CombatState._localHoldSkillToken = (CombatState._localHoldSkillToken or 0) + 1
+        CombatState._bowBusy = false
+        if type(ClientCtx.bumpTaskTokens) == "function" then
+            pcall(ClientCtx.bumpTaskTokens, "bow")
+            pcall(ClientCtx.bumpTaskTokens, "holdSkill")
+        end
     end
 
     local function clearCombatHold(keepPosition)
@@ -1822,13 +2602,13 @@ do
         CombatState.combatAimPos = nil
         if keepPosition and prevHoldActive then return end
         CombatState.holdCF = nil
-        CombatState.retreatCF = nil
-        CombatState.retreatRecovering = false
         lastWrittenCF, lastWrittenRoot = nil, nil
+        lastWriteInfo.at, lastWriteInfo.vel, lastWriteInfo.renderPos, lastWriteInfo.mode = nil, nil, nil, nil
+        invalidatePendingCombatTasks()
         releaseCombatHover()
         if prevHoldActive then
             prevHoldActive = false
-            if not S.player.flyEnabled and not CombatState.inSkyHeal then
+            if not S.player.flyEnabled then
                 local hrp = getHRP()
                 if hrp and hrp.Parent then hrp.AssemblyLinearVelocity = Vector3.zero end
             end
@@ -1839,51 +2619,339 @@ do
     end)
 
     local function resetCombatMovement()
-        if EldforgeHub.resetGroundedMovement then EldforgeHub.resetGroundedMovement() end
-        CombatState.movement.blocked = false
-        reportGuardReady = false
-        lastWrittenCF, lastWrittenRoot = nil, nil
-    end
-
-    local function resumeCombatMovementAfterCorrection(displacement, actual, expected)
+        if ClientCtx.resetGroundedMovement then ClientCtx.resetGroundedMovement() end
         local movement = CombatState.movement
         movement.blocked = false
-        movement.corrections = movement.corrections + 1
-        local function xyz(v) return { x = v.X, y = v.Y, z = v.Z } end
-        table.insert(movement.history, {
-            time = os.clock(), displacement = displacement,
-            actual = xyz(actual), expected = xyz(expected),
-        })
-        if #movement.history > 16 then table.remove(movement.history, 1) end
-        -- Keep feature toggles and the intended target. Rebase the single writer on actual position.
-        movement.lastAction = "CONTINUE_AFTER_CORRECTION"
+        movement.pauseReason = nil
+        movement.lastAction = nil
+        movement.backoffUntil = 0
+        movement.speedCap = nil
+        movement.recentCorrections = {}
+        reportGuardReady = false
         lastWrittenCF, lastWrittenRoot = nil, nil
-        -- A displacement is evidence, not an identified server guard or kick counter.
-        warn(("[Eldforge Movement] Continuing after external displacement: %.2f studs"):format(displacement))
-        pcall(function()
-            if type(writefile) == "function" and type(makefolder) == "function" then
-                makefolder("BeverlyHub")
-                makefolder("BeverlyHub/Eldforge")
-                writefile("BeverlyHub/Eldforge/movement-last.json", HttpService:JSONEncode(movement))
+        lastWriteInfo.at, lastWriteInfo.vel, lastWriteInfo.renderPos, lastWriteInfo.mode = nil, nil, nil, nil
+        invalidatePendingCombatTasks()
+    end
+
+    -- Shared 4-boundary position instrumentation (ring buffer N=64, packed to preserve chunk locals < 200)
+    local CInstr = {
+        meta = {
+            lastPhase = nil, lastPos = nil, lastRoot = nil,
+            lastPostSimPos = nil, lastPostSimAt = 0,
+            lastPreSimPos = nil, lastPreSimAt = 0,
+            lastHP = nil, lastHpDropAt = -math.huge,
+        },
+    }
+    do
+        local meta = CInstr.meta
+        function CInstr.get()
+            local instr = ClientCtx.PhaseInstr
+            if type(instr) ~= "table" then
+                instr = { buf = {}, head = 0, size = 64, count = 0 }
+                ClientCtx.PhaseInstr = instr
+            else
+                instr.buf = instr.buf or {}
+                instr.size = instr.size or 64
+                instr.head = instr.head or 0
+                instr.count = instr.count or 0
             end
-        end)
-        if not movement.lastNoticeAt or os.clock()-movement.lastNoticeAt>5 then
-            movement.lastNoticeAt=os.clock()
-            notify("Movement continuing", "Position corrected; same target retained and bounded movement resumed.", 3)
+            return instr
+        end
+        function CInstr.xyz(v)
+            if not v then return nil end
+            return { x = v.X, y = v.Y, z = v.Z }
+        end
+        function CInstr.dist(a, b)
+            local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
+            return math.sqrt(dx * dx + dy * dy + dz * dz)
+        end
+        function CInstr.pointSegDist(p, a, b)
+            local abx, aby, abz = b.X - a.X, b.Y - a.Y, b.Z - a.Z
+            local abSq = abx * abx + aby * aby + abz * abz
+            if abSq < 1e-8 then return CInstr.dist(p, a) end
+            local apx, apy, apz = p.X - a.X, p.Y - a.Y, p.Z - a.Z
+            local t = math.clamp((apx * abx + apy * aby + apz * abz) / abSq, 0, 1)
+            local cx, cy, cz = a.X + abx * t, a.Y + aby * t, a.Z + abz * t
+            local dx, dy, dz = p.X - cx, p.Y - cy, p.Z - cz
+            return math.sqrt(dx * dx + dy * dy + dz * dz)
+        end
+        function CInstr.trackHpDrop(hum, now)
+            if not hum then return false end
+            local hp = tonumber(hum.Health)
+            if hp then
+                if meta.lastHP and hp < (meta.lastHP - 0.5) then
+                    meta.lastHpDropAt = now
+                end
+                meta.lastHP = hp
+            end
+            return (now - (meta.lastHpDropAt or -math.huge)) <= 0.35
+        end
+        function CInstr.getQuarantine()
+            local cb = ClientCtx.MovementCallbackStats
+            if type(cb) ~= "table" then return "UNKNOWN", false end
+            return cb.quarantineState or cb.state or (cb.ready and "ACTIVE" or "UNKNOWN"), cb.ready == true
+        end
+        function CInstr.push(phase, hrp, hum, extra)
+            local instr = CInstr.get()
+            local now = os.clock()
+            CInstr.trackHpDrop(hum, now)
+            local sz = instr.size or 64
+            local idx = (instr.head % sz) + 1
+            instr.head = idx
+            instr.count = math.min((instr.count or 0) + 1, sz)
+            local vel = hrp and rawget(hrp, "AssemblyLinearVelocity") or nil
+            if not vel and hrp then
+                local okV, v = pcall(function() return hrp.AssemblyLinearVelocity end)
+                if okV then vel = v end
+            end
+            local rec = {
+                at = now, phase = phase,
+                pos = hrp and CInstr.xyz(hrp.Position) or nil,
+                vel = vel and CInstr.xyz(vel) or nil,
+                hp = hum and tonumber(hum.Health) or nil,
+                platformStand = hum and hum.PlatformStand or nil,
+                dist = extra and extra.displacement or nil,
+                class = extra and extra.classification or nil,
+                writer = extra and extra.writer or nil,
+                expected = extra and CInstr.xyz(extra.expected) or nil,
+            }
+            instr.buf[idx] = rec
+            meta.lastPhase = phase
+            if hrp then
+                meta.lastPos = hrp.Position
+                meta.lastRoot = hrp
+            end
+            return rec
+        end
+        function CInstr.classify(phase, actualPos, expectedPos, ctx)
+            ctx = ctx or {}
+            local sharedFn = ClientCtx.classifyDisplacement
+            if type(sharedFn) == "function" and sharedFn ~= CInstr.classify then
+                local ok, cls, action = pcall(sharedFn, phase, actualPos, expectedPos, ctx)
+                if ok and type(cls) == "string" and cls ~= "" then
+                    return cls, action or "CONTINUE", true
+                end
+            end
+            local now = ctx.now or os.clock()
+            local dist = tonumber(ctx.correction) or ((actualPos and expectedPos) and CInstr.dist(actualPos, expectedPos) or 0)
+            local cmd = ClientCtx.LastHubCommand
+            local cmdRecent = cmd and (now - (cmd.at or 0)) <= 0.12 and cmd.kind == "snapCFrame"
+            if ctx.rootChanged or ctx.hubCmdRecent or cmdRecent then
+                return "hub-ordered", "CONTINUE", false
+            end
+            local hpRecent = ctx.recentDamage or ((now - (meta.lastHpDropAt or -math.huge)) <= 0.35)
+            if hpRecent or (ctx.isGrounded and dist <= 12) then
+                return "normal gameplay", "CONTINUE", false
+            end
+            local qState, qReady = ctx.quarantineState, ctx.quarantineReady
+            if qState == nil then qState, qReady = CInstr.getQuarantine() end
+            if phase == "PostSimulation"
+                or qState == "DEGRADED" or qState == "DISCOVERING"
+                or qState == "RESTORING" or qState == "RESTORED"
+                or qReady == false
+                or (ctx.platformStand == false and dist <= 20) then
+                return "attributable local correction", "CONTINUE", false
+            end
+            if (qState == "ACTIVE" or qReady == true) and dist > 25 and not hpRecent then
+                return "confirmed server correction", "CONTINUE", false
+            end
+            return "UNKNOWN", "CONTINUE", false
+        end
+        ClientCtx.classifyDisplacement = ClientCtx.classifyDisplacement or CInstr.classify
+    end
+
+    local function stopCombatAndFarmSafely(reason, detail)
+        local movement = CombatState.movement
+        movement.blocked = true
+        movement.pauseReason = reason
+        movement.lastAction = "STOPPED_" .. tostring(reason)
+        if type(ClientCtx.stopAutomatedMovement) == "function" then
+            pcall(ClientCtx.stopAutomatedMovement, reason, detail)
+        else
+            S.farm.enabled = false
+            S.farm.fastM1 = false
+            if S.quests then S.quests.autoStoryQuest = false end
+            if S.gather then S.gather.enabled = false end
+            if S.fish then S.fish.enabled = false end
+            if S.player then S.player.flyEnabled = false end
+            if type(ClientCtx.cancelMove) == "function" then pcall(ClientCtx.cancelMove) end
+            clearCombatHold()
+        end
+        local hrp = type(getHRP) == "function" and getHRP() or nil
+        if hrp and hrp.Parent then
+            pcall(function()
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+        if not movement.lastNoticeAt or (os.clock() - movement.lastNoticeAt) > 3 then
+            movement.lastNoticeAt = os.clock()
+            notify("Movement stopped", ("Stopped safely (%s): %s"):format(tostring(reason), tostring(detail or "repeated corrections")), 6)
+        end
+    end
+
+    local function resumeCombatMovementAfterCorrection(displacement, actual, expected, ctx)
+        local movement = CombatState.movement
+        local now = os.clock()
+        local hum = type(getHum) == "function" and getHum() or nil
+        local hpRecent = CInstr.trackHpDrop(hum, now)
+        local cmd = ClientCtx.LastHubCommand
+        local hubCmdRecent = cmd and (now - (cmd.at or -math.huge)) <= 0.12 and cmd.kind == "snapCFrame" or false
+        local qState, qReady = CInstr.getQuarantine()
+        local phase = ctx and ctx.phase or "RenderStep"
+        local category, sharedAction, usedShared = CInstr.classify(phase, actual, expected, {
+            now = now,
+            correction = displacement,
+            rootChanged = ctx and ctx.rootChanged or false,
+            hubCmdRecent = hubCmdRecent,
+            recentDamage = hpRecent,
+            isGrounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false,
+            quarantineState = qState,
+            quarantineReady = qReady,
+            platformStand = hum and hum.PlatformStand or nil,
+        })
+        if not usedShared then
+            CInstr.push(phase, getHRP(), hum, {
+                displacement = displacement,
+                classification = category,
+                expected = expected,
+                writer = "CombatHold",
+            })
+        end
+
+        if category == "hub-ordered" or category == "normal gameplay" then
+            lastWrittenCF, lastWrittenRoot = nil, nil
+            lastWriteInfo.at, lastWriteInfo.vel, lastWriteInfo.renderPos, lastWriteInfo.mode = nil, nil, nil, nil
+            movement.lastAction = "IGNORED_" .. category:upper():gsub(" ", "_")
+            return false
+        end
+
+        movement.corrections = movement.corrections + 1
+        local entry = {
+            time = now,
+            displacement = displacement,
+            classification = category,
+            actual = CInstr.xyz(actual),
+            expected = CInstr.xyz(expected),
+        }
+        if category == "confirmed server correction" then
+            entry.serverNote = "SERVER_UNVERIFIED"
+        end
+        table.insert(movement.history, entry)
+        if #movement.history > 16 then table.remove(movement.history, 1) end
+
+        -- Sliding 20s correction window for circuit breaker
+        local recent = {}
+        local mediumCount, largeCount = 0, 0
+        for _, item in ipairs(movement.recentCorrections or {}) do
+            if (now - item.time) <= 20 then
+                recent[#recent + 1] = item
+                if item.displacement > 8 then mediumCount = mediumCount + 1 end
+                if item.displacement > 30 then largeCount = largeCount + 1 end
+            end
+        end
+        recent[#recent + 1] = { time = now, displacement = displacement, category = category }
+        if displacement > 8 then mediumCount = mediumCount + 1 end
+        if displacement > 30 then largeCount = largeCount + 1 end
+        movement.recentCorrections = recent
+
+        local isDegraded = (qState == "DEGRADED") or (ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.active == true and qReady == false)
+        if sharedAction == "STOP" or isDegraded or largeCount >= 2 or mediumCount >= 3 then
+            local detail = ("%.1f studs [%s] (%d large / %d medium in 20s%s)"):format(
+                displacement, category, largeCount, mediumCount, isDegraded and ", guard DEGRADED" or "")
+            warn("[Eldforge Movement] Stopping automated movement: " .. detail)
+            stopCombatAndFarmSafely(isDegraded and "GUARD_DEGRADED" or "REPEATED_CORRECTIONS", detail)
+            return true
+        end
+
+        -- 1st bounded recovery: clear stale anchor, re-verify quarantine, apply soft speed cap & brief notice
+        movement.blocked = false
+        local curSpeed = math.min(math.clamp(tonumber(S.ui and S.ui.glideSpeed) or 145, 5, 380),
+            math.clamp(tonumber(S.player and S.player.flySpeed) or 80, 5, 350))
+        movement.speedCap = math.max(16, math.min(movement.speedCap or curSpeed, curSpeed * 0.5))
+        movement.backoffUntil = now + 0.25
+        movement.lastAction = "BACKOFF_REVERIFY"
+        lastWrittenCF, lastWrittenRoot = nil, nil
+        lastWriteInfo.at, lastWriteInfo.vel, lastWriteInfo.renderPos, lastWriteInfo.mode = nil, nil, nil, nil
+        if type(ClientCtx.updateMovementCallbackGuard) == "function" then
+            pcall(ClientCtx.updateMovementCallbackGuard, true)
+        end
+        warn(("[Eldforge Movement] %s (%.2f studs); applying bounded backoff & re-verifying guard"):format(category, displacement))
+        if not movement.lastNoticeAt or (now - movement.lastNoticeAt) > 5 then
+            movement.lastNoticeAt = now
+            notify("Movement correction", ("%.1f studs (%s); speed backed off & guard re-verified."):format(displacement, category), 3)
+        end
+        return false
+    end
+
+    do
+        local meta = CInstr.meta
+        if RunService and RunService.PreSimulation and type(RunService.PreSimulation.Connect) == "function" then
+            local cPre = RunService.PreSimulation:Connect(function()
+                if not isAliveEpoch() then return end
+                local active = (S.farm.enabled or (S.quests and S.quests.autoStoryQuest) or (S.gather and S.gather.enabled)
+                    or (S.player and S.player.flyEnabled) or (type(ClientCtx.isMoveActive) == "function" and ClientCtx.isMoveActive()))
+                if not active then return end
+                local hrp, hum = getHRP(), getHum()
+                if not hrp or not hum then return end
+                local now = os.clock()
+                local prevPos = meta.lastPostSimPos
+                local delta = (prevPos and meta.lastRoot == hrp and (now - (meta.lastPostSimAt or 0)) <= 0.25)
+                    and CInstr.dist(hrp.Position, prevPos) or 0
+                local extra = nil
+                if delta > 8 then
+                    local cls = CInstr.classify("PreSimulationEntry", hrp.Position, prevPos, {
+                        now = now, correction = delta, rootChanged = false,
+                        recentDamage = CInstr.trackHpDrop(hum, now),
+                        platformStand = hum.PlatformStand,
+                    })
+                    extra = { displacement = delta, expected = prevPos, classification = cls }
+                end
+                CInstr.push("PreSimulationEntry", hrp, hum, extra)
+                meta.lastPreSimPos = hrp.Position
+                meta.lastPreSimAt = now
+            end)
+            if type(ClientCtx.regConn) == "function" then ClientCtx.regConn(cPre) end
+        end
+        if RunService and RunService.PostSimulation and type(RunService.PostSimulation.Connect) == "function" then
+            local cPost = RunService.PostSimulation:Connect(function()
+                if not isAliveEpoch() then return end
+                local active = (S.farm.enabled or (S.quests and S.quests.autoStoryQuest) or (S.gather and S.gather.enabled)
+                    or (S.player and S.player.flyEnabled) or (type(ClientCtx.isMoveActive) == "function" and ClientCtx.isMoveActive()))
+                if not active then return end
+                local hrp, hum = getHRP(), getHum()
+                if not hrp or not hum then return end
+                local now = os.clock()
+                local extra = nil
+                if meta.lastPreSimPos and meta.lastRoot == hrp and (now - (meta.lastPreSimAt or 0)) <= 0.15 then
+                    local simDt = math.clamp(now - meta.lastPreSimAt, 0, 0.06)
+                    local velMag = lastWriteInfo.vel and lastWriteInfo.vel.Magnitude or 0
+                    local allowed = math.max(8, velMag * math.max(simDt, 1/30) + 4)
+                    local simDelta = CInstr.dist(hrp.Position, meta.lastPreSimPos)
+                    if simDelta > allowed then
+                        local cls = CInstr.classify("PostSimulation", hrp.Position, meta.lastPreSimPos, {
+                            now = now, correction = simDelta, rootChanged = false,
+                            recentDamage = CInstr.trackHpDrop(hum, now),
+                            platformStand = hum.PlatformStand,
+                        })
+                        extra = { displacement = simDelta, expected = meta.lastPreSimPos, classification = cls }
+                    end
+                end
+                CInstr.push("PostSimulation", hrp, hum, extra)
+                meta.lastPostSimPos = hrp.Position
+                meta.lastPostSimAt = now
+            end)
+            if type(ClientCtx.regConn) == "function" then ClientCtx.regConn(cPost) end
         end
     end
 
     local function armCombatMovementGuard()
             CombatState.movement.guardUntil = os.clock() + 10
-            if EldforgeHub.MovementCallbackStats and not EldforgeHub.MovementCallbackStats.ready then reportGuardReady=false end
+            if ClientCtx.MovementCallbackStats and not ClientCtx.MovementCallbackStats.ready then reportGuardReady=false end
             if not reportGuardReady then
-                reportGuardReady = type(EldforgeHub.ensureNamecallHook) == "function" and EldforgeHub.ensureNamecallHook()
+                reportGuardReady = type(ClientCtx.ensureNamecallHook) == "function" and ClientCtx.ensureNamecallHook()
                 if not reportGuardReady then
-                    CombatState.movement.blocked = true
-                    CombatState.movement.pauseReason = "movement report guard unavailable"
-                    S.farm.enabled, S.farm.fastM1, S.quests.autoStoryQuest = false, false, false
-                    clearCombatHold()
-                    notify("Movement paused", "Movement report guard could not be installed; no automatic movement started.", 7)
+                    stopCombatAndFarmSafely("GUARD_UNAVAILABLE", "movement report guard could not be installed")
                     return false
                 end
             end
@@ -1891,7 +2959,7 @@ do
     end
 
     -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) compensation
-    local function getBallisticAimPos(target, chargeSec)
+    local function getBallisticAimPos(target, chargeSec, weaponCat)
         local tPos = getModelPos(target)
         if not tPos then return nil end
         local aimBase = tPos + Vector3.new(0, 0.85, 0)
@@ -1907,33 +2975,43 @@ do
                 aimBase = aimBase + Vector3.new(vel.X * flightT, vel.Y * flightT * 0.4, vel.Z * flightT)
             end
             -- Gravity compensation: Eldforge arrows have Acceleration = Vector3.new(0, -35, 0)
-            local uid = getEquippedToolInfo()
-            if EldforgeHub.getWeaponCategory(uid or LocalPlayer:GetAttribute("EqWeapon")) == "Bow" then
+            local isBow = (weaponCat == "Bow")
+            if weaponCat == nil then
+                local uid = getEquippedToolInfo()
+                isBow = ClientCtx.getWeaponCategory(uid or LocalPlayer:GetAttribute("EqWeapon")) == "Bow"
+            end
+            if isBow then
                 aimBase = aimBase + Vector3.new(0, 0.5 * 35 * (flightT * flightT), 0)
             end
         end
         return aimBase
     end
 
-    -- Fallback nearest-enemy aim when Bow Auto-Aim is enabled outside Farm/Quest
+    -- Fallback nearest-enemy aim when Bow Auto-Aim is enabled outside Farm/Quest (0.10s target scan cache)
+    local _manualAimMob, _manualAimScanAt = nil, 0
     local function findManualBowAimPos()
         local hrp = getHRP()
         if not hrp then return nil end
-        local best, bestD = nil, 220
-        for _, m in ipairs(getAllMobs(220)) do
-            local p = getModelPos(m)
-            if p then
-                local d = (p - hrp.Position).Magnitude
-                if d < bestD then bestD = d; best = m end
+        local now = os.clock()
+        if not _manualAimMob or not isMobAlive(_manualAimMob) or (now - _manualAimScanAt) >= 0.10 then
+            _manualAimScanAt = now
+            local best, bestD = nil, 220
+            for _, m in ipairs(getAllMobs(220)) do
+                local p = getModelPos(m)
+                if p then
+                    local d = (p - hrp.Position).Magnitude
+                    if d < bestD then bestD = d; best = m end
+                end
             end
+            _manualAimMob = best
         end
-        return best and getBallisticAimPos(best, S.farm.bowChargeSec) or nil
+        return _manualAimMob and getBallisticAimPos(_manualAimMob, S.farm.bowChargeSec, "Bow") or nil
     end
 
-    local BIND_COMBAT_HOLD = "BeverlyEldforgeCombatHold_" .. tostring(EldforgeHub.Epoch)
+    local BIND_COMBAT_HOLD = "ClientCombatHold_" .. tostring(ClientCtx.Epoch)
     RunService:BindToRenderStep(BIND_COMBAT_HOLD, Enum.RenderPriority.Character.Value + 2, function(dt)
         if not isAliveEpoch() then return end
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
             releaseCombatHover()
             prevHoldActive = false
             lastWrittenCF, lastWrittenRoot = nil, nil
@@ -1941,49 +3019,57 @@ do
         end
         local wantActive = (S.farm.enabled or S.quests.autoStoryQuest or (S.gather and S.gather.enabled))
             and (not CombatState.playerGuardPaused)
+            and (not CombatState.acAlertPaused)
             and (not S.player.flyEnabled)
             and (not CombatState.movement.blocked)
-            and (not EldforgeHub.isMoveActive())
-            and (CombatState.holdTarget ~= nil or CombatState.holdCF ~= nil or CombatState.retreatCF ~= nil)
+            and (not ClientCtx.isMoveActive())
+            and (CombatState.holdTarget ~= nil or CombatState.holdCF ~= nil)
 
-        if not wantActive or not isLocalAlive() then
+        local hrp = wantActive and getHRP() or nil
+        local hum = wantActive and getHum() or nil
+        if not wantActive or not hrp or not hum or hum.Health <= 0 then
             if prevHoldActive then clearCombatHold() end
             return
         end
 
-        local hrp = getHRP()
-        local hum = getHum()
         if CombatState.holdTarget and not isMobAlive(CombatState.holdTarget) then
             CombatState.holdTarget = nil
             CombatState.combatAimPos = nil
         end
-        local destCF = CombatState.retreatCF
-            or (CombatState.holdTarget and computeFarmTargetCF(CombatState.holdTarget))
+        local destCF = (CombatState.holdTarget and computeFarmTargetCF(CombatState.holdTarget))
             or CombatState.holdCF
-        if not hrp or not hum or not destCF then return end
+        if not destCF then return end
 
         if S.farm.movementGuard and not armCombatMovementGuard() then return end
 
+        local nowRender = os.clock()
         if lastWrittenRoot == hrp and lastWrittenCF then
-            local displacement = (hrp.Position - lastWrittenCF.Position).Magnitude
+            local displacement, expectedPos
+            if lastWriteInfo.mode == "PHYSICS_VELOCITY" and lastWriteInfo.renderPos and lastWriteInfo.vel then
+                local elapsed = math.clamp(nowRender - (lastWriteInfo.at or nowRender), 0, 0.25)
+                local stepSpan = math.max(elapsed, 0.06)
+                local segEnd = lastWriteInfo.renderPos + lastWriteInfo.vel * stepSpan
+                displacement = CInstr.pointSegDist(hrp.Position, lastWriteInfo.renderPos, segEnd)
+                expectedPos = lastWriteInfo.renderPos + lastWriteInfo.vel * math.min(elapsed, 0.06)
+            else
+                expectedPos = lastWrittenCF.Position
+                displacement = (hrp.Position - expectedPos).Magnitude
+            end
             CombatState.movement.maxExternalDisplacement = math.max(CombatState.movement.maxExternalDisplacement, displacement)
             if displacement > 8 then
-                resumeCombatMovementAfterCorrection(displacement, hrp.Position, lastWrittenCF.Position)
+                if resumeCombatMovementAfterCorrection(displacement, hrp.Position, expectedPos, { phase = "RenderStep" }) then
+                    return
+                end
             end
         end
 
         prevHoldActive = true
-        if CombatState.retreatRecovering and CombatState.holdTarget
-            and math.abs(destCF.Position.Y - hrp.Position.Y) < 3 then
-            CombatState.retreatRecovering = false
-        end
-        local hoverMode = CombatState.inSkyHeal or CombatState.retreatRecovering
-            or S.farm.posMode == "Above" or S.farm.posMode == "Below"
+        local hoverMode = S.farm.posMode == "Above" or S.farm.posMode == "Below"
         if hoverMode then
-            if type(EldforgeHub.releaseFallExemption) == "function" then
-                EldforgeHub.releaseFallExemption()
+            if type(ClientCtx.releaseFallExemption) == "function" then
+                ClientCtx.releaseFallExemption()
             end
-            EldforgeHub.setPhysicsHold("Combat", true)
+            ClientCtx.setPhysicsHold("Combat", true)
             setFarmNoclip(true)
         else
             releaseCombatHover()
@@ -1994,56 +3080,34 @@ do
         -- Combat always uses bounded steps, even if the general instant-travel option is enabled.
         local speed = math.min(math.clamp(tonumber(S.ui.glideSpeed) or 145, 5, 380),
             math.clamp(tonumber(S.player.flySpeed) or 80, 5, 350))
-        local nextCF = EldforgeHub.stepMovementCF(hrp.CFrame, destCF, dt, speed)
+        if CombatState.movement.speedCap then
+            speed = math.min(speed, CombatState.movement.speedCap)
+        end
+        local preWritePos = hrp.Position
+        local nextCF = ClientCtx.stepMovementCF(hrp.CFrame, destCF, dt, speed)
         CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
-        if EldforgeHub.applyMovementStep then
-            nextCF = EldforgeHub.applyMovementStep(hrp, destCF, dt, speed)
+        if type(ClientCtx.recordHubCommand) == "function" then
+            pcall(ClientCtx.recordHubCommand, "combat", preWritePos, nextCF.Position)
+        end
+        if ClientCtx.applyMovementStep then
+            nextCF = ClientCtx.applyMovementStep(hrp, destCF, dt, speed)
         else
             hrp.CFrame = nextCF
         end
+        local stepDt = math.clamp((tonumber(dt) == tonumber(dt) and tonumber(dt)) or 0, 0, 0.06)
+        lastWriteInfo.mode = (S.ui and S.ui.physicsMovement) and "PHYSICS_VELOCITY" or "CFRAME"
+        lastWriteInfo.renderPos = hrp.Position
+        lastWriteInfo.at = nowRender
+        lastWriteInfo.vel = (stepDt > 0) and ((nextCF.Position - preWritePos) / stepDt) or Vector3.zero
         lastWrittenCF, lastWrittenRoot = nextCF, hrp
         CombatState.holdCF = nextCF
+        CInstr.push("RenderStep", hrp, hum, { expected = nextCF.Position, writer = "CombatHold" })
 
         CombatState.combatAimPos = CombatState.holdTarget and getBallisticAimPos(CombatState.holdTarget, S.farm.bowChargeSec) or nil
     end)
     regCleanup(function()
         pcall(function() RunService:UnbindFromRenderStep(BIND_COMBAT_HOLD) end)
     end)
-
-    -- Sky Retreat Heal
-    local function maybeSkyHeal()
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then return false end
-        if not S.farm.skyHeal then return false end
-        local hum = getHum()
-        local hrp = getHRP()
-        if not hum or not hrp or hum.MaxHealth <= 0 then return false end
-        local pct = (hum.Health / hum.MaxHealth) * 100
-        if pct > (tonumber(S.farm.healPct) or 35) then
-            CombatState.inSkyHeal = false
-            return false
-        end
-
-        CombatState.inSkyHeal = true
-        CombatState.holdTarget = nil
-        CombatState.retreatCF = CFrame.new(hrp.Position + Vector3.new(0, 135, 0)) * (hrp.CFrame - hrp.Position)
-        local resumeAt = tonumber(S.farm.resumePct) or 80
-        while isAliveEpoch() and S.farm.enabled and S.farm.skyHeal
-            and not CombatState.playerGuardPaused and not S.player.flyEnabled
-            and not CombatState.movement.blocked and not EldforgeHub.isMoveActive() do
-            hum = getHum()
-            hrp = getHRP()
-            if not hum or not hrp or hum.Health <= 0 then break end
-            if ((hum.Health / hum.MaxHealth) * 100) >= resumeAt then
-                break
-            end
-            -- RenderStepped owns the entire ascent/hold; this loop only checks health.
-            task.wait(0.1)
-        end
-        CombatState.inSkyHeal = false
-        CombatState.retreatCF = nil
-        CombatState.retreatRecovering = true
-        return true
-    end
 
     -- Unified Combat Action Dispatcher across Weapons / Bows / Staffs / Brawler / Spirit / Race / Art
     local _playerAimAns = nil
@@ -2058,8 +3122,8 @@ do
         end
     end
 
-    local function getAimCFForTarget(target, chargeSec)
-        local pos = getBallisticAimPos(target, chargeSec)
+    local function getAimCFForTarget(target, chargeSec, weaponCat)
+        local pos = getBallisticAimPos(target, chargeSec, weaponCat)
         if pos then
             return CFrame.new(pos)
         end
@@ -2068,22 +3132,75 @@ do
     end
 
     local function fireCombatRotation(target)
-        if not target or not isLocalAlive() or CombatState.movement.blocked or CombatState.playerGuardPaused then return end
+        if not target or not isLocalAlive() or CombatState.movement.blocked or CombatState.playerGuardPaused or CombatState.acAlertPaused then return end
+        if S.parry and S.parry.enabled and (tonumber(S.parry.parryingUntil) or 0) > os.clock() then return end
         local Events = getEvents()
         if not Events or not Events.Combat then return end
+
+        local char = type(getChar) == "function" and getChar() or nil
+        if char and type(char.GetAttribute) == "function" then
+            if char:GetAttribute("Ragdoll") == true or char:GetAttribute("Grab") == true or char:GetAttribute("PowerClash") == true then
+                return
+            end
+        end
 
         local ready, uid = ensureWeaponEquipped()
         if not ready then return end
         local cat = getWeaponCategory(uid)
+        CombatState.currentWeaponCat = cat
+        local fireUid = uid
+        if uid == "brawler" or uid == "" then
+            local eqAttr = LocalPlayer and type(LocalPlayer.GetAttribute) == "function" and LocalPlayer:GetAttribute("EqWeapon")
+            if type(eqAttr) == "string" and eqAttr ~= "" and eqAttr ~= "brawler" then
+                fireUid = eqAttr
+            else
+                if CombatState._brawlerBaseUid == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+                    local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+                    local br = rs and type(rs.FindFirstChild) == "function" and rs:FindFirstChild("Brawler")
+                    local dm = br and type(br.FindFirstChild) == "function" and br:FindFirstChild("Data")
+                    if dm and type(require) == "function" then
+                        local okD, dat = pcall(require, dm)
+                        CombatState._brawlerBaseUid = (okD and type(dat) == "table" and type(dat.BASE) == "string" and dat.BASE ~= "") and dat.BASE or false
+                    else
+                        CombatState._brawlerBaseUid = false
+                    end
+                end
+                fireUid = (CombatState._brawlerBaseUid and CombatState._brawlerBaseUid ~= false) and CombatState._brawlerBaseUid or "linen_handwraps"
+            end
+        end
+        local humCombat = type(getHum) == "function" and getHum() or nil
+        if humCombat and Enum and Enum.HumanoidStateType and type(humCombat.GetState) == "function" then
+            local okClimb, st = pcall(humCombat.GetState, humCombat)
+            if okClimb and st == Enum.HumanoidStateType.Climbing then
+                pcall(humCombat.ChangeState, humCombat, Enum.HumanoidStateType.Running)
+            end
+        end
         local chargeSec = math.clamp(tonumber(S.farm.bowChargeSec) or 1.40, 0.45, 1.50)
-        local aimCF = getAimCFForTarget(target, chargeSec)
+        local aimCF = getAimCFForTarget(target, chargeSec, cat)
         CombatState.combatAimPos = aimCF.Position
         if S.farm.bowAutoAim then
             pushPlayerAim(aimCF.Position)
         end
         local now = os.clock()
+        local srvNow = (Workspace and type(Workspace.GetServerTimeNow) == "function") and Workspace:GetServerTimeNow() or now
 
-        -- 1. Primary Attack (Bow / Staff / Gun / Melee)
+        -- Live server-replicated Cooldowns folder (ReplicatedStorage.GameData.Cooldowns[char.Name])
+        local cdFolder = nil
+        if char and type(char.Name) == "string" and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+            local gd = ReplicatedStorage:FindFirstChild("GameData")
+            local cds = gd and type(gd.FindFirstChild) == "function" and gd:FindFirstChild("Cooldowns")
+            cdFolder = cds and type(cds.FindFirstChild) == "function" and cds:FindFirstChild(char.Name)
+        end
+        local function onLiveCooldown(actionName)
+            if not cdFolder or type(cdFolder.FindFirstChild) ~= "function" then return false end
+            local node = cdFolder:FindFirstChild(actionName)
+            if not node then return false end
+            local exp = type(node.GetAttribute) == "function" and tonumber(node:GetAttribute("Expire")) or nil
+            if exp and exp <= srvNow then return false end
+            return true
+        end
+
+        -- 1. Primary Attack (Bow / Staff / Gun / Melee / Brawler)
         if S.farm.autoAttack or S.farm.fastM1 then
             local baseRate = (cat == "Bow") and 0.65 or 0.32
             local rate = S.farm.fastM1 and math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.6) or baseRate
@@ -2092,85 +3209,154 @@ do
                     CombatState._bowBusy = true
                     CombatState.lastFastM1At = now
                     pcall(function()
-                        Events.Combat:Fire({ action = "fire", content = uid, args = { doAction = "hold", mouseHit = aimCF } })
+                        Events.Combat:Fire({ action = "fire", content = fireUid, args = { doAction = "hold", mouseHit = aimCF } })
                     end)
-                    task.delay(chargeSec, function()
-                        if isAliveEpoch() then
-                            local freshCF = (target and target.Parent and isMobAlive(target)) and getAimCFForTarget(target, chargeSec) or aimCF
-                            local aimActive = isLocalAlive() and (S.farm.fastM1
-                                or ((S.farm.enabled or S.quests.autoStoryQuest or (S.gather and S.gather.enabled)) and CombatState.holdTarget == target))
-                            if aimActive then
-                                CombatState.combatAimPos = freshCF.Position
-                                if S.farm.bowAutoAim then
-                                    pushPlayerAim(freshCF.Position)
-                                end
+                    local tokens = ClientCtx.TaskTokens
+                    local myBowTok = tokens and tokens.bow or 0
+                    local myLocalBowTok = CombatState._localBowToken
+                    local bowTask = task.delay(chargeSec, function()
+                        local tokenOk = (not tokens or tokens.bow == myBowTok) and (CombatState._localBowToken == myLocalBowTok)
+                        local pausedOrBlocked = CombatState.movement.blocked or CombatState.playerGuardPaused or CombatState.acAlertPaused
+                        local stillWanted = S.farm.fastM1
+                            or ((S.farm.enabled or (S.quests and S.quests.autoStoryQuest) or (S.gather and S.gather.enabled)) and CombatState.holdTarget == target)
+                        if isAliveEpoch() and tokenOk and not pausedOrBlocked and stillWanted and isLocalAlive() then
+                            local freshCF = (target and target.Parent and isMobAlive(target)) and getAimCFForTarget(target, chargeSec, "Bow") or aimCF
+                            CombatState.combatAimPos = freshCF.Position
+                            if S.farm.bowAutoAim then
+                                pushPlayerAim(freshCF.Position)
                             end
                             pcall(function()
-                                Events.Combat:Fire({ action = "fire", content = uid, args = { doAction = "release", mouseHit = freshCF } })
+                                Events.Combat:Fire({ action = "fire", content = fireUid, args = { doAction = "release", mouseHit = freshCF } })
                             end)
+                            -- Wait for the starter bow's 0.75 s reload, including in Fast M1 mode.
+                            CombatState._bowCooldownUntil = os.clock() + 0.80
                         end
-                        -- Wait for the starter bow's 0.75 s reload, including in Fast M1 mode.
-                        CombatState._bowCooldownUntil = os.clock() + 0.80
-                        CombatState._bowBusy = false
+                        if isAliveEpoch() and (CombatState._localBowToken == myLocalBowTok) then
+                            CombatState._bowBusy = false
+                        end
                     end)
+                    if type(ClientCtx.regTask) == "function" and bowTask then ClientCtx.regTask(bowTask) end
                 end
-            elseif (now - CombatState.lastFastM1At) >= rate then
+            elseif (now - (CombatState.lastFastM1At or 0)) >= rate then
                 CombatState.lastFastM1At = now
                 if cat == "Staff" or cat == "Gun" then
                     pcall(function()
-                        Events.Combat:Fire({ action = "fire", content = uid, args = { mouseHit = aimCF } })
+                        Events.Combat:Fire({ action = "fire", content = fireUid, args = { mouseHit = aimCF } })
                     end)
                 else
                     pcall(function()
-                        Events.Combat:Fire({ action = "melee_attack", content = uid })
+                        Events.Combat:Fire({ action = "melee_attack", content = fireUid })
                     end)
                 end
             end
         end
 
-        -- 2. Heavy / Critical / Staff Special / Bow StrongShoot (never interrupt active Bow charge!)
+        -- 2. Heavy / Critical / Aerial / Staff Beam / Bow StrongShoot (cooldown-aware, never interrupts Bow charge)
+        local heavyGap = cdFolder and 0.95 or 2.2
         if S.farm.autoHeavy and (not CombatState._bowBusy)
             and (cat ~= "Bow" or now >= (CombatState._bowCooldownUntil or 0))
-            and (now - CombatState.lastHeavyAt) >= 2.2 then
-            CombatState.lastHeavyAt = now
-            pcall(function()
-                if cat == "Bow" then
-                    Events.Combat:Fire({ action = "strongShoot", content = uid, args = { state = "startup", mouseHit = aimCF } })
+            and (now - (CombatState.lastHeavyAt or 0)) >= heavyGap then
+            if cat == "Bow" then
+                if not onLiveCooldown("strongShoot") then
+                    CombatState.lastHeavyAt = now
+                    pcall(function()
+                        Events.Combat:Fire({ action = "strongShoot", content = fireUid, args = { state = "startup", mouseHit = aimCF } })
+                    end)
                     CombatState._bowCooldownUntil = math.max(CombatState._bowCooldownUntil or 0, now + 0.18)
-                elseif cat == "Staff" then
-                    Events.Combat:Fire({ action = "plasma_beam", content = uid })
-                else
-                    local hum = getHum()
-                    local isAir = hum and (hum.FloorMaterial == Enum.Material.Air)
-                    Events.Combat:Fire({ action = isAir and "aerial_attack" or "critical_attack", content = uid })
                 end
-            end)
+            elseif cat == "Staff" then
+                if not onLiveCooldown("plasma_beam") then
+                    CombatState.lastHeavyAt = now
+                    pcall(function()
+                        Events.Combat:Fire({ action = "plasma_beam", content = fireUid })
+                    end)
+                end
+            else
+                local hum = type(getHum) == "function" and getHum() or nil
+                local bwAir = char and type(char.GetAttribute) == "function" and tonumber(char:GetAttribute("BW_AirUntil"))
+                local isAir = (hum and hum.FloorMaterial == Enum.Material.Air) or (bwAir and srvNow < bwAir)
+                local act = isAir and "aerial_attack" or "critical_attack"
+                if not onLiveCooldown("m2_" .. act) and not onLiveCooldown(act) then
+                    CombatState.lastHeavyAt = now
+                    pcall(function()
+                        Events.Combat:Fire({ action = act, content = fireUid })
+                    end)
+                end
+            end
         end
 
-        -- 3. Class & Weapon Skills
+        -- 3. Class & Weapon Skills (skips skills on live server cooldown so ready skills fire immediately)
         if S.farm.autoSkills then
             local skills = getEquippedClassSkillList()
             local cdGap = math.clamp(tonumber(S.farm.skillInterval) or 0.45, 0.15, 5.0)
+            local minLocalGap = cdFolder and math.max(cdGap, 0.75) or math.max(cdGap, 1.8)
+            if CombatState._brawlerSkillData == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+                local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+                local br = rs and type(rs.FindFirstChild) == "function" and rs:FindFirstChild("Brawler")
+                local skMod = br and type(br.FindFirstChild) == "function" and br:FindFirstChild("SkillData")
+                if skMod and type(require) == "function" then
+                    local okS, skd = pcall(require, skMod)
+                    CombatState._brawlerSkillData = (okS and type(skd) == "table") and skd or false
+                else
+                    CombatState._brawlerSkillData = false
+                end
+            end
+            local brSk = (CombatState._brawlerSkillData and CombatState._brawlerSkillData ~= false) and CombatState._brawlerSkillData or nil
+            local moveVec = (humCombat and humCombat.MoveDirection and humCombat.MoveDirection.Magnitude > 0.1) and humCombat.MoveDirection or nil
             for _, skId in ipairs(skills) do
                 local last = CombatState.lastSkillCastAt[skId] or 0
-                if canAutoCastSkill(skId) and (now - last) >= math.max(cdGap, 1.8) then
+                if canAutoCastSkill(skId) and (not onLiveCooldown(skId)) and (now - last) >= minLocalGap then
                     CombatState.lastSkillCastAt[skId] = now
-                    pcall(function()
-                        Events.Combat:Fire({ action = skId, content = uid, args = { mouseHit = aimCF } })
-                    end)
-                    break -- Fire one skill per pulse cleanly
+                    local holdDur = brSk and type(brSk.HOLD) == "table" and tonumber(brSk.HOLD[skId]) or nil
+                    if holdDur and holdDur > 0 then
+                        pcall(function()
+                            Events.Combat:Fire({ action = skId, content = fireUid, args = { mouseHit = aimCF, move = moveVec, state = "begin" } })
+                        end)
+                        local tokens = ClientCtx.TaskTokens
+                        local myHoldTok = tokens and tokens.holdSkill or 0
+                        local myLocalHoldTok = CombatState._localHoldSkillToken
+                        local holdTask = task.delay(math.clamp(holdDur, 0.08, 1.5), function()
+                            local tokenOk = (not tokens or tokens.holdSkill == myHoldTok) and (CombatState._localHoldSkillToken == myLocalHoldTok)
+                            local pausedOrBlocked = (CombatState.movement and CombatState.movement.blocked) or CombatState.playerGuardPaused or CombatState.acAlertPaused
+                            local stillActive = S.farm.enabled or S.farm.fastM1 or (S.quests and S.quests.autoStoryQuest) or (S.gather and S.gather.enabled) or (S.farm.enabled == nil and S.farm.autoSkills == true)
+                            if isAliveEpoch() and tokenOk and not pausedOrBlocked and stillActive and isLocalAlive() then
+                                pcall(function()
+                                    Events.Combat:Fire({ action = skId, content = fireUid, args = { mouseHit = aimCF, move = moveVec, state = "end" } })
+                                end)
+                            end
+                        end)
+                        if type(ClientCtx.regTask) == "function" and holdTask then ClientCtx.regTask(holdTask) end
+                    elseif cat == "Brawler" or (brSk and type(brSk.SKILLS) == "table" and brSk.SKILLS[skId]) then
+                        pcall(function()
+                            Events.Combat:Fire({ action = skId, content = fireUid, args = { mouseHit = aimCF, move = moveVec } })
+                        end)
+                    else
+                        pcall(function()
+                            Events.Combat:Fire({ action = skId, content = fireUid, args = { mouseHit = aimCF } })
+                        end)
+                    end
+                    break -- Fire one ready skill per pulse cleanly
                 end
             end
         end
 
-        -- 4. Weapon Art (when WA_Uid exists & WA_ReadyAt <= serverTime)
-        if S.farm.autoWeaponArt then
+        -- 4. Weapon Art (requires WA_Uid, full WA_Fury when present, ready cooldown, deployed, not in Spirit)
+        if S.farm.autoWeaponArt and LocalPlayer and type(LocalPlayer.GetAttribute) == "function" then
             local waUid = LocalPlayer:GetAttribute("WA_Uid")
             local waReady = tonumber(LocalPlayer:GetAttribute("WA_ReadyAt")) or 0
-            local srvNow = Workspace:GetServerTimeNow()
-            if type(waUid) == "string" and waUid ~= "" and canAutoCastSkill(waUid) and srvNow >= waReady then
+            local waFury = LocalPlayer:GetAttribute("WA_Fury")
+            local furyReady = (type(waFury) ~= "number") or (waFury >= 100)
+            local deployed = not (char and type(char.GetAttribute) == "function" and char:GetAttribute("Deployed") == false)
+            if type(waUid) == "string" and waUid ~= ""
+                and furyReady
+                and deployed
+                and LocalPlayer:GetAttribute("FS_Summoned") ~= true
+                and canAutoCastSkill(waUid)
+                and srvNow >= waReady
+                and (now - (CombatState.lastWeaponArtAt or 0)) >= 0.5 then
                 local waRem = getAddonRemote("WeaponArt")
                 if waRem then
+                    CombatState.lastWeaponArtAt = now
                     pcall(function()
                         waRem:FireServer("cast", { aim = aimCF.Position })
                     end)
@@ -2178,34 +3364,85 @@ do
             end
         end
 
-        -- 5. Race Skill (e.g. Dragonborn Breath)
-        if S.farm.autoRaceSkill then
+        -- 5. Race Skill (Dragonborn Breath; requires deployed & throttle)
+        if S.farm.autoRaceSkill and LocalPlayer and type(LocalPlayer.GetAttribute) == "function" then
             local rsAttr = LocalPlayer:GetAttribute("RaceSkill")
             local rsReady = tonumber(LocalPlayer:GetAttribute("RaceSkillReadyAt")) or 0
-            local srvNow = Workspace:GetServerTimeNow()
-            if rsAttr == "Dragonborn" and srvNow >= rsReady then
+            local deployed = not (char and type(char.GetAttribute) == "function" and char:GetAttribute("Deployed") == false)
+            if rsAttr == "Dragonborn" and deployed and srvNow >= rsReady and (now - (CombatState.lastRaceSkillAt or 0)) >= 0.6 then
                 local rsRem = getAddonRemote("RaceSkill")
-                local hrp = getHRP()
+                local hrp = type(getHRP) == "function" and getHRP() or nil
                 if rsRem and hrp then
                     local dir = (aimCF.Position - hrp.Position)
                     dir = (dir.Magnitude > 0.05) and dir.Unit or hrp.CFrame.LookVector
+                    CombatState.lastRaceSkillAt = now
                     pcall(function() rsRem:FireServer("Breath", dir) end)
                 end
             end
         end
 
-        -- 6. Forge Spirit Companion Attack
-        if S.farm.autoSpirit and LocalPlayer:GetAttribute("FS_Summoned") == true then
+        -- 6. Forge Spirit Companion Rotation (exact wire format: m1 + tier-unlocked ready Move1/2/3/EX)
+        if S.farm.autoSpirit and LocalPlayer and type(LocalPlayer.GetAttribute) == "function"
+            and LocalPlayer:GetAttribute("FS_Summoned") == true then
             local addonIn = getAddonRemote("AddonInput")
             if addonIn then
-                pcall(function() addonIn:FireServer("Spirit", "m1", aimCF.Position) end)
+                local aimTbl = { aim = aimCF.Position }
+                if (now - (CombatState.lastSpiritMoveAt or 0)) >= 0.35 then
+                    local fsTier = tonumber(LocalPlayer:GetAttribute("FS_Tier")) or 1
+                    local fsEx = tonumber(LocalPlayer:GetAttribute("FS_Ex")) or 0
+                    local hasWords = false
+                    if ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+                        local ea = ReplicatedStorage:FindFirstChild("EldforgeAddons")
+                        local fsdMod = ea and type(ea.FindFirstChild) == "function" and ea:FindFirstChild("ForgeSpiritData")
+                        if fsdMod then
+                            local okF, fsd = pcall(require, fsdMod)
+                            if okF and type(fsd) == "table" and type(fsd.Get) == "function" then
+                                local okS, def = pcall(fsd.Get, LocalPlayer:GetAttribute("FS_Spirit"))
+                                if okS and type(def) == "table" and def.Words ~= nil then hasWords = true end
+                            end
+                        end
+                    end
+                    local spiritOrder = {
+                        { slot = "EX",    minTier = 4, needEx = 100 },
+                        { slot = "Move3", minTier = 3 },
+                        { slot = "Move2", minTier = 2 },
+                        { slot = "Move1", minTier = 1, skipWords = true },
+                    }
+                    for _, sp in ipairs(spiritOrder) do
+                        local cdAt = tonumber(LocalPlayer:GetAttribute("FS_CD_" .. sp.slot)) or 0
+                        if fsTier >= sp.minTier
+                            and (not sp.needEx or fsEx >= sp.needEx)
+                            and (not (sp.skipWords and hasWords))
+                            and srvNow >= cdAt then
+                            CombatState.lastSpiritMoveAt = now
+                            pcall(function() addonIn:FireServer("Spirit", "move", sp.slot, aimTbl) end)
+                            break
+                        end
+                    end
+                end
+                if (now - (CombatState.lastSpiritRushAt or -10)) >= 0.8 then
+                    local fsRushCd = tonumber(LocalPlayer:GetAttribute("FS_CD_Rush")) or 0
+                    if srvNow >= fsRushCd then
+                        local hrpSp = type(getHRP) == "function" and getHRP() or nil
+                        local tPosSp = type(getModelPos) == "function" and getModelPos(target) or nil
+                        local rushDist = (hrpSp and tPosSp) and (tPosSp - hrpSp.Position).Magnitude or 0
+                        if rushDist >= 14 and rushDist <= 70 then
+                            CombatState.lastSpiritRushAt = now
+                            pcall(function() addonIn:FireServer("Spirit", "rush", true, aimTbl) end)
+                        end
+                    end
+                end
+                if (now - (CombatState.lastSpiritM1At or 0)) >= 0.18 then
+                    CombatState.lastSpiritM1At = now
+                    pcall(function() addonIn:FireServer("Spirit", "m1", nil, aimTbl) end)
+                end
             end
         end
     end
 
     -- Fast M1 standalone pulse (even when Farm toggle is off, if user only enables Fast M1!)
     spawnLoop("FastM1", function()
-        if not S.farm.fastM1 or S.farm.enabled or CombatState.movement.blocked or CombatState.playerGuardPaused then
+        if not S.farm.fastM1 or S.farm.enabled or CombatState.movement.blocked or CombatState.playerGuardPaused or CombatState.acAlertPaused then
             task.wait(0.15)
             return
         end
@@ -2219,9 +3456,10 @@ do
 
     -- Unified combat step helper shared by BOTH MobFarm (02) AND AutoStoryQuest (06)
     local function stepCombatAgainst(target)
-        if not (S.farm.enabled or S.quests.autoStoryQuest) or CombatState.playerGuardPaused
-            or (S.player.flyEnabled and not (EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()))
-            or CombatState.movement.blocked or EldforgeHub.isMoveActive() then
+        local gatherCombat = S.gather and S.gather.enabled and CombatState.gatherCombatActive
+        if not (S.farm.enabled or S.quests.autoStoryQuest or gatherCombat) or CombatState.playerGuardPaused or CombatState.acAlertPaused
+            or (S.player.flyEnabled and not (ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()))
+            or CombatState.movement.blocked or ClientCtx.isMoveActive() then
             clearCombatHold()
             return false
         end
@@ -2233,34 +3471,58 @@ do
         CombatState.currentTargetName = getMobDisplayName(target)
         local hrp = getHRP()
         local destCF = computeFarmTargetCF(target)
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
             releaseCombatHover()
             CombatState.holdTarget = target
             if not hrp or not destCF then return false end
             if (destCF.Position-hrp.Position).Magnitude > 4 then
-                local arrived = EldforgeHub.moveToCFrame(destCF, false, function()
-                    return (S.farm.enabled or S.quests.autoStoryQuest) and not CombatState.playerGuardPaused
-                        and isMobAlive(target)
+                local startMobPos = getModelPos(target)
+                local arrived = ClientCtx.moveToCFrame(destCF, false, function()
+                    local gActive = S.gather and S.gather.enabled and CombatState.gatherCombatActive
+                    if not ((S.farm.enabled or S.quests.autoStoryQuest or gActive) and not CombatState.playerGuardPaused and not CombatState.acAlertPaused
+                        and not CombatState.movement.blocked and isMobAlive(target)) then
+                        return false
+                    end
+                    local liveHrp = getHRP()
+                    local livePos = getModelPos(target)
+                    if liveHrp and livePos then
+                        local liveDist = (livePos - liveHrp.Position).Magnitude
+                        -- Already in melee swing reach: break walk early and strike immediately.
+                        if liveDist <= 7.5 then return false end
+                        -- Target moved noticeably while chasing at medium/close range: replan toward fresh spot.
+                        if startMobPos and liveDist <= 45 and (livePos - startMobPos).Magnitude > 14 then return false end
+                    end
+                    return true
                 end)
-                if not arrived then return false end
+                hrp = getHRP()
+                destCF = computeFarmTargetCF(target)
+                local livePos = getModelPos(target)
+                local inStrikeReach = hrp and ((destCF and (destCF.Position - hrp.Position).Magnitude <= 8)
+                    or (livePos and (livePos - hrp.Position).Magnitude <= 9))
+                if not arrived and not inStrikeReach then return false end
             end
             hrp = getHRP()
             destCF = computeFarmTargetCF(target)
-            if hrp and destCF and (destCF.Position-hrp.Position).Magnitude <= 8 then fireCombatRotation(target) end
+            local livePos = getModelPos(target)
+            if hrp and ((destCF and (destCF.Position - hrp.Position).Magnitude <= 8)
+                or (livePos and (livePos - hrp.Position).Magnitude <= 9)) then
+                fireCombatRotation(target)
+            end
             return true
         end
         -- A streamed mob can be thousands of studs away. Do not let the close-range
         -- combat writer cut a long unsupported chord through the map to reach it.
         if S.farm.movementGuard and hrp and destCF and (destCF.Position - hrp.Position).Magnitude > 80
-            and type(EldforgeHub.getSurfaceTransitLeg) == "function" then
+            and type(ClientCtx.getSurfaceTransitLeg) == "function" then
             if not armCombatMovementGuard() then return false end
             clearCombatHold()
             CombatState.approachActive = true
             local targetPos = getModelPos(target)
-            local arrived = targetPos and EldforgeHub.moveToCFrame(CFrame.new(targetPos), false)
+            local arrived = targetPos and ClientCtx.moveToCFrame(CFrame.new(targetPos), false)
             CombatState.approachActive = false
-            if not arrived or not isAliveEpoch() or not isMobAlive(target)
-                or not (S.farm.enabled or S.quests.autoStoryQuest) then return false end
+            local gActive = S.gather and S.gather.enabled and CombatState.gatherCombatActive
+            if not arrived or not isAliveEpoch() or not isMobAlive(target) or CombatState.playerGuardPaused or CombatState.acAlertPaused or CombatState.movement.blocked
+                or not (S.farm.enabled or S.quests.autoStoryQuest or gActive) then return false end
             hrp = getHRP()
             destCF = computeFarmTargetCF(target)
             if not hrp or not destCF then return false end
@@ -2276,10 +3538,14 @@ do
 
     -- Main Mob & Boss Farm Loop
     spawnLoop("MobFarm", function()
-        if not S.farm.enabled or CombatState.playerGuardPaused then
-            CombatState.currentTarget = nil
-            CombatState.currentTargetName = "Idle"
-            if not S.quests.autoStoryQuest then
+        local paused = CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked)
+        if not S.farm.enabled or paused then
+            if not S.quests.autoStoryQuest or paused then
+                CombatState.currentTarget = nil
+                CombatState.currentTargetName = CombatState.acAlertPaused and "Paused (ACAlert)"
+                    or (CombatState.playerGuardPaused and "Paused")
+                    or ((CombatState.movement and CombatState.movement.blocked) and "Paused (Safety)")
+                    or "Idle"
                 clearCombatHold()
             end
             task.wait(0.2)
@@ -2288,10 +3554,6 @@ do
         if not isLocalAlive() then
             clearCombatHold()
             task.wait(0.3)
-            return
-        end
-        if maybeSkyHeal() then
-            clearCombatHold(true)
             return
         end
 
@@ -2307,13 +3569,13 @@ do
                 if wanted == "" then
                     CombatState.currentTargetName = "Select a specific mob"
                     task.wait(0.25)
-                elseif type(EldforgeHub.patrolMissingMob) ~= "function" then
+                elseif type(ClientCtx.patrolMissingMob) ~= "function" then
                     CombatState.currentTargetName = "Waiting patrol service: " .. wanted
                     task.wait(0.25)
                 else
                     CombatState.currentTargetName = "Seeking -> " .. wanted
                     CombatState.approachActive = true
-                    local ok, foundRoute = pcall(EldforgeHub.patrolMissingMob, wanted, nil, nil, false)
+                    local ok, foundRoute = pcall(ClientCtx.patrolMissingMob, wanted, nil, nil, false)
                     CombatState.approachActive = false
                     if not ok then error(foundRoute) end
                     if not foundRoute then
@@ -2321,11 +3583,19 @@ do
                         task.wait(0.5)
                     end
                 end
-            -- If Boss Route active and selected boss coords known, cycle through them!
-            elseif S.farm.bossRoute and type(S.farm.bossTargets) == "table" then
+            -- If Boss Route active and boss coords known, cycle through selected (or all when empty)!
+            elseif S.farm.bossRoute then
+                local hasExplicit = false
+                if type(S.farm.bossTargets) == "table" then
+                    for _, on in pairs(S.farm.bossTargets) do
+                        if on == true then hasExplicit = true; break end
+                    end
+                end
                 local routeBosses = {}
                 for _, b in ipairs(ELD.BOSSES or {}) do
-                    if S.farm.bossTargets[b.id] == true or S.farm.bossTargets[b.name] == true then
+                    if (not hasExplicit)
+                        or S.farm.bossTargets[b.id] == true
+                        or S.farm.bossTargets[b.name] == true then
                         table.insert(routeBosses, b)
                     end
                 end
@@ -2333,18 +3603,141 @@ do
                     CombatState.bossRouteIdx = ((tonumber(CombatState.bossRouteIdx) or 0) % #routeBosses) + 1
                     local b = routeBosses[CombatState.bossRouteIdx]
                     CombatState.currentTargetName = "Traveling -> " .. b.name
-                    local y = EldforgeHub.findGroundY(b.x, b.z, 550)
-                    moveToCFrame(CFrame.new(b.x, y, b.z), false)
+                    local bpos = getBossWorldPos and getBossWorldPos(b)
+                    local bx, by, bz
+                    if bpos then bx, by, bz = bpos.X, bpos.Y, bpos.Z
+                    elseif b.x and b.z then bx, by, bz = b.x, ClientCtx.findGroundY(b.x, b.z, 550), b.z end
+                    if bx and by and bz then
+                        moveToCFrame(CFrame.new(bx, by, bz), false)
+                    end
                     task.wait(0.5)
                 else
                     task.wait(0.25)
                 end
+            elseif S.farm.mode == "Bosses Only" then
+                -- No live boss in scan range. A streamed boss that is 500+
+                -- studs outside the streaming radius does not exist client
+                -- side, so travel to its spawn (empty bossTargets = all bosses).
+                local hasExplicit = false
+                if type(S.farm.bossTargets) == "table" then
+                    for _, on in pairs(S.farm.bossTargets) do
+                        if on == true then hasExplicit = true; break end
+                    end
+                end
+                local selectedBosses = {}
+                for _, b in ipairs(ELD.BOSSES or {}) do
+                    if (not hasExplicit)
+                        or S.farm.bossTargets[b.id] == true
+                        or S.farm.bossTargets[b.name] == true then
+                        table.insert(selectedBosses, b)
+                    end
+                end
+                if #selectedBosses == 0 then
+                    CombatState.currentTargetName = "No boss selected"
+                    task.wait(0.5)
+                else
+                    local hrpNow = getHRP()
+                    local now = os.clock()
+                    CombatState.bossVisitedAt = CombatState.bossVisitedAt or {}
+                    local function resolveBossCoord(b)
+                        local pos = getBossWorldPos and getBossWorldPos(b)
+                        if pos then return pos end
+                        if b.x and b.z then
+                            local gy = ClientCtx.findGroundY(b.x, b.z, 550)
+                            return { X = b.x, Y = gy, Z = b.z }
+                        end
+                        return nil
+                    end
+                    local routeBoss, routePos, routeDist = nil, nil, math.huge
+                    for _, b in ipairs(selectedBosses) do
+                        local pos = resolveBossCoord(b)
+                        local dist = math.huge
+                        if pos and hrpNow and hrpNow.Position and pos.X then
+                            local dx = pos.X - (hrpNow.Position.X or 0)
+                            local dy = (pos.Y or 0) - (hrpNow.Position.Y or 0)
+                            local dz = pos.Z - (hrpNow.Position.Z or 0)
+                            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        end
+                        if pos and dist <= 30 then
+                            CombatState.bossVisitedAt[b.name] = now
+                        end
+                        if pos and dist < routeDist then routeDist, routePos, routeBoss = dist, pos, b end
+                    end
+                    -- If already standing on a dead/respawning boss spawn and other bosses are eligible, rotate!
+                    if routeBoss and routeDist <= 30 and #selectedBosses > 1 then
+                        local bestAlt, bestAltPos, bestVisited = nil, nil, math.huge
+                        for _, b in ipairs(selectedBosses) do
+                            if b ~= routeBoss then
+                                local pos = resolveBossCoord(b)
+                                if pos then
+                                    local visitedAt = CombatState.bossVisitedAt[b.name] or -math.huge
+                                    if visitedAt < bestVisited then
+                                        bestVisited = visitedAt
+                                        bestAlt = b
+                                        bestAltPos = pos
+                                    end
+                                end
+                            end
+                        end
+                        if bestAlt and bestAltPos then
+                            routeBoss, routePos, routeDist = bestAlt, bestAltPos, math.huge
+                        end
+                    end
+                    if not routeBoss then
+                        CombatState.currentTargetName = "No boss spawn data"
+                        task.wait(0.5)
+                    elseif routeDist <= 30 then
+                        CombatState.currentTargetName = "Waiting respawn -> " .. tostring(routeBoss.name)
+                        task.wait(0.5)
+                    else
+                        CombatState.currentTargetName = "Traveling -> " .. tostring(routeBoss.name)
+                        CombatState.approachActive = true
+                        moveToCFrame(CFrame.new(routePos.X, routePos.Y + 3, routePos.Z), false)
+                        CombatState.approachActive = false
+                        CombatState.bossVisitedAt[routeBoss.name] = os.clock()
+                        task.wait(0.3)
+                    end
+                end
             elseif S.farm.mode == "Guild Hunt / Bounty" then
                 local qm = CombatState.activeBountyMob or CombatState.activeHuntMob
-                if type(qm) == "string" and qm ~= "" and type(EldforgeHub.patrolMissingMob) == "function" then
-                    EldforgeHub.patrolMissingMob(qm, nil, nil, false)
+                if type(qm) == "string" and qm ~= "" and type(ClientCtx.patrolMissingMob) == "function" then
+                    ClientCtx.patrolMissingMob(qm, nil, nil, false)
                 else
                     task.wait(0.25)
+                end
+            elseif S.farm.mode == "Selected Zone" then
+                local zn = tostring(S.farm.selectedZone or "")
+                if zn == "" then
+                    CombatState.currentTargetName = "Select a zone"
+                    task.wait(0.25)
+                elseif type(ClientCtx.patrolZone) == "function" then
+                    CombatState.currentTargetName = "Seeking zone -> " .. zn
+                    CombatState.approachActive = true
+                    local okZ, foundZ = pcall(ClientCtx.patrolZone, zn, false)
+                    CombatState.approachActive = false
+                    if not okZ then error(foundZ) end
+                    if not foundZ then
+                        CombatState.currentTargetName = "No zone route: " .. zn
+                        task.wait(0.5)
+                    end
+                else
+                    local zoneCenter = nil
+                    for _, z in ipairs(ELD.ZONES or {}) do
+                        if tostring(z.name or ""):lower() == zn:lower() and z.center then
+                            zoneCenter = z.center
+                            break
+                        end
+                    end
+                    if zoneCenter then
+                        CombatState.currentTargetName = "Traveling -> " .. zn
+                        CombatState.approachActive = true
+                        local gy = ClientCtx.findGroundY(zoneCenter.X, zoneCenter.Z, (zoneCenter.Y or 80) + 250)
+                        moveToCFrame(CFrame.new(zoneCenter.X, gy, zoneCenter.Z), false)
+                        CombatState.approachActive = false
+                        task.wait(0.3)
+                    else
+                        task.wait(0.25)
+                    end
                 end
             else
                 task.wait(0.25)
@@ -2357,7 +3750,7 @@ do
     end)
 
     -- ========================================================================
-    -- INSTAKILL & OWNERSHIP VISUALIZER (Replicated cleanly from Four Blues)
+    -- TARGET STATE & OWNERSHIP VISUALIZER
     -- ========================================================================
     local ikHighlights = {}
     local function clearIKHighlights()
@@ -2393,7 +3786,7 @@ do
         recovery = setmetatable({}, { __mode = "k" }),
         pendingHPZero = setmetatable({}, { __mode = "k" }),
     }
-    EldforgeHub.InstaKill = IKState
+    ClientCtx.InstaKill = IKState
 
     -- RECOVERY-GATED HP ZERO: the payload is exactly the source's Health = 0.
     -- Source users choose recovery timing manually; this observer automates it.
@@ -2406,13 +3799,13 @@ do
 
     local function snapshotInstaKillRewards()
         local out = {}
-        if type(EldforgeHub.getStatVal) == "function" then
+        if type(ClientCtx.getStatVal) == "function" then
             for _, key in ipairs({ "XP", "Level" }) do
-                local ok, value = pcall(EldforgeHub.getStatVal, key)
+                local ok, value = pcall(ClientCtx.getStatVal, key)
                 if ok and type(value) == "number" and value == value then out[key] = value end
             end
         end
-        local qs = EldforgeHub.QuestsState
+        local qs = ClientCtx.QuestsState
         if qs then
             out.story = tonumber(qs.storyDoneCount)
             out.guild = tonumber(qs.guildDone)
@@ -2458,7 +3851,7 @@ do
         end
     end
 
-    function EldforgeHub.getInstaKillReport()
+    function ClientCtx.getInstaKillReport()
         return {
             version = "single-target-v1", status = IKState.status,
             activeTarget = IKState.activeTarget and IKState.activeTarget.Name or nil,
@@ -2521,7 +3914,7 @@ do
         end
         IKState.activeTarget = nil
     end
-    EldforgeHub.resetInstaKillRecovery = resetInstaKillRecovery
+    ClientCtx.resetInstaKillRecovery = resetInstaKillRecovery
     regCleanup(resetInstaKillRecovery)
 
     -- Early-pose cue: only after a knock has been observed and the down pose
@@ -2623,7 +4016,7 @@ do
         local result = { attempted = 0, written = 0, errors = 0, skippedLocalZero = 0, killCreditVerified = false }
         if not isAliveEpoch() or not S.farm.instaKill then
             result.status = "Off"
-        elseif CombatState.playerGuardPaused or (CombatState.movement and CombatState.movement.blocked) then
+        elseif CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked) then
             result.status = "Paused with farm guard"
         elseif not isLocalAlive() or not getHRP() then
             result.status = "Waiting character"
@@ -2730,9 +4123,10 @@ do
         IKState.status = result.status
         return result
     end
-    EldforgeHub.killNearbyNPCs = killNearbyNPCs
-    EldforgeHub.regConn(RunService.Heartbeat:Connect(function()
+    ClientCtx.killNearbyNPCs = killNearbyNPCs
+    ClientCtx.regConn(RunService.Heartbeat:Connect(function()
         if not isAliveEpoch() or not S.farm.instaKill then return end
+        if CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked) then return end
         local mob = IKState.activeTarget
         local record = mob and IKState.recovery[mob]
         if mob and mob.Parent and record and (record.armed or record.recovering) then killNearbyNPCs(mob) end
@@ -2741,6 +4135,7 @@ do
 
     local function claimSimulationRadius()
         if not (S.farm.instaKill or S.farm.instaKillVis) then return end
+        if CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked) then return end
         local now = os.clock()
         if (now - IKState.lastSimPulseAt) < 0.10 then return end
         IKState.lastSimPulseAt = now
@@ -2793,7 +4188,7 @@ do
                 if hl then pcall(function() hl:Destroy() end) end
                 local okNew, newHl = pcall(function()
                     local h = Instance.new("Highlight")
-                    h.Name = "FluffyIKOwned"
+                    h.Name = "TargetHighlight"
                     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                     h.OutlineTransparency = 0
                     h.Adornee = mob
@@ -2829,8 +4224,10 @@ do
         end
     end
 
-    EldforgeHub.regConn(RunService.Heartbeat:Connect(function()
-        if isAliveEpoch() and (S.farm.instaKill or S.farm.instaKillVis) then
+    ClientCtx.regConn(RunService.Heartbeat:Connect(function()
+        if isAliveEpoch() and (S.farm.instaKill or S.farm.instaKillVis)
+            and not CombatState.playerGuardPaused and not CombatState.acAlertPaused
+            and not (CombatState.movement and CombatState.movement.blocked) then
             claimSimulationRadius()
         end
     end))
@@ -2898,10 +4295,13 @@ do
 
     -- Fast-skill burst rotation for clearing small/annoying spawns (e.g., hive bees) before resuming gather
     local function burstAttackTarget(target)
-        if not target or not isMobAlive(target) or not isLocalAlive() or CombatState.movement.blocked or CombatState.playerGuardPaused then
+        if not target or not isMobAlive(target) or not isLocalAlive() or CombatState.movement.blocked or CombatState.playerGuardPaused or CombatState.acAlertPaused then
             return false
         end
-        stepCombatAgainst(target)
+        CombatState.gatherCombatActive = true
+        local okStep, stepErr = pcall(stepCombatAgainst, target)
+        CombatState.gatherCombatActive = false
+        if not okStep then error(stepErr) end
         local Events = getEvents()
         if not Events or not Events.Combat then return true end
 
@@ -2916,10 +4316,26 @@ do
             return (FAST_BURST_SKILL_PRIORITY[a] or 10) < (FAST_BURST_SKILL_PRIORITY[b] or 10)
         end)
         local now = os.clock()
+        local char = type(getChar) == "function" and getChar() or nil
+        local srvNow = (Workspace and type(Workspace.GetServerTimeNow) == "function") and Workspace:GetServerTimeNow() or now
+        local cdFolder = nil
+        if char and type(char.Name) == "string" and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+            local gd = ReplicatedStorage:FindFirstChild("GameData")
+            local cds = gd and type(gd.FindFirstChild) == "function" and gd:FindFirstChild("Cooldowns")
+            cdFolder = cds and type(cds.FindFirstChild) == "function" and cds:FindFirstChild(char.Name)
+        end
         for _, skId in ipairs(skills) do
             if canAutoCastSkill(skId) and (FAST_BURST_SKILL_PRIORITY[skId] or 10) < 50 then
+                local onCd = false
+                if cdFolder and type(cdFolder.FindFirstChild) == "function" then
+                    local node = cdFolder:FindFirstChild(skId)
+                    if node then
+                        local exp = type(node.GetAttribute) == "function" and tonumber(node:GetAttribute("Expire")) or nil
+                        onCd = (not exp) or (exp > srvNow)
+                    end
+                end
                 local last = CombatState.lastSkillCastAt[skId] or 0
-                if (now - last) >= 0.45 then
+                if (not onCd) and (now - last) >= 0.45 then
                     CombatState.lastSkillCastAt[skId] = now
                     pcall(function()
                         Events.Combat:Fire({ action = skId, content = uid, args = { mouseHit = aimCF } })
@@ -2930,25 +4346,32 @@ do
         return true
     end
 
-    EldforgeHub.canAutoCastSkill = canAutoCastSkill
-    EldforgeHub.fireCombatRotation = fireCombatRotation
-    EldforgeHub.tryInstaKill       = tryInstaKill
-    EldforgeHub.clearIKHighlights  = clearIKHighlights
-    EldforgeHub.burstAttackTarget  = burstAttackTarget
-    EldforgeHub.stepCombatAgainst  = stepCombatAgainst
-    EldforgeHub.clearCombatHold    = clearCombatHold
-    EldforgeHub.resetCombatMovement = resetCombatMovement
-    EldforgeHub.computeFarmTargetCF = computeFarmTargetCF
-    EldforgeHub.findManualBowAimPos = findManualBowAimPos
-    EldforgeHub.pickFarmTarget     = pickFarmTarget
-    EldforgeHub.ensureWeaponEquipped = ensureWeaponEquipped
-    EldforgeHub.getMobZoneName     = getMobZoneName
+    ClientCtx.canAutoCastSkill = canAutoCastSkill
+    ClientCtx.fireCombatRotation = fireCombatRotation
+    ClientCtx.tryInstaKill       = tryInstaKill
+    ClientCtx.clearIKHighlights  = clearIKHighlights
+    ClientCtx.burstAttackTarget  = burstAttackTarget
+    ClientCtx.stepCombatAgainst  = stepCombatAgainst
+    ClientCtx.clearCombatHold    = clearCombatHold
+    ClientCtx.resetCombatMovement = resetCombatMovement
+    ClientCtx.computeFarmTargetCF = computeFarmTargetCF
+    ClientCtx.findManualBowAimPos = findManualBowAimPos
+    ClientCtx.pickFarmTarget     = pickFarmTarget
+    ClientCtx.ensureWeaponEquipped = ensureWeaponEquipped
+    ClientCtx.getMobZoneName     = getMobZoneName
+
+    if LocalPlayer and LocalPlayer.CharacterAdded and type(ClientCtx.regConn) == "function" then
+        ClientCtx.regConn(LocalPlayer.CharacterAdded:Connect(function()
+            CombatState._bowBusy = false
+            CombatState._bowCooldownUntil = 0
+        end))
+    end
 end
 
--- ELDFORGE: Fourblues telemetry/queue architecture, Eldforge catalog & protocol.
--- Logging functions below are ported from fourblues/src/03_parry_anim_db.lua.
+-- 03 ANIMATION CATALOG & TELEMETRY
+-- Structured event logging and JSON export helpers.
 do
-	local S = EldforgeHub.S
+	local S = ClientCtx.S
 	local PE = {
 		animDb = {},
 		passiveIds = {},
@@ -2961,6 +4384,7 @@ do
 		lastCalSaveAt = 0,
 		clips = {},
 		loading = {},
+		clipFailAt = {},
 		pending = {},
 		activeAnims = setmetatable({}, { __mode = "k" }),
 		nextPendingId = 0,
@@ -2992,10 +4416,10 @@ do
 			deltaCount = 0,
 		},
 	}
-	EldforgeHub.PE = PE
+	ClientCtx.PE = PE
 	S._parryEngine = PE
 	local MAX_LOGS = 200
-	local CAL_PATH = "BeverlyHub/Eldforge/parry_cal_v2.json"
+	local CAL_PATH = "Fluffy/eldforge/parry_cal_v2.json"
 	local function shortName(model)
 		if type(model) == "string" then
 			return model
@@ -3006,18 +4430,18 @@ do
 		if type(info) == "string" then
 			info = { note = info }
 		end
-		if evType == "SKIP" and not S.parry.logSkips then
+		if evType == "SKIP" and not (S.parry.logSkips or S.parry.verboseLog) then
 			return
 		end
 		PE.logSeq = PE.logSeq + 1
 		local st = PE.stats
-		if evType == "PARRY" then
+		if evType == "PARRY" or evType == "PERFECT_BLOCK" then
 			st.parry = st.parry + 1
-		elseif evType == "EVADE" then
+		elseif evType == "EVADE" or evType == "PERFECT_DODGE" then
 			st.evade = st.evade + 1
 		elseif evType == "BLOCK" then
 			st.block = st.block + 1
-		elseif evType == "HIT" then
+		elseif evType == "HIT" or evType == "GUARD_BREAK" then
 			st.hit = st.hit + 1
 		elseif evType == "DEF_BLK" then
 			st.defBlock = st.defBlock + 1
@@ -3028,7 +4452,17 @@ do
 		end
 
 		local dMs = info and info.deltaMs or nil
-		if type(dMs) == "number" and (evType == "PARRY" or evType == "BLOCK" or evType == "HIT") then
+		if
+			type(dMs) == "number"
+			and (
+				evType == "PARRY"
+				or evType == "PERFECT_BLOCK"
+				or evType == "PERFECT_DODGE"
+				or evType == "BLOCK"
+				or evType == "HIT"
+				or evType == "GUARD_BREAK"
+			)
+		then
 			st.deltaSumMs = st.deltaSumMs + dMs
 			st.deltaCount = st.deltaCount + 1
 		end
@@ -3140,7 +4574,7 @@ do
 				holdMs = S.parry.holdMs,
 				range = S.parry.range,
 				hitboxCheck = S.parry.hitboxCheck,
-				predictVelocity = S.parry.predictVelocity,
+				predictVelocity = S.parry.predictVel,
 				pingComp = S.parry.pingComp,
 			},
 			stats = PE.stats,
@@ -3157,14 +4591,14 @@ do
 			return false, "writefile unavailable"
 		end
 		local json = PE.exportLogsJSON()
-		local fname = "BeverlyHub/Eldforge/parry_log_latest.json"
+		local fname = "Fluffy/eldforge/parry_log_latest.json"
 		local ok, err = pcall(function()
 			if type(makefolder) == "function" and type(isfolder) == "function" then
-				if not isfolder("BeverlyHub") then
-					makefolder("BeverlyHub")
+				if not isfolder("Fluffy") then
+					makefolder("Fluffy")
 				end
-				if not isfolder("BeverlyHub/Eldforge") then
-					makefolder("BeverlyHub/Eldforge")
+				if not isfolder("Fluffy/eldforge") then
+					makefolder("Fluffy/eldforge")
 				end
 			end
 			writefile(fname, json)
@@ -3356,30 +4790,498 @@ do
 		Strike = true,
 		Blow = true,
 		Release = true,
+		Breath = true,
+		Gust = true,
+		Barrage = true,
+		Rain = true,
+		Smash = true,
+		Swarm = true,
+		Drain = true,
+		SbFx = true,
+	}
+	-- Secondary VFX/windup markers that accompany real strike markers (must not trigger early blocks)
+	PE.SECONDARY_VFX_MARKERS = {
+		Roar = true,
+		Claw = true,
+		Slash = true,
+	}
+	PE.SBFX_STRIKE_VALUES = {
+		Beat1 = true,
+		Beat2 = true,
+		Beat3 = true,
+		Island = true,
+		Stomp = true,
+		Clamp = true,
+		CraneSlam = true,
+		TossGrab = true,
+		TossRelease = true,
+		ReapStart = true,
+		Roar = true,
+	}
+	-- Utility/locomotion/summon animations under Assets.Animations.Mobs that deal no direct clip hit
+	PE.NON_STRIKE_IDS = {
+		["87627014876711"] = true, -- Dragon Fly
+		["134746320276788"] = true, -- Dragon Soar
+		["135595181485511"] = true, -- Boss Goblin Whistle
+		["106783090749666"] = true, -- Boss Goblin Leap
+		["114032183976919"] = true, -- Greyhowl Drag
+		["122363048987759"] = true, -- Greyhowl Skill3 (Summon)
+		["125685245860390"] = true, -- Calf Skill2 (Buff Aura)
+		["124125261066892"] = true, -- Centipede Skill1 (Burrow Start)
+		["136441675346673"] = true, -- Centipede Skill1Loop (Underground)
+		["120026948245267"] = true, -- Centipede Boss Skill2 (Underground Steps)
+		["119411433586025"] = true, -- Golem Clash (PowerClash hold)
+		["88107468533307"] = true, -- Shellbreaker SpinStart (Windup into SpinLoop)
+		["72676892815046"] = true, -- Skeleton King Call of the Dead (Ground AoEs arrive via MobFxQ)
 	}
 	PE.TELEGRAPH_MARKERS = { Telegraph = true }
-	-- Verified hit timings & unscaled hitboxes for markerless boss animations (e.g. Stag King / Deer)
-	PE.BOSS_TIMING_OVERRIDES = {
-		["90210047418922"] = { -- Deer (Stag King) Stomp: HerdCall hits @1.65s, RoyalStomp @1.13s (AoE unblockable -> Dodge)
-			{ at = 1.13, castKey = "RoyalStomp", marker = "RoyalStomp", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 17, offset = 0 } },
-			{ at = 1.65, castKey = "HerdCall", marker = "HerdCall", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 17, offset = 0 } },
-			{ at = 1.13, marker = "Stomp", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 17, offset = 0 } },
+	-- Verified complete mob & boss animation timing and hitbox database (121 attack anim IDs across all 37 mob/boss species).
+	-- Derived from live ReplicatedStorage KeyframeSequence markers, PowerClashData, MobFx, MobFxShellbreaker, and BossSkillCue.
+	-- scaleMode: "tele" = scale by effectiveTeleScale (SizeScale * MutantBear 0.65); "melee" = max(range*scale + 3.5, 8.5); "world" = unscaled world studs.
+	PE.MOB_ANIM_DB = {
+		-- === BOSSES (13 bosses, 100% covered) ===
+		-- Deer (Stag King) [markerless]
+		["90210047418922"] = { -- Deer Stomp (RoyalStomp @1.13s, HerdCall @1.65s)
+			{ at = 1.13, castKey = "RoyalStomp", marker = "RoyalStomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
+			{ at = 1.65, castKey = "HerdCall", marker = "HerdCall", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
+			{ at = 1.13, marker = "Stomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
 		},
-		["105560929899188"] = { -- Deer (Stag King) Stampede / AntlerCharge (lane -> Dodge)
-			{ at = 2.30, marker = "Stampede", actionType = "Dodge", forceDodge = true, geo = { shape = "lane", range = 34, width = 12, offset = 0 } },
+		["105560929899188"] = { -- Deer Stampede / AntlerCharge
+			{ at = 2.30, marker = "Stampede", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "lane", range = 34, width = 12, offset = -2 } },
 		},
-		["91319999919787"] = { -- Deer (Stag King) HeadButt (PowerClashData T=0.60s)
-			{ at = 0.60, marker = "HeadButt", geo = { shape = "cone", range = 16, angle = 135, offset = 0 } },
+		["91319999919787"] = { -- Deer HeadButt (PowerClashData T=0.60s)
+			{ at = 0.60, marker = "HeadButt", scaleMode = "world", geo = { shape = "cone", range = 16, angle = 135, offset = 0 } },
 		},
+		-- Skeleton King [markerless]
 		["110477559227153"] = { -- Skeleton King Hollow Cleave (PowerClashData T=0.35s)
-			{ at = 0.35, marker = "HollowCleave", geo = { shape = "cone", range = 18, angle = 150, offset = 0 } },
+			{ at = 0.35, marker = "HollowCleave", scaleMode = "world", geo = { shape = "cone", range = 18, angle = 150, offset = 0 } },
 		},
-		["100612050613050"] = { -- Golem Slam (PowerClashData T=0.91s)
-			{ at = 0.91, marker = "GolemSlam", actionType = "Dodge", forceDodge = true, geo = { shape = "circle", range = 18, offset = 0 } },
+		["82587152227552"] = { -- Skeleton King Skeleton Stomp (len 1.417s; live MobFxQ overrides when present)
+			{ at = 0.70, marker = "SkeletonStomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 18, offset = 0 } },
+		},
+		-- Golem (Wandering Colossus) [markerless + ClashMace]
+		["100612050613050"] = { -- Golem Slam (len 2.117s; live MobFxQ overrides when present)
+			{ at = 1.05, marker = "GolemSlam", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 20, offset = 0 } },
+		},
+		["97454153625568"] = { -- Golem Stomp / QuakeStomp (len 1.633s; live MobFxQ overrides when present)
+			{ at = 0.82, marker = "QuakeStomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 22, offset = 0 } },
+		},
+		["77994452945148"] = { -- Golem ClashMace (Impact @0.433s, Smash @0.733s)
+			{ at = 0.433, marker = "Impact", scaleMode = "world", geo = { shape = "cone", range = 18, angle = 140, offset = 0 } },
+			{ at = 0.733, marker = "Smash", scaleMode = "world", geo = { shape = "circle", range = 18, offset = 0 } },
+		},
+		-- Mossback [markerless]
+		["77246174981407"] = { -- Mossback Slam (PowerClashData T=0.60s)
+			{ at = 0.60, marker = "Slam", scaleMode = "world", geo = { shape = "circle", range = 16, offset = 0 } },
+		},
+		["80025788295372"] = { -- Mossback Pounce (BossSkillCue; live MobFxQ overrides when present)
+			{ at = 0.95, marker = "Pounce", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 16, offset = 4 } },
+		},
+		["123198443413286"] = { -- Mossback Volley (len 3.125s)
+			{ at = 1.15, marker = "Volley", scaleMode = "world", geo = { shape = "cone", range = 26, angle = 95, offset = 0 } },
+		},
+		-- Snake (Hydra) [markerless]
+		["129042604908088"] = { -- Snake Venom Bite (PowerClashData T=2.72s)
+			{ at = 2.72, marker = "VenomBite", scaleMode = "world", geo = { shape = "cone", range = 18, angle = 125, offset = 0 } },
+		},
+		["134275242962979"] = { -- Snake Poison Blast (len 2.458s)
+			{ at = 1.15, marker = "PoisonBlast", scaleMode = "world", geo = { shape = "cone", range = 28, angle = 75, offset = 0 } },
+		},
+		-- Boss Goblin (Goblin Warlord)
+		["113219423965400"] = { -- Boss Goblin Attack (Punch @0.167s, PunchB @0.433s)
+			{ at = 0.167, marker = "Punch", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 135, offset = 0 } },
+			{ at = 0.433, marker = "PunchB", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 135, offset = 0 } },
+		},
+		["101030945788877"] = { -- Boss Goblin Skill1 (Shatter @0.433s; MobFx shockwave travel 44st)
+			{ at = 0.433, marker = "Shatter", scaleMode = "world", geo = { shape = "lane", range = 44, width = 10, offset = 0 } },
+		},
+		["95379492965760"] = { -- Boss Goblin Skill2 (Barrage @0.233s)
+			{ at = 0.233, marker = "Barrage", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 135, offset = 0 } },
+		},
+		["71623948186150"] = { -- Boss Goblin Skill3 (Uppercut @0.867s)
+			{ at = 0.867, marker = "Uppercut", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 135, offset = 0 } },
+		},
+		["134211970169768"] = { -- Boss Goblin Skill4 (Slam @0.767s)
+			{ at = 0.767, marker = "Slam", scaleMode = "world", geo = { shape = "circle", range = 16, offset = 0 } },
+		},
+		["135551453452496"] = { -- Boss Goblin RideSlash (AxeSlash @0.50s)
+			{ at = 0.50, marker = "AxeSlash", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 150, offset = 0 } },
+		},
+		-- Bloodmother
+		["105474738555503"] = { -- Bloodmother Attack (Hit @0.433s)
+			{ at = 0.433, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["135679345335514"] = { -- Bloodmother Skill1 (Telegraph circle|7|1.6|14 + Throw @0.967s -> lands @1.60s)
+			{ at = 1.60, marker = "LobImpact", scaleMode = "tele", geo = { shape = "circle", range = 7, offset = 14 } },
+		},
+		["108599132769211"] = { -- Bloodmother Skill2 (Leap circle|9|1.2|16, Charge 0.8..1.167, Slam @1.20s)
+			{ at = 1.20, marker = "Slam", scaleMode = "tele", chargeStart = 0.80, chargeEnd = 1.167, geo = { shape = "circle", range = 9, offset = 16 } },
+		},
+		["71912847079562"] = { -- Bloodmother Skill3 (Telegraph circle|16|0.78|0, Sweep @0.767s)
+			{ at = 0.767, marker = "Sweep", scaleMode = "tele", geo = { shape = "circle", range = 16, offset = 0 } },
+		},
+		["130658924480945"] = { -- Bloodmother Purge (AoE burst @2.633s)
+			{ at = 2.633, marker = "Purge", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 22, offset = 0 } },
+		},
+		-- Greyhowl
+		["118421457140413"] = { -- Greyhowl Attack (Hit @0.467s)
+			{ at = 0.467, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 8, angle = 145, offset = 0 } },
+		},
+		["70886140505155"] = { -- Greyhowl Skill1 (Lane 16x8, Charge 0.967..1.30, Hits @1.367/1.80/2.133s)
+			{ at = 1.367, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 16, width = 8, offset = -3 } },
+			{ at = 1.80, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 8, angle = 145, offset = 0 } },
+			{ at = 2.133, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 8, angle = 145, offset = 0 } },
+		},
+		["89187701089272"] = { -- Greyhowl Skill2 (3-hit claw flurry @0.333/0.667/1.067s; skips Roar @0.867s)
+			{ at = 0.333, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+			{ at = 0.667, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+			{ at = 1.067, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 9, angle = 145, offset = 0 } },
+		},
+		-- Centipede Boss (Great Centipede)
+		["112153252887272"] = { -- Centipede Boss Attack (Hit @0.542s)
+			{ at = 0.542, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+		},
+		["72266941540619"] = { -- Centipede Boss Skill1 (Telegraph circle|7|0.92|15, Hit @0.917s; skips Roar @0.417s)
+			{ at = 0.917, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 7, offset = 15 } },
+		},
+		["103866035902223"] = { -- Centipede Boss Skill1Hit (Slam/Hit @1.375s; skips Roar @0.50s)
+			{ at = 1.375, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 9, offset = 0 } },
+		},
+		-- Werebear (World Boss)
+		["70969757307353"] = { -- Werebear Attack (Double swipe @0.367s, @0.733s)
+			{ at = 0.367, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 6, angle = 145, offset = 0 } },
+			{ at = 0.733, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 6, angle = 145, offset = 0 } },
+		},
+		["76259334540941"] = { -- Werebear Skill1 (Telegraph cone|18|60|0.8, Hit @0.80s; skips Roar/Slash)
+			{ at = 0.80, marker = "Hit", scaleMode = "tele", geo = { shape = "cone", range = 18, angle = 60, offset = 0 } },
+		},
+		["131875046813361"] = { -- Werebear Skill2 (Lane 32x9, Charge 0.533..1.30, Hit @1.333s)
+			{ at = 1.333, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 32, width = 9, offset = -3 } },
+		},
+		["113218780339917"] = { -- Werebear Skill3 (Telegraph circle|13|0.95|15, Slam @0.967s; skips Roar)
+			{ at = 0.967, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 13, offset = 15 } },
+		},
+		["124024801934118"] = { -- Werebear Skill4 (Leap circle|8|0.97|30, Charge 0.633..0.967, Slam @0.967s)
+			{ at = 0.967, marker = "Slam", scaleMode = "tele", chargeStart = 0.633, chargeEnd = 0.967, geo = { shape = "circle", range = 8, offset = 30 } },
+		},
+		-- Dragon (Magma Dragon WB)
+		["117623676310001"] = { -- Dragon Attack (Hit @0.50s)
+			{ at = 0.50, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+		},
+		["86796798350359"] = { -- Dragon Skill1 (Tail Sweep 22|6 @0.80s)
+			{ at = 0.80, marker = "Sweep", scaleMode = "tele", geo = { shape = "circle", range = 22, offset = 0 } },
+		},
+		["107835859804099"] = { -- Dragon Skill2 (Telegraph cone|26|80|0.8, Breath @0.80s)
+			{ at = 0.80, marker = "Breath", scaleMode = "tele", geo = { shape = "cone", range = 26, angle = 80, offset = 0 } },
+		},
+		["124425250342365"] = { -- Dragon Skill3 (Slam @1.00s; skips Roar @0.40s)
+			{ at = 1.00, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 14, offset = 0 } },
+		},
+		["117590633290604"] = { -- Dragon Skill4 (Wing Gust @0.367s; skips Roar @0.10s)
+			{ at = 0.367, marker = "Gust", scaleMode = "tele", geo = { shape = "circle", range = 26, offset = 0 } },
+		},
+		["95108697542769"] = { -- Dragon Land (Slam @0.233s)
+			{ at = 0.233, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 16, offset = 0 } },
+		},
+		["108719166311410"] = { -- Dragon FlyBreath [markerless]
+			{ at = 0.85, marker = "FlyBreath", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "cone", range = 34, angle = 85, offset = 0 } },
+		},
+		["92477200347676"] = { -- Dragon FlySpit [markerless]
+			{ at = 0.65, marker = "FlySpit", scaleMode = "world", geo = { shape = "lane", range = 36, width = 9, offset = 0 } },
+		},
+		["99772788304967"] = { -- Dragon Dive [markerless]
+			{ at = 0.45, marker = "Dive", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 22, offset = 0 } },
+		},
+		-- Shellbreaker (SbFx boss)
+		["108829827125512"] = { -- Shellbreaker Attack (ReapStart @0.533s)
+			{ at = 0.533, marker = "ReapStart", scaleMode = "world", geo = { shape = "cone", range = 22, angle = 155, offset = 0 } },
+		},
+		["136588789593841"] = { -- Shellbreaker Skill1 (3-beat slam @0.967 / 2.00 / 3.367s)
+			{ at = 0.967, marker = "Beat1", scaleMode = "world", geo = { shape = "circle", range = 22, offset = 6 } },
+			{ at = 2.00, marker = "Beat2", scaleMode = "world", geo = { shape = "circle", range = 22, offset = 6 } },
+			{ at = 3.367, marker = "Beat3", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 26, offset = 6 } },
+		},
+		["95941715333466"] = { -- Shellbreaker Skill2 (TossGrab @0.80s, TossRelease @1.533s)
+			{ at = 0.80, marker = "TossGrab", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "cone", range = 20, angle = 120, offset = 0 } },
+			{ at = 1.533, marker = "TossRelease", scaleMode = "world", geo = { shape = "lane", range = 30, width = 10, offset = 0 } },
+		},
+		["90216269578111"] = { -- Shellbreaker Skill3 (Clamp @0.867s, CraneSlam @3.733s)
+			{ at = 0.867, marker = "Clamp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "cone", range = 20, angle = 120, offset = 0 } },
+			{ at = 3.733, marker = "CraneSlam", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 24, offset = 6 } },
+		},
+		["139406403881505"] = { -- Shellbreaker Skill4 (Island @1.733s)
+			{ at = 1.733, marker = "Island", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 30, offset = 6 } },
+		},
+		["132505605595982"] = { -- Shellbreaker Skill6 (Stomp @0.633s)
+			{ at = 0.633, marker = "Stomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 20, offset = 0 } },
+		},
+		["93943471407593"] = { -- Shellbreaker Roar (@0.60s)
+			{ at = 0.60, marker = "Roar", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 24, offset = 10 } },
+		},
+		["101678996601362"] = { -- Shellbreaker SpinLoop (0.6s loop)
+			{ at = 0.30, marker = "SpinLoop", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 24, offset = 0 } },
+		},
+		-- === NORMAL & ELITE MOBS (24 mob species, 100% covered) ===
+		-- Bear & Mutant Bear (shared IDs; MutantBear uses teleScale 0.65 automatically)
+		["113599047350415"] = { -- Bear / Mutant Bear Attack (Hit @0.50s; skips Claw @0.467s)
+			{ at = 0.50, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 9, angle = 145, offset = 0 } },
+		},
+		["110037913485763"] = { -- Bear / Mutant Bear Skill1 (Telegraph circle|18|1.42|16, Slam @1.433s; skips Roar @0.967s)
+			{ at = 1.433, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 18, offset = 16 } },
+		},
+		["123542839552303"] = { -- Bear / Mutant Bear Skill2 (3-hit combo @0.767 / 1.167 / 1.60s; skips Claw VFX)
+			{ at = 0.767, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 8, angle = 145, offset = 0 } },
+			{ at = 1.167, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 8, angle = 145, offset = 0 } },
+			{ at = 1.60, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 9, angle = 145, offset = 0 } },
+		},
+		-- Bee
+		["121034494375594"] = { -- Bee Attack (Hit @0.40s)
+			{ at = 0.40, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 4, angle = 145, offset = 0 } },
+		},
+		-- Boar
+		["70422275258565"] = { -- Boar Attack (Hit @0.433s)
+			{ at = 0.433, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 6, angle = 145, offset = 0 } },
+		},
+		["102516653215241"] = { -- Boar Skill1 (Telegraph cone|16|50|1.15, Spray @1.167s)
+			{ at = 1.167, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 16, angle = 50, offset = 0 } },
+		},
+		["137920219657864"] = { -- Boar Skill2 (Lane 30x7, Charge 1.0..2.1, Hits @1.433/1.733s; skips Roar @0.20s)
+			{ at = 1.433, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 30, width = 7, offset = -3 } },
+			{ at = 1.733, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 30, width = 7, offset = -3 } },
+		},
+		-- Bog Toad
+		["101804672731334"] = { -- Bog Toad Attack (Hit @0.367s)
+			{ at = 0.367, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["132809804273988"] = { -- Bog Toad Skill1 (Leap circle|9|1.0|12, Charge 0.633..1.0, Slam @1.00s)
+			{ at = 1.00, marker = "Slam", scaleMode = "tele", chargeStart = 0.633, chargeEnd = 1.00, geo = { shape = "circle", range = 9, offset = 12 } },
+		},
+		["102445148850676"] = { -- Bog Toad Skill2 (Lob circle|6|1.25|20 -> lands @1.25s)
+			{ at = 1.25, marker = "LobImpact", scaleMode = "tele", geo = { shape = "circle", range = 6, offset = 20 } },
+		},
+		-- Buffalo
+		["74837382265228"] = { -- Buffalo Attack (Hit @0.567s)
+			{ at = 0.567, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+		},
+		["100377642481918"] = { -- Buffalo Skill1 (Lane 34x9, Charge 1.333..2.633, Hit @2.733s)
+			{ at = 2.733, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 34, width = 9, offset = -3 } },
+		},
+		["102904280844194"] = { -- Buffalo Skill2 (Telegraph circle|17|1.3, Slam @1.30s; skips Roar @0.80s)
+			{ at = 1.30, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 17, offset = 0 } },
+		},
+		-- Calf
+		["94625042775817"] = { -- Calf Attack (Hit @0.40s)
+			{ at = 0.40, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 3, angle = 145, offset = 0 } },
+		},
+		["95835281157431"] = { -- Calf Skill1 (Back-kick circle|4|0.52|-4, Hit @0.533s)
+			{ at = 0.533, marker = "Hit", scaleMode = "tele", geo = { shape = "circle", range = 4, offset = -4 } },
+		},
+		-- Centipede
+		["78254248577637"] = { -- Centipede Attack (Hit @0.625s)
+			{ at = 0.625, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["89546046943250"] = { -- Centipede Skill1End (Emerge Slam @0.042s)
+			{ at = 0.042, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 6, offset = 0 } },
+		},
+		["136937153947537"] = { -- Centipede Skill2 (Cone 13/45°, 2x Spray @0.733s & @0.967s)
+			{ at = 0.733, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 13, angle = 45, offset = 0 } },
+			{ at = 0.967, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 13, angle = 45, offset = 0 } },
+		},
+		-- Elite Spider
+		["138601623297343"] = { -- Elite Spider Attack (Hit @0.50s)
+			{ at = 0.50, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 6, angle = 145, offset = 0 } },
+		},
+		["139839542791039"] = { -- Elite Spider Skill1 (Telegraph circle|9|1.22|9, Hit/Slam @1.20s; skips Roar @0.50s)
+			{ at = 1.20, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 9, offset = 9 } },
+		},
+		["118389911808924"] = { -- Elite Spider Skill2 (Cone 15/60°, 2x Spray @0.733s & @1.10s)
+			{ at = 0.733, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 15, angle = 60, offset = 0 } },
+			{ at = 1.10, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 15, angle = 60, offset = 0 } },
+		},
+		-- Goblin Archer
+		["108871865385818"] = { -- Goblin Archer Attack (Arrow Throw @0.633s)
+			{ at = 0.633, marker = "Throw", scaleMode = "tele", projSpeed = 95, geo = { shape = "lane", range = 30, width = 5, offset = 0 } },
+		},
+		["133948493104785"] = { -- Goblin Archer Skill1 (Arrow Rain circle|9|1.75|20 -> lands @1.75s; skips sky arrowup)
+			{ at = 1.75, marker = "Rain", scaleMode = "tele", geo = { shape = "circle", range = 9, offset = 20 } },
+		},
+		["124036390354572"] = { -- Goblin Archer Skill2 (Backstep Arrow Throw @0.867s)
+			{ at = 0.867, marker = "Throw", scaleMode = "tele", projSpeed = 95, geo = { shape = "lane", range = 30, width = 5, offset = 0 } },
+		},
+		-- Goblin Brute
+		["72325547397918"] = { -- Goblin Brute Attack (Hit @0.60s; skips Roar @0.433s)
+			{ at = 0.60, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+		},
+		["112185223877306"] = { -- Goblin Brute Skill1 (Telegraph circle|13|0.95|19, Slam @0.967s; skips Roar @0.50s)
+			{ at = 0.967, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 13, offset = 19 } },
+		},
+		["70983375256412"] = { -- Goblin Brute Skill2 (Lane 30x7, Charge 0.6..1.367, Hit @1.333s)
+			{ at = 1.333, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 30, width = 7, offset = -3 } },
+		},
+		-- Goblin Mage
+		["134235557204707"] = { -- Goblin Mage Attack (Bolt Throw @0.367s)
+			{ at = 0.367, marker = "Throw", scaleMode = "tele", projSpeed = 90, geo = { shape = "lane", range = 22, width = 5, offset = 0 } },
+		},
+		["131156832382631"] = { -- Goblin Mage Skill1 (Telegraph @0.30s circle|7|1.35|24 -> lands @1.65s)
+			{ at = 1.65, marker = "LobImpact", scaleMode = "tele", geo = { shape = "circle", range = 7, offset = 24 } },
+		},
+		["128533725245606"] = { -- Goblin Mage Skill2 (Telegraph @0.467s circle|12|1.0|0, Slam @1.467s)
+			{ at = 1.467, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 12, offset = 0 } },
+		},
+		-- Goblin Warrior
+		["84891202011428"] = { -- Goblin Warrior Attack (2-hit slash @0.367s & @0.667s; skips Slash VFX)
+			{ at = 0.367, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+			{ at = 0.667, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["111459481278415"] = { -- Goblin Warrior Skill1 (Shield Bash Lane 9x5, Hit @0.567s)
+			{ at = 0.567, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 9, width = 5, offset = -2 } },
+		},
+		["113650670883823"] = { -- Goblin Warrior Skill2 (Leap circle|7|1.0|10, Charge 0.333..0.933, Slam @1.00s)
+			{ at = 1.00, marker = "Slam", scaleMode = "tele", chargeStart = 0.333, chargeEnd = 0.933, geo = { shape = "circle", range = 7, offset = 10 } },
+		},
+		-- King Kong [markerless]
+		["74754600515578"] = { -- King Kong Slam (PowerClashData T=0.912s)
+			{ at = 0.912, marker = "Slam", scaleMode = "world", geo = { shape = "circle", range = 16, offset = 0 } },
+		},
+		["124096689492178"] = { -- King Kong Fist Barrage (len 3.683s, 4-hit barrage)
+			{ at = 0.75, marker = "Barrage1", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 135, offset = 0 } },
+			{ at = 1.35, marker = "Barrage2", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 135, offset = 0 } },
+			{ at = 1.95, marker = "Barrage3", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 135, offset = 0 } },
+			{ at = 2.55, marker = "Barrage4", scaleMode = "world", geo = { shape = "cone", range = 14, angle = 135, offset = 0 } },
+		},
+		["107410709554950"] = { -- King Kong Beast Roar (len 2.867s)
+			{ at = 0.95, marker = "BeastRoar", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 20, offset = 0 } },
+		},
+		-- Lake Lurker
+		["137794796261035"] = { -- Lake Lurker Attack (Hit @0.467s)
+			{ at = 0.467, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 6, angle = 145, offset = 0 } },
+		},
+		["104486785206466"] = { -- Lake Lurker Skill1 (Double Tail Sweep circle|18 @0.533s & @1.10s)
+			{ at = 0.533, marker = "Sweep", scaleMode = "tele", geo = { shape = "circle", range = 18, offset = 0 } },
+			{ at = 1.10, marker = "Sweep", scaleMode = "tele", geo = { shape = "circle", range = 18, offset = 0 } },
+		},
+		["125300199095121"] = { -- Lake Lurker Skill2 (Cone 24/70°, Spray @0.933s; skips Roar @0.90s)
+			{ at = 0.933, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 24, angle = 70, offset = 0 } },
+		},
+		-- Lizard
+		["91372284417197"] = { -- Lizard Attack (Hit @0.667s; skips Claw)
+			{ at = 0.667, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 8, angle = 145, offset = 0 } },
+		},
+		["72783850804882"] = { -- Lizard Skill1 (Tail Sweep circle|22 @0.733s)
+			{ at = 0.733, marker = "Sweep", scaleMode = "tele", geo = { shape = "circle", range = 22, offset = 0 } },
+		},
+		["86740741409517"] = { -- Lizard Skill2 (Telegraph circle|12|1.42|11, Hit/Slam @1.367s; skips Roar @0.40s)
+			{ at = 1.367, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 12, offset = 11 } },
+		},
+		-- Mantis [markerless]
+		["117848331014621"] = { -- Mantis Cleave (PowerClashData T=0.70s)
+			{ at = 0.70, marker = "Cleave", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 140, offset = 0 } },
+		},
+		["113352632970419"] = { -- Mantis Slash (len 1.667s, 2-hit)
+			{ at = 0.65, marker = "Slash1", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 135, offset = 0 } },
+			{ at = 1.10, marker = "Slash2", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 135, offset = 0 } },
+		},
+		["127076648765416"] = { -- Mantis Dash (len 0.95s)
+			{ at = 0.45, marker = "Dash", scaleMode = "world", geo = { shape = "lane", range = 16, width = 6, offset = -2 } },
+		},
+		-- Marsh Croc
+		["83633351327571"] = { -- Marsh Croc Attack (Hit @0.467s)
+			{ at = 0.467, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["80449570612083"] = { -- Marsh Croc Skill1 (Tail Sweep circle|20 @0.733s)
+			{ at = 0.733, marker = "Sweep", scaleMode = "tele", geo = { shape = "circle", range = 20, offset = 0 } },
+		},
+		["96502555918403"] = { -- Marsh Croc Skill2 (Lane 26x6, Charge 0.6..1.067, Hit @1.033s)
+			{ at = 1.033, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 26, width = 6, offset = -3 } },
+		},
+		-- Mosquito
+		["85447568220618"] = { -- Mosquito Attack (Hit @0.433s)
+			{ at = 0.433, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["129930549395098"] = { -- Mosquito Skill1 (Drain Hit @0.367s)
+			{ at = 0.367, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 4, angle = 145, offset = 0 } },
+		},
+		["126235438545124"] = { -- Mosquito Skill2 (Swarm circle|9|1.22|6, Hit @1.233s)
+			{ at = 1.233, marker = "Swarm", scaleMode = "tele", geo = { shape = "circle", range = 9, offset = 6 } },
+		},
+		-- Raccoon
+		["117563391750667"] = { -- Raccoon Attack (3-hit flurry @0.233 / 0.333 / 0.50s; skips Claw VFX)
+			{ at = 0.233, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 3, angle = 145, offset = 0 } },
+			{ at = 0.333, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 3, angle = 145, offset = 0 } },
+			{ at = 0.50, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 3, angle = 145, offset = 0 } },
+		},
+		["140547260507641"] = { -- Raccoon Skill1 (Snatch & Dash Hit @0.367s)
+			{ at = 0.367, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 3, angle = 145, offset = 0 } },
+		},
+		["83148668482075"] = { -- Raccoon Skill2 (Trash Lob circle|5|1.25|18 -> lands @1.25s)
+			{ at = 1.25, marker = "LobImpact", scaleMode = "tele", geo = { shape = "circle", range = 5, offset = 18 } },
+		},
+		-- Scorpion [markerless]
+		["100205367322403"] = { -- Scorpion Focus Strike (PowerClashData T=0.80s)
+			{ at = 0.80, marker = "FocusStrike", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 120, offset = 0 } },
+		},
+		["95385483185868"] = { -- Scorpion Intense Jab Hit (len 1.75s, 2-hit)
+			{ at = 0.65, marker = "Jab1", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 110, offset = 0 } },
+			{ at = 1.15, marker = "Jab2", scaleMode = "world", geo = { shape = "cone", range = 11, angle = 110, offset = 0 } },
+		},
+		["78184189250204"] = { -- Scorpion Intense Jab Miss (len 1.333s)
+			{ at = 0.55, marker = "Jab", scaleMode = "world", geo = { shape = "cone", range = 10, angle = 100, offset = 0 } },
+		},
+		-- Slime
+		["87098378973395"] = { -- Slime Attack (Hit @0.60s)
+			{ at = 0.60, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 4, angle = 145, offset = 0 } },
+		},
+		["93230508419957"] = { -- Slime Skill1 (Acid Spray cone|14|40 @0.733s)
+			{ at = 0.733, marker = "Spray", scaleMode = "tele", geo = { shape = "cone", range = 14, angle = 40, offset = 0 } },
+		},
+		["75318175228497"] = { -- Slime Skill2 (Acid Slam circle|10 @1.333s)
+			{ at = 1.333, marker = "Slam", scaleMode = "tele", geo = { shape = "circle", range = 10, offset = 0 } },
+		},
+		-- Spider
+		["132613305209133"] = { -- Spider Attack (Hit @0.467s)
+			{ at = 0.467, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 5, angle = 145, offset = 0 } },
+		},
+		["95232390846600"] = { -- Spider Skill1 (Web Spit lane|16|4 @0.567s)
+			{ at = 0.567, marker = "Throw", scaleMode = "tele", projSpeed = 85, geo = { shape = "lane", range = 16, width = 4, offset = 0 } },
+		},
+		["117071773092017"] = { -- Spider Skill2 (Leap circle|5|0.95|8, Charge 0.533..0.933, Hit @0.967s)
+			{ at = 0.967, marker = "Hit", scaleMode = "tele", chargeStart = 0.533, chargeEnd = 0.933, geo = { shape = "circle", range = 5, offset = 8 } },
+		},
+		-- Tiger
+		["74894141762070"] = { -- Tiger Attack (Hit @0.40s; skips Claw @0.367s)
+			{ at = 0.40, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+		},
+		["131404942428631"] = { -- Tiger Skill1 (Pounce Lane 14x7, Charge 1.133..1.50, Hit @1.60s)
+			{ at = 1.60, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 14, width = 7, offset = -3 } },
+		},
+		["137912617860799"] = { -- Tiger Skill2 (3-hit claw combo @0.867 / 1.167 / 1.467s; skips Roar/Claw)
+			{ at = 0.867, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+			{ at = 1.167, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+			{ at = 1.467, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 7, angle = 145, offset = 0 } },
+		},
+		-- Wolf
+		["109110812735246"] = { -- Wolf Attack (Hit @0.40s; skips Claw @0.367s)
+			{ at = 0.40, marker = "Hit", scaleMode = "melee", geo = { shape = "cone", range = 6, angle = 145, offset = 0 } },
+		},
+		["126842089855428"] = { -- Wolf Skill1 (Lunge Lane 14x7, Charge 0.967..1.30, Hit @1.367s)
+			{ at = 1.367, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 14, width = 7, offset = -3 } },
+		},
+		["104780478840604"] = { -- Wolf Skill2 (Double Lunge Lane 26x6, Charge 0.60..1.467, Hits @1.00 / 1.233s)
+			{ at = 1.00, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 26, width = 6, offset = -3 } },
+			{ at = 1.233, marker = "Hit", scaleMode = "tele", geo = { shape = "lane", range = 26, width = 6, offset = -3 } },
 		},
 	}
+	-- Backwards-compatible alias referencing the unified mob & boss timing database
+	PE.BOSS_TIMING_OVERRIDES = PE.MOB_ANIM_DB
+	do
+		local dbN = 0
+		for _ in pairs(PE.MOB_ANIM_DB) do
+			dbN = dbN + 1
+		end
+		PE.verifiedDbCount = dbN
+	end
 	function PE.getBossOverrideHits(animId, actor)
-		local list = PE.BOSS_TIMING_OVERRIDES[animId]
+		local list = PE.MOB_ANIM_DB[animId]
 		if not list or #list == 0 then
 			return nil
 		end
@@ -3400,6 +5302,83 @@ do
 			end
 		end
 		return #fallback > 0 and fallback or { list[1] }
+	end
+	PE.getAnimTimingHits = PE.getBossOverrideHits
+	function PE.extractClipHits(markers)
+		if type(markers) ~= "table" or #markers == 0 then
+			return {}
+		end
+		local telegraph, hasPrimary, hasSlamOrHit, hasThrowOrRain, hasRain = nil, false, false, false, false
+		local chargeStart, chargeEnd = nil, nil
+		for _, m in ipairs(markers) do
+			if m.name == "Telegraph" then
+				telegraph = m
+			elseif m.name == "ChargeStart" then
+				chargeStart = chargeStart or m.at
+			elseif m.name == "ChargeEnd" then
+				chargeEnd = m.at
+			elseif PE.STRIKE_MARKERS[m.name] and not PE.SECONDARY_VFX_MARKERS[m.name] then
+				local val = tostring(m.value or "")
+				if m.name == "Throw" or m.name == "Rain" then
+					hasThrowOrRain = true
+					if m.name == "Rain" then
+						hasRain = true
+					end
+				end
+				local okMarker = true
+				if m.name == "SbFx" then
+					okMarker = PE.SBFX_STRIKE_VALUES[val] == true
+				elseif m.name == "Throw" and val:sub(-7) == "arrowup" then
+					okMarker = false
+				end
+				if okMarker then
+					hasPrimary = true
+					if m.name == "Hit" or m.name == "Slam" or m.name == "Sweep" or m.name == "Spray" then
+						hasSlamOrHit = true
+					end
+				end
+			end
+		end
+		-- Lobbed circle projectiles (Telegraph circle + Throw/Rain without Hit/Slam): impact lands at telegraph.at + duration
+		if telegraph and type(telegraph.value) == "string" and hasThrowOrRain and not hasSlamOrHit then
+			local p = string.split(telegraph.value, "|")
+			local dur = tonumber(p[3])
+			if p[1] == "circle" and dur and dur > 0 then
+				return {
+					{
+						at = (telegraph.at or 0) + dur,
+						marker = hasRain and "Rain" or "LobImpact",
+						value = telegraph.value,
+						telegraph = telegraph.value,
+					},
+				}
+			end
+		end
+		local hits = {}
+		for _, m in ipairs(markers) do
+			if PE.STRIKE_MARKERS[m.name] then
+				local isSecondary = PE.SECONDARY_VFX_MARKERS[m.name] == true
+				local val = tostring(m.value or "")
+				local skip = (hasPrimary and isSecondary)
+					or (m.name == "SbFx" and not PE.SBFX_STRIKE_VALUES[val])
+					or (m.name == "Throw" and val:sub(-7) == "arrowup")
+					or (m.name == "Drain" and hasSlamOrHit)
+				if not skip then
+					local previous = hits[#hits]
+					if not previous or math.abs(previous.at - m.at) > 0.045 then
+						hits[#hits + 1] = {
+							at = m.at,
+							marker = m.name,
+							value = m.value,
+							telegraph = telegraph and telegraph.value or nil,
+							chargeStart = chargeStart,
+							chargeEnd = chargeEnd,
+						}
+					end
+				end
+			end
+		end
+		return hits
 	end
 	function PE.getLearnedMedian(ownerName, castKey, animId)
 		if not animId then
@@ -3435,7 +5414,11 @@ do
 		return copy[mid], #copy
 	end
 	function PE.requestClip(id)
-		if PE.clips[id] ~= nil or PE.loading[id] then
+		if PE.clips[id] ~= nil or PE.loading[id] or PE.NON_STRIKE_IDS[id] then
+			return
+		end
+		local lastFail = PE.clipFailAt[id]
+		if lastFail and (os.clock() - lastFail) < 30 then
 			return
 		end
 		PE.loading[id] = true
@@ -3453,30 +5436,15 @@ do
 				table.sort(markers, function(a, b)
 					return a.at < b.at
 				end)
-				local hits, telegraph = {}, nil
-				for _, m in ipairs(markers) do
-					if m.name == "Telegraph" then
-						telegraph = m
-					end
-					if PE.STRIKE_MARKERS[m.name] then
-						local previous = hits[#hits]
-						if not previous or math.abs(previous.at - m.at) > 0.025 then
-							hits[#hits + 1] = {
-								at = m.at,
-								marker = m.name,
-								value = m.value,
-								telegraph = telegraph and telegraph.value or nil,
-							}
-						end
-					end
-				end
+				local hits = PE.extractClipHits(markers)
 				return { markers = markers, hits = hits, source = "CLIENT_CLIP_CUE_NOT_SERVER_DAMAGE" }
 			end)
 			PE.loading[id] = nil
-			if not EldforgeHub.isAliveEpoch() then
+			if not ClientCtx.isAliveEpoch() then
 				return
 			end
 			if ok then
+				PE.clipFailAt[id] = nil
 				PE.clips[id] = result
 				local entry = PE.animDb[id]
 				if entry then
@@ -3484,6 +5452,7 @@ do
 					entry.timingSource = result.source
 				end
 			else
+				PE.clipFailAt[id] = os.clock()
 				PE.pushLog("CLIP", "Asset", id, { note = tostring(result) })
 			end
 		end)
@@ -3504,11 +5473,11 @@ do
 	end
 	local function folder()
 		if type(makefolder) == "function" and type(isfolder) == "function" then
-			if not isfolder("BeverlyHub") then
-				makefolder("BeverlyHub")
+			if not isfolder("Fluffy") then
+				makefolder("Fluffy")
 			end
-			if not isfolder("BeverlyHub/Eldforge") then
-				makefolder("BeverlyHub/Eldforge")
+			if not isfolder("Fluffy/eldforge") then
+				makefolder("Fluffy/eldforge")
 			end
 		end
 	end
@@ -3582,23 +5551,24 @@ do
 		"Fourblues -> Eldforge",
 		{ note = tostring(PE.catalogCount) .. " animation candidates; recorder active" }
 	)
-	EldforgeHub.regCleanup(function()
+	ClientCtx.regCleanup(function()
 		PE.flushCalibrations(true)
 	end)
 end
 
--- ELDFORGE: Fourblues pending-threat queue + Eldforge-specific transports/cues.
--- enqueueThreat is ported from fourblues/src/04_parry_runtime.lua.
+-- 04 TIMING RUNTIME & EVENT QUEUE
+-- Priority-deduplicated event queue and timing runtime.
 do
-	local S, PE = EldforgeHub.S, EldforgeHub.PE
+	local S, PE = ClientCtx.S, ClientCtx.PE
 	local isAliveEpoch, regConn, regCleanup, spawnLoop =
-		EldforgeHub.isAliveEpoch, EldforgeHub.regConn, EldforgeHub.regCleanup, EldforgeHub.spawnLoop
-	local getChar, getHRP, getHum, getModelPos =
-		EldforgeHub.getChar, EldforgeHub.getHRP, EldforgeHub.getHum, EldforgeHub.getModelPos
-	local getEvents, getAddonRemote = EldforgeHub.getEvents, EldforgeHub.getAddonRemote
-	local notify = EldforgeHub.notify
+		ClientCtx.isAliveEpoch, ClientCtx.regConn, ClientCtx.regCleanup, ClientCtx.spawnLoop
+	local getChar, getHRP, getHum, getModelPos, isLocalAlive =
+		ClientCtx.getChar, ClientCtx.getHRP, ClientCtx.getHum, ClientCtx.getModelPos, ClientCtx.isLocalAlive
+	local getEvents, getAddonRemote = ClientCtx.getEvents, ClientCtx.getAddonRemote
+	local notify = ClientCtx.notify
 	local tracks, models, folders = {}, {}, {}
 	local lastPress, nextDefense, blockUID, blockChar = 0, 0, nil, nil
+	local lastDashAt, lastPerfectBlockAt, lastPerfectBlockAttacker, blockSpiritActive = -10, -10, nil, false
 	local releaseAt, manualF = 0, UserInputService:IsKeyDown(Enum.KeyCode.F)
 	local faceTarget, faceUntil, faceHum, oldAutoRotate = nil, 0, nil, nil
 	local healthConn
@@ -3633,6 +5603,7 @@ do
 				model:GetAttribute("NPC") == true
 				or model.Parent == Workspace:FindFirstChild("Mobs")
 				or model:GetAttribute("AddonBoss") == true
+				or model.Name == "BeastforgeTitan"
 			)
 	end
 	local function ping()
@@ -3703,7 +5674,21 @@ do
 		events.Combat:Fire({ action = "block", content = uid, args = { toggle = toggle } })
 		return true
 	end
+	local function fireSpiritBlock(toggle)
+		local addonIn = getAddonRemote("AddonInput")
+		if not addonIn then
+			return false
+		end
+		addonIn:FireServer("Spirit", "block", toggle == true, nil)
+		return true
+	end
 	local function releaseBlock()
+		if blockSpiritActive then
+			if blockChar == getChar() then
+				pcall(fireSpiritBlock, false)
+			end
+			blockSpiritActive = false
+		end
 		if blockUID then
 			if blockChar == getChar() and not manualF then
 				pcall(fireBlock, false, blockUID)
@@ -3711,6 +5696,69 @@ do
 			blockUID, blockChar = nil, nil
 		end
 		releaseFace()
+	end
+	local function canDashNow(char, now)
+		if char and char:GetAttribute("PerfectDodgeDash") == true then
+			return true
+		end
+		local rs = ReplicatedStorage
+		local mods = rs and rs:FindFirstChild("Modules")
+		local shared = mods and mods:FindFirstChild("Shared")
+		local mgrs = shared and shared:FindFirstChild("Managers")
+		local cdMod = mgrs and mgrs:FindFirstChild("Cooldown")
+		if cdMod and type(require) == "function" then
+			local ok, Cooldown = pcall(require, cdMod)
+			if ok and type(Cooldown) == "table" and type(Cooldown.Has) == "function" then
+				local okHas, onCd = pcall(Cooldown.Has, char, "Dash")
+				if okHas and onCd == true then
+					return false
+				end
+				if okHas and onCd == false then
+					return true
+				end
+			end
+		end
+		return (now - lastDashAt) >= 1.95
+	end
+	local function computeDashCFrame(char, attacker)
+		local myHrp = getHRP(char)
+		if not myHrp then
+			return (CFrame and CFrame.new) and CFrame.new() or {}
+		end
+		local aHrp = attacker and root(attacker)
+		if aHrp and myHrp.Position and aHrp.Position and type(CFrame) == "table" and type(CFrame.lookAt) == "function" then
+			local away = Vector3.new(myHrp.Position.X - aHrp.Position.X, 0, myHrp.Position.Z - aHrp.Position.Z)
+			if away.Magnitude < 0.05 then
+				local f = myHrp.CFrame and myHrp.CFrame.LookVector
+				away = f and Vector3.new(-f.Z, 0, f.X) or Vector3.new(0, 0, 1)
+			end
+			if away.Magnitude >= 0.05 then
+				local ok, cf = pcall(CFrame.lookAt, myHrp.Position, myHrp.Position + away.Unit)
+				if ok and cf then
+					return cf
+				end
+			end
+		end
+		return myHrp.CFrame
+	end
+	local function resolveBlockUID(char)
+		local ok, tool = pcall(function()
+			return require(ReplicatedStorage.Modules.Shared.Managers.ToolManager).getEquippedTool(LocalPlayer)
+		end)
+		if ok and type(tool) == "table" and tool.uid then
+			return tool.uid, tool
+		end
+		if char then
+			local eqW = char:GetAttribute("EqWeapon")
+			if type(eqW) == "string" and eqW ~= "" then
+				return eqW, nil
+			end
+			local eqC = char:GetAttribute("EqClass")
+			if eqC == "Brawler" or char:GetAttribute("Brawler") == true then
+				return "linen_handwraps", nil
+			end
+		end
+		return nil, nil
 	end
 	local function face(model, untilAt)
 		if not S.parry.faceAttacker then
@@ -3739,9 +5787,46 @@ do
 		if now < nextDefense or manualF then
 			return false
 		end
-		local action = item.actionType
+		local action = item.actionType or "Block"
+		local isUnblockable = item.forceDodge == true or item.breakBlock == true or action == "Dodge"
+		local blockDur = char:GetAttribute("BlockDurability")
+		local lowDurability = type(blockDur) == "number" and blockDur <= 25
+		local uid = nil
+		local fsActive = char:GetAttribute("FS_Active") == true or char:GetAttribute("StandActive") == true
 		if S.parry.mode == "Dodge Only" then
 			action = "Dodge"
+		elseif S.parry.mode == "Block Then Dodge" then
+			uid = resolveBlockUID(char)
+			local alreadyBlockingOther = (blockUID ~= nil and item.hitAt > releaseAt)
+				or (char:GetAttribute("Block") == true and not blockUID)
+			if isUnblockable or lowDurability or alreadyBlockingOther or (not uid and not fsActive) then
+				if canDashNow(char, now) then
+					action = "Dodge"
+				end
+			else
+				action = "Block"
+			end
+		elseif S.parry.mode == "Smart (Cue+Evade)" then
+			if isUnblockable or lowDurability then
+				if canDashNow(char, now) then
+					action = "Dodge"
+				end
+			else
+				uid = resolveBlockUID(char)
+				if not uid and not fsActive and canDashNow(char, now) then
+					action = "Dodge"
+				else
+					action = "Block"
+				end
+			end
+		end
+		if action == "Dodge" then
+			if S.parry.mode ~= "Block & Perfect" and not canDashNow(char, now) then
+				if S.parry.mode == "Dodge Only" or isUnblockable then
+					return false
+				end
+				action = "Block"
+			end
 		end
 		if action == "Dodge" then
 			local ev = getEvents()
@@ -3749,13 +5834,16 @@ do
 				return false
 			end
 			releaseBlock()
+			local dashCF = computeDashCFrame(char, item.attacker)
 			local sent = pcall(function()
-				ev.Server:Fire("CombatServer", "Dash", {})
+				ev.Server:Fire("CombatServer", "Dash", { dashCF })
 			end)
 			if not sent then
 				return false
 			end
+			lastDashAt = now
 			nextDefense = now + 0.38
+			S.parry.parryingUntil = now + 0.35
 			PE.recordOutcome(item.animId, "DODGE")
 			PE.pushLog(
 				"DEF_DDG",
@@ -3764,29 +5852,55 @@ do
 				{ animId = item.animId, hb = item.geometrySource, note = "Eldforge Dash packet" }
 			)
 		else
-			local info, uid
-			local ok, tool = pcall(function()
-				return require(ReplicatedStorage.Modules.Shared.Managers.ToolManager).getEquippedTool(LocalPlayer)
-			end)
-			if ok and type(tool) == "table" then
-				info = tool
-				uid = tool.uid
-			end
 			if not uid then
-				return false
-			end
-			if char:GetAttribute("Block") == true and not blockUID then
-				return false
+				uid = resolveBlockUID(char)
 			end
 			if blockUID then
+				-- Extend guard automatically for consecutive strikes inside the server's 0.70s parry chain window.
+				if
+					item.attacker
+					and lastPerfectBlockAttacker == item.attacker
+					and (now - lastPerfectBlockAt) <= 0.70
+					and item.hitAt <= (lastPress + 0.72)
+				then
+					releaseAt = math.max(releaseAt, math.min(item.hitAt + 0.08, lastPress + 0.72))
+					S.parry.parryingUntil = releaseAt
+					return true
+				end
 				-- Fresh guard covers only impacts inside this existing hold; don't spam block.
 				return item.hitAt <= releaseAt
 			end
-			local sent, result = pcall(fireBlock, true, uid)
-			if not sent or not result then
+			if char:GetAttribute("Block") == true then
 				return false
 			end
-			blockUID, blockChar = uid, char
+			local sent, result = false, false
+			if uid then
+				sent, result = pcall(fireBlock, true, uid)
+			elseif fsActive then
+				sent, result = pcall(fireSpiritBlock, true)
+				if sent and result then
+					blockSpiritActive = true
+				end
+			else
+				return false
+			end
+			if not sent or not result then
+				if (S.parry.mode == "Block Then Dodge" or S.parry.mode == "Smart (Cue+Evade)") and canDashNow(char, now) then
+					local ev = getEvents()
+					if ev and ev.Server then
+						local dashCF = computeDashCFrame(char, item.attacker)
+						if pcall(function() ev.Server:Fire("CombatServer", "Dash", { dashCF }) end) then
+							lastDashAt = now
+							nextDefense = now + 0.38
+							S.parry.parryingUntil = now + 0.35
+							PE.recordOutcome(item.animId, "DODGE")
+							return true
+						end
+					end
+				end
+				return false
+			end
+			blockUID, blockChar = uid or "__spirit__", char
 			lastPress = now
 			releaseAt = now + math.clamp((S.parry.holdMs or 200) / 1000, 0.06, 0.38)
 			nextDefense = now + 0.16
@@ -3798,7 +5912,9 @@ do
 		end
 		PE.lastDefendCtx =
 			{ at = now, attacker = item.attacker, animId = item.animId, source = item.source, impactAt = item.hitAt }
-		S.parry.parryingUntil = releaseAt
+		if action ~= "Dodge" then
+			S.parry.parryingUntil = releaseAt
+		end
 		PE.capture("DEFENSE", {
 			action = action,
 			animId = item.animId,
@@ -3865,7 +5981,7 @@ do
 							end
 							return ex
 						elseif
-							dt <= 1.25
+							dt <= ((spec.fromTelegraph or ex.fromTelegraph) and 0.45 or 1.25)
 							and not (spec.laneKey and ex.laneKey)
 							and not (spec.fixedPos and ex.fixedPos)
 						then
@@ -4005,8 +6121,20 @@ do
 		return g
 	end
 	PE.parseCue = parseCue
+	local function resolveHitHalfHeight(g)
+		local maxVert = tonumber(S.parry.verticalTolerance) or 8
+		if type(g) == "table" and type(g.halfHeight) == "number" and g.halfHeight > 0 then
+			return g.halfHeight
+		end
+		if type(g) == "table" and type(g.height) == "number" and g.height > 0 then
+			return math.clamp(g.height * 0.5, 3.0, math.max(maxVert, 10))
+		end
+		local r = (type(g) == "table" and tonumber(g.range)) or 10
+		return math.clamp(math.max(4.5, r * 0.28), 4.5, maxVert)
+	end
+	PE.resolveHitHalfHeight = resolveHitHalfHeight
 	local function inside(g, fwd, side, height, padding)
-		if not g or math.abs(height) > (S.parry.verticalTolerance or 8) then
+		if not g or math.abs(height) > resolveHitHalfHeight(g) then
 			return false
 		end
 		fwd = fwd - (g.offset or 0)
@@ -4018,83 +6146,270 @@ do
 			return fwd >= -padding and fwd <= g.range + padding and math.abs(side) <= g.width / 2 + padding
 		end
 		if g.shape == "cone" then
-			return d <= g.range + padding
-				and (d <= padding or fwd / math.max(d, 0.001) >= math.cos(math.rad(g.angle / 2)))
+			local halfCos = math.cos(math.rad((g.angle or 120) / 2))
+			if d > g.range + padding then
+				return false
+			end
+			if (g.angle or 120) <= 180 and fwd < -0.35 then
+				return false
+			end
+			return d <= 0.6 or (fwd / math.max(d, 0.001)) >= halfCos
 		end
 		return false
 	end
 	PE.insideCue = inside
+	local function effectiveTeleScale(actor)
+		local s = tonumber(actor and actor:GetAttribute("SizeScale")) or 1
+		if s <= 0 then
+			s = 1
+		end
+		local mk = actor and (actor:GetAttribute("MobKind") or actor:GetAttribute("MobType"))
+		if mk == "MutantBear" or mk == "Mutant Bear" then
+			s = s * 0.65
+		end
+		return s
+	end
+	PE.effectiveTeleScale = effectiveTeleScale
 	local function parseStrikeValue(hit, scale)
 		local raw = type(hit and hit.value) == "string" and hit.value or ""
 		local marker = tostring(hit and hit.marker or "")
 		local p = string.split(raw, "|")
+		local n1 = tonumber(p[1])
 		local n2 = tonumber(p[2])
 		local n3 = tonumber(p[3])
 		local s = scale or 1
 
+		-- Sweep format is "range|height" (e.g. "22|6", "18|2")
+		if marker == "Sweep" then
+			local r = (n1 and n1 > 0) and n1 or 16
+			local h = (n2 and n2 > 0) and math.max(n2 * s, 4.0) or nil
+			return { shape = "circle", range = math.max(r * s, 6.5), height = h, offset = 0 }
+		end
+		-- Rain format is "offset|radius|dur" (e.g. "20|9|0.6")
+		if marker == "Rain" then
+			local off = n1 or 0
+			local r = (n2 and n2 > 0) and n2 or 9
+			return { shape = "circle", range = math.max(r * s, 5.5), offset = off * s }
+		end
+		-- Breath format is "dur|range" (e.g. "1.2|26")
+		if marker == "Breath" then
+			local r = (n2 and n2 > 0) and n2 or 24
+			return { shape = "cone", range = math.max(r * s, 10), angle = 80, offset = 0 }
+		end
+		-- Secondary VFX markers (Claw/Slash) carry roll angles in p[2], never use as stud range
+		if marker == "Claw" or marker == "Slash" then
+			return { shape = "cone", range = math.max(6.5 * s + 3.5, 8.5), angle = 145, offset = 0 }
+		end
 		if n2 and n2 > 0 then
-			if n3 and n3 > 0 and n3 <= 360 then
-				return { shape = "cone", range = n2 * s + 1.5, angle = n3, offset = 0 }
+			if marker == "Spray" or (n3 and n3 > 0 and n3 <= 360) then
+				return { shape = "cone", range = n2 * s + 1.5, angle = (n3 and n3 > 0 and n3 <= 360) and n3 or 55, offset = 0 }
 			end
 			if p[3] == "arrow" or marker == "Throw" or marker == "Shoot" or marker == "Fire" then
-				return { shape = "lane", range = n2 * s, width = 4.5 * s, offset = 0 }
+				return { shape = "lane", range = n2 * s, width = 5.0 * s, offset = 0 }
 			end
-			if marker == "Slam" or marker == "Roar" or marker == "Stomp" or marker == "Shatter" or marker == "Spin" then
-				return { shape = "circle", range = math.max(n2 * s, 5.5), offset = 0 }
+			if
+				marker == "Slam"
+				or marker == "Roar"
+				or marker == "Stomp"
+				or marker == "Shatter"
+				or marker == "Spin"
+				or marker == "Gust"
+				or marker == "Swarm"
+			then
+				return { shape = "circle", range = math.max(n2 * s, 6.0), offset = 0 }
 			end
-			return { shape = "cone", range = math.max(n2 * s + 3.0, 8.5), angle = 145, offset = 0 }
+			return { shape = "cone", range = math.max(n2 * s + 3.5, 8.5), angle = 145, offset = 0 }
 		end
-		return { shape = "cone", range = 9.0 * s, angle = 140, offset = 0 }
+		return { shape = "cone", range = math.max(9.0 * s, 8.5), angle = 140, offset = 0 }
 	end
+	PE.parseStrikeValue = parseStrikeValue
+	local function applyLiveTeleOverrides(actor, g)
+		if not actor or not g then
+			return g, nil, nil
+		end
+		local srvNow = Workspace:GetServerTimeNow()
+		local origin, direction = nil, nil
+		local ov = actor:GetAttribute("MobTeleOv")
+		if type(ov) == "string" and ov ~= "" then
+			local p = string.split(ov, "|")
+			local ts = tonumber(p[1])
+			if ts and (srvNow - ts) < 4 and p[2] == g.shape then
+				if g.shape == "circle" then
+					local x, y, z, r = tonumber(p[3]), tonumber(p[4]), tonumber(p[5]), tonumber(p[6])
+					if x and y and z then
+						origin = Vector3.new(x, y, z)
+						g = { shape = "circle", range = (r and r > 0) and r or g.range, offset = 0 }
+					end
+				elseif g.shape == "lane" then
+					local x, y, z = tonumber(p[3]), tonumber(p[4]), tonumber(p[5])
+					local dx, dz = tonumber(p[6]), tonumber(p[7])
+					local len, wid = tonumber(p[8]), tonumber(p[9])
+					if x and y and z and dx and dz then
+						local dir = Vector3.new(dx, 0, dz)
+						if dir.Magnitude > 0.01 then
+							origin = Vector3.new(x, y, z)
+							direction = dir.Unit
+							g = {
+								shape = "lane",
+								range = (len and len > 0) and len or g.range,
+								width = (wid and wid > 0) and wid or g.width,
+								offset = 0,
+							}
+						end
+					end
+				end
+			end
+		end
+		local fol = actor:GetAttribute("MobTeleFol")
+		if not origin and type(fol) == "string" and fol ~= "" then
+			local p = string.split(fol, "|")
+			local ts = tonumber(p[1])
+			if ts and (srvNow - ts) < 4 and p[2] == g.shape then
+				local d1, d2 = tonumber(p[3]), tonumber(p[4])
+				if g.shape == "circle" then
+					g = { shape = "circle", range = (d1 and d1 > 0) and d1 or g.range, offset = d2 or g.offset or 0 }
+				elseif g.shape == "lane" then
+					g = {
+						shape = "lane",
+						range = (d1 and d1 > 0) and d1 or g.range,
+						width = (d2 and d2 > 0) and d2 or g.width,
+						offset = g.offset or 0,
+					}
+				elseif g.shape == "cone" then
+					g = {
+						shape = "cone",
+						range = (d1 and d1 > 0) and d1 or g.range,
+						angle = (d2 and d2 > 0 and d2 <= 360) and d2 or g.angle,
+						offset = g.offset or 0,
+					}
+				end
+			end
+		end
+		return g, origin, direction
+	end
+	local function resolveHitGeometry(actor, hit, trackPos)
+		local s = effectiveTeleScale(actor)
+		local g, geoSrc
+		if hit.geo then
+			local srcGeo = hit.geo
+			local mode = hit.scaleMode or "world"
+			if mode == "tele" then
+				g = {
+					shape = srcGeo.shape,
+					range = (srcGeo.range or 10) * s,
+					width = srcGeo.width and (srcGeo.width * s) or nil,
+					angle = srcGeo.angle,
+					offset = (srcGeo.offset or 0) * s,
+				}
+			elseif mode == "melee" then
+				g = {
+					shape = srcGeo.shape or "cone",
+					range = math.max((srcGeo.range or 6) * s + 3.5, 8.5),
+					angle = srcGeo.angle or 145,
+					offset = (srcGeo.offset or 0) * s,
+				}
+			else
+				g = {
+					shape = srcGeo.shape,
+					range = srcGeo.range,
+					width = srcGeo.width,
+					angle = srcGeo.angle,
+					offset = srcGeo.offset or 0,
+				}
+			end
+			geoSrc = "MOB_ANIM_DB"
+		else
+			g = parseCue(hit.telegraph, s)
+			geoSrc = "CLIENT_TELEGRAPH_CUE"
+			if not g then
+				g = parseStrikeValue(hit, s)
+				geoSrc = "MARKER_VALUE_GEO"
+			end
+		end
+		local origin, direction
+		g, origin, direction = applyLiveTeleOverrides(actor, g)
+		-- Leap-to-circle skills: smoothly shift offset from landing telegraph to 0 as mob completes the leap
+		if
+			not origin
+			and hit.chargeStart
+			and hit.chargeEnd
+			and g.shape == "circle"
+			and g.offset
+			and g.offset > 0
+			and type(trackPos) == "number"
+		then
+			local prog = math.clamp((trackPos - hit.chargeStart) / math.max(hit.chargeEnd - hit.chargeStart, 0.05), 0, 1)
+			g.offset = g.offset * (1 - prog)
+		end
+		return g, geoSrc, origin, direction
+	end
+	PE.resolveHitGeometry = resolveHitGeometry
 
 	local function threatInside(item, eta)
-		if not allowed(item.attacker) then
+		if item.attacker and not allowed(item.attacker) then
 			return false
 		end
-		local a, m, f = root(item.attacker), getHRP(), facing(item.attacker)
-		if not a or not m or not f then
+		local m = getHRP()
+		if not m then
 			return false
+		end
+		local a = item.attacker and root(item.attacker) or nil
+		local f = item.attacker and facing(item.attacker) or nil
+		local origin = item.origin or (a and a.Position)
+		local forward = item.direction or f or Vector3.new(0, 0, -1)
+		if not origin then
+			return false
+		end
+		local g = item.geometry
+		if item.hitSpec and item.hitSpec.chargeStart and item.track and item.attacker and not item.origin then
+			g = resolveHitGeometry(item.attacker, item.hitSpec, item.track.TimePosition)
 		end
 		local horizon = S.parry.predictVel and math.clamp(eta, 0, 0.16) or 0
-		local origin = item.origin or a.Position
-		local forward = item.direction or f
 		local right = Vector3.new(-forward.Z, 0, forward.X)
 		local delta = m.Position + m.AssemblyLinearVelocity * horizon - origin
-		if not item.origin then
+		if not item.origin and a then
 			delta = delta - a.AssemblyLinearVelocity * horizon
 		end
-		if delta.Magnitude > (S.parry.range or 26) + ((item.geometry and item.geometry.range) or 0) then
+		if delta.Magnitude > (S.parry.range or 26) + ((g and g.range) or 0) then
 			return false
 		end
 		if S.parry.hitboxCheck == false then
 			return math.abs(delta.Y) <= (S.parry.verticalTolerance or 8)
 		end
-		return inside(item.geometry, delta:Dot(forward), delta:Dot(right), delta.Y, S.parry.hitboxPadding or 1)
+		return inside(g, delta:Dot(forward), delta:Dot(right), delta.Y, S.parry.hitboxPadding or 1)
 	end
 	local function enqueue(state, hit, index)
-		if not S.parry.enabled or state.done[index] then
+		local doneKey = hit.castKey and (hit.castKey .. ":" .. tostring(index)) or index
+		if not S.parry.enabled or state.done[doneKey] then
 			return
 		end
-		local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
-		local g = hit.geo
-		local geoSrc = "BOSS_TIMING_TABLE"
-		if not g then
-			g = parseCue(hit.telegraph, scale)
-			geoSrc = "CLIENT_TELEGRAPH_CUE"
-		end
-		if not g then
-			g = parseStrikeValue(hit, scale)
-			geoSrc = "MARKER_VALUE_GEO"
-		end
+		local g, geoSrc, origin, direction = resolveHitGeometry(state.actor, hit, state.track.TimePosition)
 		local speed = state.track.Speed
 		if speed <= 0 then
 			return
 		end
-		local eta = (hit.at - state.track.TimePosition) / speed
+		local flight = 0
+		if hit.projSpeed and hit.projSpeed > 0 then
+			local a, m = root(state.actor), getHRP()
+			if a and m then
+				local d = (m.Position - a.Position).Magnitude
+				if d > 8 then
+					flight = math.clamp((d - 6) / hit.projSpeed, 0, 0.35)
+				end
+			end
+		end
+		local eta = (hit.at - state.track.TimePosition) / speed + flight
 		if eta < -0.025 then
 			return
 		end
-		local key = tostring(state.serial) .. "|" .. index
+		-- Cancel any prior learned/fallback placeholder for this track now that verified hit data is active
+		for i = #PE.pending, 1, -1 do
+			local ex = PE.pending[i]
+			if ex.track == state.track and ex.strike == "fb" then
+				ex.cancelled = true
+			end
+		end
+		local key = tostring(state.serial) .. "|" .. tostring(doneKey)
 		local item = enqueueThreat({
 			attacker = state.actor,
 			track = state.track,
@@ -4103,27 +6418,178 @@ do
 			attackId = key,
 			laneKey = key,
 			hitAt = os.clock() + eta,
-			priority = (geoSrc == "CLIENT_TELEGRAPH_CUE" or geoSrc == "BOSS_TIMING_TABLE") and 3 or 2,
+			priority = (geoSrc == "CLIENT_TELEGRAPH_CUE" or geoSrc == "MOB_ANIM_DB") and 3 or 2,
 			hasGroundGeo = true,
 			range = g.range,
 			source = state.name .. ":" .. hit.marker,
 			actionType = hit.actionType or "Block",
 			forceDodge = hit.forceDodge == true,
 		})
-		if item then
-			item.state, item.strike, item.markerAt = state, index, hit.at
+		if item and item.attackId == key and not item.fromTelegraph then
+			item.state, item.strike, item.markerAt = state, doneKey, hit.at
 			item.geometry, item.geometrySource = g, geoSrc
+			item.origin, item.direction = origin, direction
+			item.hitSpec, item.projSpeed = hit, hit.projSpeed
+		end
+	end
+	local function enqueueServerTelegraph(attacker, source, g, dur, origin, direction, actionType, forceDodge)
+		if not S.parry.enabled or not g or not dur or dur <= 0 then
+			return nil
+		end
+		local ts = tonumber(Workspace:GetAttribute("MobFxTimeScale"))
+		if ts and ts > 0 then
+			dur = dur * ts
+		end
+		local now = os.clock()
+		local hitAt = now + dur
+		local key = "tele|" .. tostring(attacker and attacker.Name or "world") .. "|" .. source .. "|" .. tostring(math.floor(hitAt * 10))
+		local item = enqueueThreat({
+			attacker = attacker,
+			attackId = key,
+			laneKey = origin and key or nil,
+			fixedPos = origin ~= nil,
+			hitAt = hitAt,
+			priority = 4,
+			fromTelegraph = true,
+			hasGroundGeo = true,
+			range = g.range,
+			source = source,
+			actionType = actionType or "Block",
+			forceDodge = forceDodge == true,
+		})
+		if item then
+			item.geometry = g
+			item.geometrySource = "SERVER_TELEGRAPH"
+			item.origin = origin
+			item.direction = direction
+		end
+		return item
+	end
+	PE.enqueueServerTelegraph = enqueueServerTelegraph
+	local function handleMobFxQ(model)
+		local raw = model:GetAttribute("MobFxQ")
+		if type(raw) ~= "string" or raw == "" then
+			return
+		end
+		if not allowed(model) then
+			return
+		end
+		local chunks = string.split(raw, ";")
+		for i = 2, #chunks do
+			local hName, payload = string.match(chunks[i], "^([^#]+)#(.*)$")
+			if hName and payload then
+				local p = string.split(payload, "|")
+				if hName == "TelegraphAt" then
+					local r, dur = tonumber(p[1]), tonumber(p[2])
+					local x, y, z = tonumber(p[3]), tonumber(p[4]), tonumber(p[5])
+					if r and r > 0 and dur and dur > 0 and x and y and z then
+						enqueueServerTelegraph(
+							model,
+							owner(model) .. ":TelegraphAt",
+							{ shape = "circle", range = r, offset = 0 },
+							dur,
+							Vector3.new(x, y, z),
+							nil
+						)
+					end
+				elseif hName == "TeleFollowAt" then
+					local sh = p[1]
+					local d1, d2, dur = tonumber(p[2]), tonumber(p[3]), tonumber(p[4])
+					if dur and dur > 0 and d1 and d1 > 0 then
+						local g
+						if sh == "circle" then
+							g = { shape = "circle", range = d1, offset = d2 or 0 }
+						elseif sh == "lane" and d2 and d2 > 0 then
+							g = { shape = "lane", range = d1, width = d2, offset = 0 }
+						elseif sh == "cone" and d2 and d2 > 0 and d2 <= 360 then
+							g = { shape = "cone", range = d1, angle = d2, offset = 0 }
+						end
+						if g then
+							enqueueServerTelegraph(model, owner(model) .. ":TeleFollowAt", g, dur, nil, nil)
+						end
+					end
+				elseif hName == "LaneAt" then
+					local x1, y1, z1 = tonumber(p[1]), tonumber(p[2]), tonumber(p[3])
+					local x2, y2, z2 = tonumber(p[4]), tonumber(p[5]), tonumber(p[6])
+					local w, dur = tonumber(p[7]) or 10, tonumber(p[8]) or 0.7
+					if x1 and y1 and z1 and x2 and y2 and z2 and dur > 0 then
+						local flat = Vector3.new(x2 - x1, 0, z2 - z1)
+						if flat.Magnitude >= 1 then
+							enqueueServerTelegraph(
+								model,
+								owner(model) .. ":LaneAt",
+								{ shape = "lane", range = flat.Magnitude, width = w, offset = 0 },
+								dur,
+								Vector3.new(x1, y1, z1),
+								flat.Unit
+							)
+						end
+					end
+				elseif hName == "ConeAt" then
+					local x, y, z = tonumber(p[1]), tonumber(p[2]), tonumber(p[3])
+					local dx, dz = tonumber(p[4]), tonumber(p[5])
+					local r, ang, dur = tonumber(p[6]) or 30, tonumber(p[7]) or 90, tonumber(p[8]) or 0.9
+					if x and y and z and dx and dz and dur > 0 then
+						local dir = Vector3.new(dx, 0, dz)
+						if dir.Magnitude > 0.001 then
+							enqueueServerTelegraph(
+								model,
+								owner(model) .. ":ConeAt",
+								{ shape = "cone", range = r, angle = ang, offset = 0 },
+								dur,
+								Vector3.new(x, y, z),
+								dir.Unit
+							)
+						end
+					end
+				elseif hName == "RingWaveAt" then
+					local x, y, z = tonumber(p[1]), tonumber(p[2]), tonumber(p[3])
+					local startR, endR, dur = tonumber(p[4]) or 2, tonumber(p[5]) or 20, tonumber(p[6]) or 0.8
+					if x and y and z and dur > 0 and endR > startR then
+						local origin = Vector3.new(x, y, z)
+						local myHrp = getHRP()
+						local hitDur = dur
+						if myHrp and myHrp.Position then
+							local flatD = Vector3.new(myHrp.Position.X - x, 0, myHrp.Position.Z - z).Magnitude
+							hitDur = math.max(0.06, dur * math.clamp((flatD - startR) / math.max(endR - startR, 1), 0.05, 1))
+						end
+						enqueueServerTelegraph(
+							model,
+							owner(model) .. ":RingWaveAt",
+							{ shape = "circle", range = endR, offset = 0 },
+							hitDur,
+							origin,
+							nil,
+							"Dodge",
+							false
+						)
+					end
+				elseif hName == "SlamAt" then
+					local x, y, z = tonumber(p[1]), tonumber(p[2]), tonumber(p[3])
+					local r = tonumber(p[4]) or 8
+					if x and y and z and r > 0 then
+						enqueueServerTelegraph(
+							model,
+							owner(model) .. ":SlamAt",
+							{ shape = "circle", range = r, offset = 0 },
+							0.08,
+							Vector3.new(x, y, z),
+							nil
+						)
+					end
+				end
+			end
 		end
 	end
 	local function enqueueFallback(state)
-		if not S.parry.enabled or state.done["fb"] then
+		if not S.parry.enabled or state.done["fb"] or (PE.NON_STRIKE_IDS and PE.NON_STRIKE_IDS[state.id]) then
 			return
 		end
 		local speed = state.track.Speed
 		if speed <= 0 then
 			return
 		end
-		local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
+		local scale = effectiveTeleScale(state.actor)
 		local ownerName = owner(state.actor)
 		local castKey = state.actor:GetAttribute("MobCastKey")
 		local learnedAt = PE.getLearnedMedian(ownerName, castKey, state.id)
@@ -4169,7 +6635,7 @@ do
 			source = state.name .. ":" .. (isFb and "fb" or "cal"),
 			actionType = "Block",
 		})
-		if item then
+		if item and item.attackId == key and not item.fromTelegraph then
 			item.state, item.strike, item.markerAt = state, "fb", targetAt
 			item.geometry, item.geometrySource = g, geoSrc
 		end
@@ -4183,20 +6649,29 @@ do
 			return
 		end
 		local id = PE.extractAnimDigits(track.Animation.AnimationId)
-		if not id or id == "0" or (PE.passiveIds and PE.passiveIds[id]) then
+		if not id or id == "0" or (PE.NON_STRIKE_IDS and PE.NON_STRIKE_IDS[id]) then
+			return
+		end
+		local hasKnownTiming = PE.MOB_ANIM_DB and PE.MOB_ANIM_DB[id] ~= nil
+		if not hasKnownTiming and PE.passiveIds and PE.passiveIds[id] then
 			return
 		end
 		local entry = PE.animDb[id]
 		if not entry then
 			local trackName = tostring(track.Name or "")
 			local animName = tostring(track.Animation.Name or "")
-			if PE.isPassiveAnimName and (PE.isPassiveAnimName(trackName) or PE.isPassiveAnimName(animName)) then
+			if not hasKnownTiming and PE.isPassiveAnimName and (PE.isPassiveAnimName(trackName) or PE.isPassiveAnimName(animName)) then
 				PE.passiveIds[id] = true
 				return
 			end
 			local resolvedName = (trackName ~= "" and trackName ~= "Animation") and trackName or (animName ~= "" and animName or "Attack")
 			local isPlr = Players:GetPlayerFromCharacter(model) ~= nil
-			if not isPlr and model.Parent ~= Workspace:FindFirstChild("Mobs") and model:GetAttribute("NPC") ~= true then
+			if
+				not isPlr
+				and model.Parent ~= Workspace:FindFirstChild("Mobs")
+				and model:GetAttribute("NPC") ~= true
+				and model:GetAttribute("AddonBoss") ~= true
+			then
 				return
 			end
 			entry = { name = resolvedName, owner = owner(model), category = isPlr and "Weapons" or "Mobs" }
@@ -4216,18 +6691,20 @@ do
 		tracks[track] = state
 		PE.activeAnims[model] = state
 		PE.requestClip(id)
-		PE.capture("ANIM_START", context(state))
-		local markerNames = { Telegraph = true, ChargeStart = true, ChargeEnd = true }
-		for marker in pairs(PE.STRIKE_MARKERS) do
-			markerNames[marker] = true
-		end
-		for marker in pairs(markerNames) do
-			local markerName = marker
-			state.conns[#state.conns + 1] = track:GetMarkerReachedSignal(markerName):Connect(function(value)
-				local c = context(state)
-				c.marker, c.value = markerName, value
-				PE.capture("MARKER", c)
-			end)
+		if S.parry.recording then
+			PE.capture("ANIM_START", context(state))
+			local markerNames = { Telegraph = true, ChargeStart = true, ChargeEnd = true }
+			for marker in pairs(PE.STRIKE_MARKERS) do
+				markerNames[marker] = true
+			end
+			for marker in pairs(markerNames) do
+				local markerName = marker
+				state.conns[#state.conns + 1] = track:GetMarkerReachedSignal(markerName):Connect(function(value)
+					local c = context(state)
+					c.marker, c.value = markerName, value
+					PE.capture("MARKER", c)
+				end)
+			end
 		end
 		state.conns[#state.conns + 1] = track.Stopped:Connect(function()
 			PE.capture("ANIM_STOP", context(state))
@@ -4280,9 +6757,12 @@ do
 			bind(a)
 		end
 		bucket.conns[#bucket.conns + 1] = model.DescendantAdded:Connect(bind)
-		for _, attribute in ipairs({ "MobCastAt", "MobTeleFol", "MobTeleOv", "MobTeleAt" }) do
+		for _, attribute in ipairs({ "MobCastAt", "MobTeleFol", "MobTeleOv", "MobTeleAt", "MobFxQ" }) do
 			local key = attribute
 			bucket.conns[#bucket.conns + 1] = model:GetAttributeChangedSignal(key):Connect(function()
+				if key == "MobFxQ" then
+					handleMobFxQ(model)
+				end
 				PE.capture("CAST_OR_TELEGRAPH", {
 					actor = model.Name,
 					owner = owner(model),
@@ -4293,27 +6773,182 @@ do
 				})
 			end)
 		end
+		if model.Name == "BeastforgeTitan" or model:GetAttribute("BT_Move") ~= nil or model:GetAttribute("BT_MoveN") ~= nil then
+			local lastMoveStamp = nil
+			local function handleTitanMove()
+				if not S.parry.enabled or not allowed(model) then
+					return
+				end
+				local mv = model:GetAttribute("BT_Move")
+				if type(mv) ~= "string" or mv == "" then
+					return
+				end
+				local mvN = model:GetAttribute("BT_MoveN")
+				local mvT = tonumber(model:GetAttribute("BT_MoveT"))
+				local stamp = tostring(mv) .. "|" .. tostring(mvN or mvT or "")
+				if lastMoveStamp == stamp then
+					return
+				end
+				lastMoveStamp = stamp
+				local spd = math.max(tonumber(model:GetAttribute("BT_Speed")) or 1, 0.25)
+				local elapsed = 0
+				if mvT and Workspace and type(Workspace.GetServerTimeNow) == "function" then
+					elapsed = math.max(0, Workspace:GetServerTimeNow() - mvT)
+				end
+				local function rem(baseSec)
+					return math.max(0.05, (baseSec / spd) - elapsed)
+				end
+				local yaw = tonumber(model:GetAttribute("BT_Yaw"))
+				local dir = yaw and Vector3.new(math.sin(yaw), 0, -math.cos(yaw)) or facing(model)
+				if mv == "sweep" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:sweep",
+						{ shape = "cone", range = 64, angle = 220, offset = 0 },
+						rem(1.55),
+						nil,
+						dir,
+						"Block",
+						false
+					)
+				elseif mv == "crush" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:crush",
+						{ shape = "circle", range = 46, offset = 0 },
+						rem(1.35),
+						nil,
+						dir,
+						"Dodge",
+						true
+					)
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:crush_wave",
+						{ shape = "circle", range = 62, offset = 0 },
+						rem(1.35) + 0.65,
+						getModelPos(model),
+						nil,
+						"Dodge",
+						true
+					)
+				elseif mv == "snag" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:snag",
+						{ shape = "cone", range = 115, angle = 110, offset = 0 },
+						rem(0.6),
+						nil,
+						dir,
+						"Block",
+						false
+					)
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:snag_punch",
+						{ shape = "circle", range = 16, offset = 0 },
+						rem(1.45),
+						nil,
+						dir,
+						"Block",
+						false
+					)
+				elseif mv == "roar" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:roar",
+						{ shape = "circle", range = 46, offset = 0 },
+						rem(0.8),
+						nil,
+						nil,
+						"Block",
+						false
+					)
+				elseif mv == "quake" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:quake",
+						{ shape = "circle", range = 72, offset = 0 },
+						rem(1.1),
+						getModelPos(model),
+						nil,
+						"Dodge",
+						true
+					)
+				elseif mv == "crash" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:crash",
+						{ shape = "circle", range = 70, offset = 0 },
+						rem(3.8),
+						getModelPos(model),
+						nil,
+						"Dodge",
+						true
+					)
+				elseif mv == "barrage" then
+					enqueueServerTelegraph(
+						model,
+						"BeastforgeTitan:barrage",
+						{ shape = "circle", range = 14, offset = 0 },
+						rem(1.6),
+						getHRP() and getHRP().Position or getModelPos(model),
+						nil,
+						"Dodge",
+						true
+					)
+				end
+			end
+			bucket.conns[#bucket.conns + 1] = model:GetAttributeChangedSignal("BT_MoveN"):Connect(handleTitanMove)
+			if model:GetAttribute("BT_MoveN") == nil then
+				bucket.conns[#bucket.conns + 1] = model:GetAttributeChangedSignal("BT_Move"):Connect(handleTitanMove)
+			end
+		end
 	end
-	local function hookFolder(folder)
+	local function hookFolder(folder, recursive)
 		if folders[folder] then
 			return
 		end
 		folders[folder] = true
-		for _, m in ipairs(folder:GetChildren()) do
-			hookModel(m)
+		if recursive then
+			for _, d in ipairs(folder:GetDescendants()) do
+				if d:IsA("Model") and (d:GetAttribute("AddonBoss") == true or d:GetAttribute("NPC") == true or d:FindFirstChildOfClass("Humanoid")) then
+					hookModel(d)
+				end
+			end
+			regConn(folder.DescendantAdded:Connect(function(d)
+				if d:IsA("Model") and (d:GetAttribute("AddonBoss") == true or d:GetAttribute("NPC") == true or d:FindFirstChildOfClass("Humanoid")) then
+					hookModel(d)
+				end
+			end))
+			regConn(folder.DescendantRemoving:Connect(function(d)
+				if models[d] then
+					unhookModel(d)
+				end
+			end))
+		else
+			for _, m in ipairs(folder:GetChildren()) do
+				hookModel(m)
+			end
+			regConn(folder.ChildAdded:Connect(hookModel))
+			regConn(folder.ChildRemoved:Connect(unhookModel))
 		end
-		regConn(folder.ChildAdded:Connect(hookModel))
-		regConn(folder.ChildRemoved:Connect(unhookModel))
 	end
 	for _, name in ipairs({ "Mobs", "Characters", "EldforgeAddonsTrials" }) do
 		local f = Workspace:FindFirstChild(name)
 		if f then
-			hookFolder(f)
+			hookFolder(f, name == "EldforgeAddonsTrials")
 		end
+	end
+	local titanModel = Workspace:FindFirstChild("BeastforgeTitan")
+	if titanModel then
+		hookModel(titanModel)
 	end
 	regConn(Workspace.ChildAdded:Connect(function(f)
 		if f.Name == "Mobs" or f.Name == "Characters" or f.Name == "EldforgeAddonsTrials" then
-			hookFolder(f)
+			hookFolder(f, f.Name == "EldforgeAddonsTrials")
+		elseif f.Name == "BeastforgeTitan" then
+			hookModel(f)
 		end
 	end))
 	local function recordImpact(kind, amount)
@@ -4402,6 +7037,8 @@ do
 				return
 			end
 			if path:find("PerfectBlock", 1, true) then
+				lastPerfectBlockAt = os.clock()
+				lastPerfectBlockAttacker = PE.lastDefendCtx and PE.lastDefendCtx.attacker or nil
 				PE.recordOutcome(nil, "PERFECT_BLOCK")
 				recordImpact("PERFECT_BLOCK")
 			elseif path:find("PerfectDodge", 1, true) then
@@ -4415,6 +7052,24 @@ do
 	end
 	local addon = getAddonRemote("AddonFx")
 	if addon then
+		local function findNearestAddonBoss(pos)
+			if typeof(pos) ~= "Vector3" then
+				return nil
+			end
+			local best, bestD = nil, 250
+			for _, m in ipairs(CollectionService:GetTagged("AddonBoss")) do
+				if m:IsA("Model") and m:GetAttribute("AddonBossDead") ~= true and allowed(m) then
+					local p = getModelPos(m)
+					if p then
+						local d = (p - pos).Magnitude
+						if d < bestD then
+							best, bestD = m, d
+						end
+					end
+				end
+			end
+			return best
+		end
 		regConn(addon.OnClientEvent:Connect(function(kind, actor, sub, data)
 			if kind ~= "Skill" or actor ~= "Boss" or type(data) ~= "table" then
 				return
@@ -4429,7 +7084,50 @@ do
 				width = data.width,
 			}
 			PE.capture("ADDON_BOSS_CUE", fields)
-			-- No caster inference, default radii, warning fraction or fabricated projectile ETA.
+			if not S.parry.enabled then
+				return
+			end
+			local dur = math.max(0.3, tonumber(data.duration) or 1)
+			if sub == "warn" and typeof(data.position) == "Vector3" then
+				local r = tonumber(data.radius) or 6
+				enqueueServerTelegraph(
+					findNearestAddonBoss(data.position),
+					"AddonBoss:warn",
+					{ shape = "circle", range = r, offset = 0 },
+					dur,
+					data.position,
+					nil
+				)
+			elseif sub == "warn_cone" and typeof(data.position) == "Vector3" and typeof(data.dir) == "Vector3" then
+				local dir = Vector3.new(data.dir.X, 0, data.dir.Z)
+				if dir.Magnitude > 0.01 then
+					enqueueServerTelegraph(
+						findNearestAddonBoss(data.position),
+						"AddonBoss:warn_cone",
+						{
+							shape = "cone",
+							range = tonumber(data.range) or 8,
+							angle = math.clamp(tonumber(data.angle) or 90, 10, 340),
+							offset = 0,
+						},
+						dur,
+						data.position,
+						dir.Unit
+					)
+				end
+			elseif sub == "warn_line" and typeof(data.from) == "Vector3" and typeof(data.to) == "Vector3" then
+				local flat = Vector3.new(data.to.X - data.from.X, 0, data.to.Z - data.from.Z)
+				if flat.Magnitude >= 0.5 then
+					enqueueServerTelegraph(
+						findNearestAddonBoss(data.from),
+						"AddonBoss:warn_line",
+						{ shape = "lane", range = flat.Magnitude, width = tonumber(data.width) or 3, offset = 0 },
+						dur,
+						data.from,
+						flat.Unit
+					)
+				end
+			end
 		end))
 	end
 	regConn(UserInputService.InputBegan:Connect(function(input, processed)
@@ -4440,7 +7138,7 @@ do
 		end
 		if input.KeyCode == Enum.KeyCode.F6 and not processed and not UserInputService:GetFocusedTextBox() then
 			S.parry.enabled = not S.parry.enabled
-			local toggle = EldforgeHub.Library.Toggles and EldforgeHub.Library.Toggles.ParryEnabled
+			local toggle = ClientCtx.Library.Toggles and ClientCtx.Library.Toggles.ParryEnabled
 			if toggle and type(toggle.SetValue) == "function" then
 				toggle:SetValue(S.parry.enabled)
 			end
@@ -4452,8 +7150,8 @@ do
 			PE.capture("MANUAL_GUARD", { pressed = false })
 		end
 	end))
-	-- 3D LIVE PARRY HITBOX VISUALIZER (View Hitbox)
-	local vizFolder, vizParts, vizLabels = nil, {}, {}
+	-- 3D LIVE TIMING BOUNDS VISUALIZER (True 3D Cylinder, Box, and Multi-Slice Wedge Sector Prism)
+	local vizFolder, vizParts, vizWedges, vizLabels = nil, {}, {}, {}
 	local function clearHitboxViz()
 		PE.vizCount = 0
 		if vizFolder then
@@ -4461,6 +7159,7 @@ do
 			vizFolder = nil
 		end
 		table.clear(vizParts)
+		table.clear(vizWedges)
 		table.clear(vizLabels)
 	end
 	PE.clearHitboxViz = clearHitboxViz
@@ -4469,17 +7168,18 @@ do
 		local cam = Workspace.CurrentCamera
 		if not cam then return nil end
 		if vizFolder and vizFolder.Parent == cam then return vizFolder end
-		local ex = cam:FindFirstChild("FluffyHitboxViz")
+		local ex = cam:FindFirstChild("ClientBoundsViz")
 		if ex then pcall(function() ex:Destroy() end) end
 		vizFolder = Instance.new("Folder")
-		vizFolder.Name = "FluffyHitboxViz"
+		vizFolder.Name = "ClientBoundsViz"
 		vizFolder.Parent = cam
 		table.clear(vizParts)
+		table.clear(vizWedges)
 		table.clear(vizLabels)
 		return vizFolder
 	end
 
-	local function acquireVizPart(idx, shapeEnum, cf, size, color, trans)
+	local function acquireVizPart(idx, shapeEnum, cf, size, color, trans, materialEnum, showBoxOutline)
 		local folder = ensureVizFolder()
 		if not folder then return nil end
 		local p = vizParts[idx]
@@ -4491,12 +7191,11 @@ do
 			p.CanTouch = false
 			p.CanQuery = false
 			p.CastShadow = false
-			p.Material = Enum.Material.ForceField
 			p.TopSurface = Enum.SurfaceType.Smooth
 			p.BottomSurface = Enum.SurfaceType.Smooth
 			local sb = Instance.new("SelectionBox")
 			sb.Name = "Outline"
-			sb.LineThickness = 0.04
+			sb.LineThickness = 0.035
 			sb.SurfaceTransparency = 1
 			sb.Adornee = p
 			sb.Parent = p
@@ -4504,16 +7203,52 @@ do
 			vizParts[idx] = p
 		end
 		if p.Shape ~= shapeEnum then p.Shape = shapeEnum end
+		local mat = materialEnum or Enum.Material.SmoothPlastic
+		if p.Material ~= mat then p.Material = mat end
 		p.Size = size
 		p.CFrame = cf
 		p.Color = color
 		p.Transparency = trans
 		local sb = p:FindFirstChild("Outline")
 		if sb then
-			sb.Color3 = color
-			sb.Transparency = 0.15
+			if showBoxOutline then
+				sb.Color3 = color
+				sb.Transparency = 0.15
+			else
+				sb.Transparency = 1
+			end
 		end
 		return p
+	end
+
+	local function acquireVizWedge(idx, cf, size, color, trans)
+		local folder = ensureVizFolder()
+		if not folder then return nil end
+		local w = vizWedges[idx]
+		if not w or not w.Parent then
+			w = Instance.new("WedgePart")
+			w.Name = "HBW_" .. tostring(idx)
+			w.Anchored = true
+			w.CanCollide = false
+			w.CanTouch = false
+			w.CanQuery = false
+			w.CastShadow = false
+			w.Material = Enum.Material.SmoothPlastic
+			w.TopSurface = Enum.SurfaceType.Smooth
+			w.BottomSurface = Enum.SurfaceType.Smooth
+			w.Parent = folder
+			vizWedges[idx] = w
+		end
+		w.Size = size
+		w.CFrame = cf
+		w.Color = color
+		w.Transparency = trans
+		return w
+	end
+
+	local function rotateFlatY(v, ang)
+		local c, s = math.cos(ang), math.sin(ang)
+		return Vector3.new(v.X * c + v.Z * s, 0, -v.X * s + v.Z * c)
 	end
 
 	local function acquireVizLabel(idx, worldPos, text, color)
@@ -4576,92 +7311,156 @@ do
 		local entries = {}
 		local seenTracks = {}
 		for _, item in ipairs(PE.pending) do
-			if not item.cancelled and item.geometry and allowed(item.attacker) then
-				if item.track then seenTracks[item.track] = true end
-				table.insert(entries, {
-					attacker = item.attacker,
-					origin = item.origin,
-					direction = item.direction,
-					geometry = item.geometry,
-					eta = item.hitAt - now,
-					label = tostring(item.source or item.animName or "Attack"),
-				})
+			if not item.cancelled and item.geometry and (not item.attacker or allowed(item.attacker)) then
+				local eta = item.hitAt - now
+				if eta >= -0.05 and eta <= 2.4 then
+					if item.track then seenTracks[item.track] = true end
+					local g = item.geometry
+					if item.hitSpec and item.hitSpec.chargeStart and item.track and item.attacker and not item.origin then
+						g = resolveHitGeometry(item.attacker, item.hitSpec, item.track.TimePosition)
+					end
+					table.insert(entries, {
+						attacker = item.attacker,
+						origin = item.origin,
+						direction = item.direction,
+						geometry = g,
+						eta = eta,
+						label = tostring(item.source or item.animName or "Attack"),
+					})
+				end
 			end
 		end
 		for track, state in pairs(tracks) do
 			if not seenTracks[track] and track.IsPlaying and track.Speed > 0 and allowed(state.actor) then
 				local overrideHits = PE.getBossOverrideHits and PE.getBossOverrideHits(state.id, state.actor)
 				local clip = PE.clips[state.id]
-				local hit = (overrideHits and overrideHits[1]) or (clip and clip.hits and clip.hits[1])
-				local scale = tonumber(state.actor:GetAttribute("SizeScale")) or 1
-				local g, eta, lbl
-				if hit then
-					g = hit.geo or parseCue(hit.telegraph, scale) or parseStrikeValue(hit, scale)
-					eta = (hit.at - track.TimePosition) / track.Speed
-					lbl = state.name .. ":" .. hit.marker
-				else
-					local med = PE.getLearnedMedian(owner(state.actor), state.actor:GetAttribute("MobCastKey"), state.id)
-					if med then
-						g = { shape = "cone", range = 10 * scale, angle = 140, offset = 0 }
-						eta = (med - track.TimePosition) / track.Speed
-						lbl = state.name .. ":cal"
+				local hitList = (overrideHits and #overrideHits > 0 and overrideHits) or (clip and clip.hits and #clip.hits > 0 and clip.hits)
+				if hitList then
+					for _, hit in ipairs(hitList) do
+						local eta = (hit.at - track.TimePosition) / track.Speed
+						if eta >= -0.05 and eta <= 2.4 then
+							local g, _, origin, direction = resolveHitGeometry(state.actor, hit, track.TimePosition)
+							if g then
+								table.insert(entries, {
+									attacker = state.actor,
+									origin = origin,
+									direction = direction,
+									geometry = g,
+									eta = eta,
+									label = state.name .. ":" .. hit.marker,
+								})
+							end
+						end
 					end
-				end
-				if g and eta and eta >= -0.1 and eta <= 3.0 then
-					table.insert(entries, {
-						attacker = state.actor,
-						geometry = g,
-						eta = eta,
-						label = lbl,
-					})
 				end
 			end
 		end
 
-		local pIdx, lIdx = 0, 0
-		local pad = tonumber(S.parry.hitboxPadding) or 1
-		local maxVisRange = (S.parry.range or 26) + 25
-		local drawCap = math.min(#entries, 12)
+		local pIdx, wIdx, lIdx = 0, 0, 0
+		local pad = tonumber(S.parry.hitboxPadding) or 0.5
+		local maxVisRange = (S.parry.range or 32) + 25
+		local drawCap = math.min(#entries, 10)
+		local neonMat = Enum.Material.Neon
+		local solidMat = Enum.Material.SmoothPlastic
 		for i = 1, drawCap do
 			local e = entries[i]
-			local a, f = root(e.attacker), facing(e.attacker)
-			if a and f then
-				local origin = e.origin or a.Position
-				local forward = e.direction or f
+			local a = e.attacker and root(e.attacker) or nil
+			local f = e.attacker and facing(e.attacker) or nil
+			local origin = e.origin or (a and a.Position)
+			local forward = e.direction or f or Vector3.new(0, 0, -1)
+			if origin and forward then
 				local dist = (myHrp.Position - origin).Magnitude
 				local g = e.geometry
-				if dist <= maxVisRange + g.range then
+				if dist <= maxVisRange + (g.range or 0) then
 					local right = Vector3.new(-forward.Z, 0, forward.X)
 					local delta = myHrp.Position - origin
-					local inHitbox = S.parry.hitboxCheck == false and (math.abs(delta.Y) <= (S.parry.verticalTolerance or 8) and dist <= g.range + pad)
+					local halfH = resolveHitHalfHeight(g)
+					local fullH = halfH * 2
+					local inHitbox = S.parry.hitboxCheck == false and (math.abs(delta.Y) <= halfH and dist <= (g.range or 0) + pad)
 						or inside(g, delta:Dot(forward), delta:Dot(right), delta.Y, pad)
 					local color = inHitbox and Color3.fromRGB(255, 65, 65)
-						or (e.eta <= 0.55 and Color3.fromRGB(255, 175, 45) or Color3.fromRGB(60, 235, 130))
-					local r = math.max(1, g.range + pad)
+						or (e.eta <= 0.45 and Color3.fromRGB(255, 175, 45) or Color3.fromRGB(60, 235, 130))
+					local r = math.max(1, (g.range or 6) + pad)
+					local off = g.offset or 0
+					local botY = origin.Y - halfH + 0.08
+					local topY = origin.Y + halfH - 0.08
+
 					if g.shape == "circle" then
-						local center = origin + forward * (g.offset or 0) - Vector3.new(0, 1.8, 0)
+						-- True 3D Cylinder volume + crisp Neon bottom/top footprint rings (no square SelectionBox)
+						local center = origin + forward * off
+						local cylRot = CFrame.Angles(0, 0, math.rad(90))
 						pIdx = pIdx + 1
-						acquireVizPart(pIdx, Enum.PartType.Cylinder, CFrame.new(center) * CFrame.Angles(0, 0, math.rad(90)), Vector3.new(0.45, r * 2, r * 2), color, 0.72)
+						acquireVizPart(pIdx, Enum.PartType.Cylinder, CFrame.new(center) * cylRot, Vector3.new(fullH, r * 2, r * 2), color, 0.80, solidMat, false)
+						pIdx = pIdx + 1
+						acquireVizPart(pIdx, Enum.PartType.Cylinder, CFrame.new(center.X, botY, center.Z) * cylRot, Vector3.new(0.14, r * 2, r * 2), color, 0.45, neonMat, false)
+						pIdx = pIdx + 1
+						acquireVizPart(pIdx, Enum.PartType.Cylinder, CFrame.new(center.X, topY, center.Z) * cylRot, Vector3.new(0.10, r * 2, r * 2), color, 0.65, neonMat, false)
 					elseif g.shape == "lane" then
+						-- True 3D Box prism matching exact width, length, and 3D height + ground strip
 						local w = (g.width or 6) + pad * 2
-						local center = origin + forward * (r * 0.5) - Vector3.new(0, 1.4, 0)
+						local laneLen = math.max(1, (g.range or 10) + pad * 2)
+						local center = origin + forward * (off + ((g.range or 10) * 0.5))
+						local boxCF = CFrame.lookAt(center, center + forward)
 						pIdx = pIdx + 1
-						acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(center, center + forward), Vector3.new(w, 1.0, r), color, 0.72)
+						acquireVizPart(pIdx, Enum.PartType.Block, boxCF, Vector3.new(w, fullH, laneLen), color, 0.80, solidMat, true)
+						local botCenter = Vector3.new(center.X, botY, center.Z)
+						pIdx = pIdx + 1
+						acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(botCenter, botCenter + forward), Vector3.new(w, 0.14, laneLen), color, 0.45, neonMat, false)
 					else
-						local halfAng = math.rad(math.clamp(g.angle or 135, 25, 300) * 0.5)
-						local stepAng = halfAng * 0.62
-						local stripW = math.max(1.8, r * 0.36)
-						for _, ang in ipairs({ -stepAng, 0, stepAng }) do
-							local dir = (CFrame.Angles(0, ang, 0) * forward)
-							local center = origin + dir * (r * 0.5) - Vector3.new(0, 1.6, 0)
-							pIdx = pIdx + 1
-							acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(center, center + dir), Vector3.new(stripW, 0.45, r), color, 0.75)
+						-- True 3D Multi-Slice Sector Prism using paired right-angle WedgeParts + Neon boundary edges
+						local coneOrigin = origin + forward * off
+						local angDeg = math.clamp(g.angle or 135, 15, 350)
+						local halfAng = math.rad(angDeg * 0.5)
+						local slices = math.clamp(math.ceil(angDeg / 32), 2, 8)
+						local sliceAng = (halfAng * 2) / slices
+						local halfSlice = sliceAng * 0.5
+						local segLen = r * math.cos(halfSlice)
+						local segHalfW = r * math.sin(halfSlice)
+						local botOrigin = Vector3.new(coneOrigin.X, botY, coneOrigin.Z)
+
+						for sIdx = 1, slices do
+							local a0 = -halfAng + (sIdx - 1) * sliceAng
+							local a1 = a0 + sliceAng
+							local am = (a0 + a1) * 0.5
+							local sDir = rotateFlatY(forward, am)
+							local sRight = Vector3.new(-sDir.Z, 0, sDir.X)
+
+							-- Right wedge half (O -> M -> B)
+							local posR = coneOrigin + sDir * (segLen * 0.5) + sRight * (segHalfW * 0.5)
+							wIdx = wIdx + 1
+							acquireVizWedge(wIdx, CFrame.fromMatrix(posR, Vector3.yAxis, sRight, sDir), Vector3.new(fullH, segHalfW, segLen), color, 0.80)
+
+							-- Left wedge half (O -> M -> A)
+							local posL = coneOrigin + sDir * (segLen * 0.5) - sRight * (segHalfW * 0.5)
+							wIdx = wIdx + 1
+							acquireVizWedge(wIdx, CFrame.fromMatrix(posL, -Vector3.yAxis, -sRight, sDir), Vector3.new(fullH, segHalfW, segLen), color, 0.80)
+
+							-- Outer arc Neon edge at base
+							local ptA = botOrigin + rotateFlatY(forward, a0) * r
+							local ptB = botOrigin + rotateFlatY(forward, a1) * r
+							local chord = ptB - ptA
+							if chord.Magnitude > 0.05 then
+								local mid = (ptA + ptB) * 0.5
+								pIdx = pIdx + 1
+								acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(mid, ptB), Vector3.new(0.16, 0.16, chord.Magnitude), color, 0.25, neonMat, false)
+							end
+						end
+
+						-- Left & right radial Neon edge rails at base
+						if angDeg < 350 then
+							for _, edgeAng in ipairs({ -halfAng, halfAng }) do
+								local eDir = rotateFlatY(forward, edgeAng)
+								local railMid = botOrigin + eDir * (r * 0.5)
+								pIdx = pIdx + 1
+								acquireVizPart(pIdx, Enum.PartType.Block, CFrame.lookAt(railMid, railMid + eDir), Vector3.new(0.16, 0.16, r), color, 0.25, neonMat, false)
+							end
 						end
 					end
+
 					lIdx = lIdx + 1
 					local msLeft = math.max(0, math.floor((e.eta or 0) * 1000))
-					local tag = ("%s | %s r%.0f | %dms | %s"):format(e.label, g.shape, r, msLeft, inHitbox and "IN" or "OUT")
-					acquireVizLabel(lIdx, origin + Vector3.new(0, 3.5, 0), tag, color)
+					local tag = ("%s | %s r%.0f h%.0f | %dms | %s"):format(e.label, g.shape, r, fullH, msLeft, inHitbox and "IN" or "OUT")
+					acquireVizLabel(lIdx, Vector3.new(origin.X, origin.Y + halfH + 1.2, origin.Z), tag, color)
 				end
 			end
 		end
@@ -4674,6 +7473,12 @@ do
 				if sb then sb.Transparency = 1 end
 			end
 		end
+		for k = wIdx + 1, #vizWedges do
+			local w = vizWedges[k]
+			if w and w.Parent then
+				w.Transparency = 1
+			end
+		end
 		for k = lIdx + 1, #vizLabels do
 			local h = vizLabels[k]
 			local bb = h and h:FindFirstChild("Tag")
@@ -4681,9 +7486,17 @@ do
 		end
 	end
 
+	local vizWasActive = false
 	regConn(RunService.RenderStepped:Connect(function()
+		local wantViz = S.parry.visualizer == true
+		if not wantViz and not vizWasActive and not faceTarget then
+			return
+		end
 		local now = os.clock()
-		renderHitboxVisualizer(now)
+		if wantViz or vizWasActive then
+			renderHitboxVisualizer(now)
+			vizWasActive = wantViz
+		end
 		if not faceTarget then
 			return
 		end
@@ -4706,32 +7519,48 @@ do
 		if not isAliveEpoch() then
 			return
 		end
+		local parryOn = S.parry.enabled == true
+		local recordOn = S.parry.recording == true
+		if not parryOn and not recordOn and not blockUID and #PE.pending == 0 then
+			return
+		end
 		local now = os.clock()
-		if blockUID and (not S.parry.enabled or now >= releaseAt or blockChar ~= getChar()) then
+		if blockUID and (not parryOn or now >= releaseAt or blockChar ~= getChar()) then
 			releaseBlock()
 		end
-		local observedPing = ping()
-		local net = S.parry.pingComp and observedPing or 0
+		local doSample = recordOn and now >= nextSample
+		if not parryOn and not doSample and #PE.pending == 0 then
+			return
+		end
+		local observedPing = parryOn and ping() or 0
+		local net = (parryOn and S.parry.pingComp) and observedPing or 0
 		for track, state in pairs(tracks) do
 			if track.IsPlaying and allowed(state.actor) then
-				if track.TimePosition + 0.05 < state.lastPos then
-					table.clear(state.done)
-				end
-				state.lastPos = track.TimePosition
-				local overrideHits = PE.getBossOverrideHits and PE.getBossOverrideHits(state.id, state.actor)
-				local clip = PE.clips[state.id]
-				if overrideHits and #overrideHits > 0 then
-					for i, hit in ipairs(overrideHits) do
-						enqueue(state, hit, i)
+				if parryOn then
+					if track.TimePosition + 0.05 < state.lastPos then
+						table.clear(state.done)
 					end
-				elseif clip and clip.hits and #clip.hits > 0 then
-					for i, hit in ipairs(clip.hits) do
-						enqueue(state, hit, i)
+					state.lastPos = track.TimePosition
+					local castKey = state.actor:GetAttribute("MobCastKey")
+					if state.resolvedHits == nil or state.resolvedCastKey ~= castKey then
+						state.resolvedCastKey = castKey
+						state.resolvedHits = (PE.getBossOverrideHits and PE.getBossOverrideHits(state.id, state.actor)) or false
 					end
-				else
-					enqueueFallback(state)
+					local overrideHits = state.resolvedHits or nil
+					local clip = (not overrideHits) and PE.clips[state.id] or nil
+					if overrideHits and #overrideHits > 0 then
+						for i, hit in ipairs(overrideHits) do
+							enqueue(state, hit, i)
+						end
+					elseif clip and clip.hits and #clip.hits > 0 then
+						for i, hit in ipairs(clip.hits) do
+							enqueue(state, hit, i)
+						end
+					else
+						enqueueFallback(state)
+					end
 				end
-				if S.parry.recording and now >= nextSample then
+				if doSample then
 					local c = context(state)
 					if c.dist and c.dist <= S.parry.range then
 						PE.capture("TRACK_SAMPLE", c)
@@ -4739,26 +7568,41 @@ do
 				end
 			end
 		end
-		if now >= nextSample then
+		if doSample then
 			nextSample = now + 0.05
+		end
+		if #PE.pending == 0 then
+			return
 		end
 		local chosen
 		for i = #PE.pending, 1, -1 do
 			local item = PE.pending[i]
 			if item.track and item.markerAt and item.track.Speed > 0 then
-				item.hitAt = now + (item.markerAt - item.track.TimePosition) / item.track.Speed
+				local flight = 0
+				if item.projSpeed and item.projSpeed > 0 and item.attacker then
+					local a, m = root(item.attacker), getHRP()
+					if a and m then
+						local d = (m.Position - a.Position).Magnitude
+						if d > 8 then
+							flight = math.clamp((d - 6) / item.projSpeed, 0, 0.35)
+						end
+					end
+				end
+				item.hitAt = now + (item.markerAt - item.track.TimePosition) / item.track.Speed + flight
 			end
+			local trackDead = (not item.fromTelegraph)
+				and (not item.track or not item.track.IsPlaying or item.track.Speed <= 0)
+			local attackerDead = item.attacker ~= nil and not allowed(item.attacker)
+			local missingOrigin = (not item.attacker) and (not item.origin)
 			if
 				not S.parry.enabled
 				or item.cancelled
-				or not item.attacker
-				or not allowed(item.attacker)
-				or not item.track
-				or not item.track.IsPlaying
-				or item.track.Speed <= 0
+				or attackerDead
+				or missingOrigin
+				or trackDead
 				or now > item.hitAt + 0.025
 			then
-				if item.state then
+				if item.state and (item.cancelled or now > item.hitAt + 0.025) then
 					item.state.done[item.strike] = true
 				end
 				table.remove(PE.pending, i)
@@ -4779,7 +7623,9 @@ do
 		end
 		if chosen and executeDefense(chosen, now) then
 			chosen.cancelled = true
-			chosen.state.done[chosen.strike] = true
+			if chosen.state then
+				chosen.state.done[chosen.strike] = true
+			end
 		end
 	end))
 	function PE.status()
@@ -4868,13 +7714,25 @@ do
 		local pcGui = pg and pg:FindFirstChild("PowerClashUI")
 		local char = getChar()
 		local isClashing = (pcGui and pcGui.Enabled == true) or (char and char:GetAttribute("PowerClash") == true)
-		if isClashing then
-			local rem = ReplicatedStorage:FindFirstChild("PowerClashRemote")
-			if rem then
-				pcall(function()
-					rem:FireServer("Mash")
-				end)
-				PE.hudDirty = true
+		local isSpiritClashing = char and char:GetAttribute("FS_Clash") == true
+		if isClashing or isSpiritClashing then
+			if isClashing then
+				local rem = ReplicatedStorage:FindFirstChild("PowerClashRemote")
+				if rem then
+					pcall(function()
+						rem:FireServer("Mash")
+					end)
+					PE.hudDirty = true
+				end
+			end
+			if isSpiritClashing then
+				local addonIn = getAddonRemote("AddonInput")
+				if addonIn then
+					pcall(function()
+						addonIn:FireServer("Spirit", "mash", 1, nil)
+					end)
+					PE.hudDirty = true
+				end
 			end
 			local rate = math.clamp(tonumber(S.parry.clashRate) or 24, 5, 45)
 			task.wait(1 / rate)
@@ -4885,7 +7743,8 @@ do
 
 	-- Wrap RojoClient.QteKit.Run cleanly + restore on Unload
 	do
-		local rc = LocalPlayer.PlayerScripts:FindFirstChild("RojoClient")
+		local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+		local rc = ps and ps:FindFirstChild("RojoClient")
 		local qteMod = rc and rc:FindFirstChild("QteKit")
 		if qteMod then
 			local ok, QteKit = pcall(require, qteMod)
@@ -4926,7 +7785,7 @@ do
 	end
 
 	-- ========================================================================
-	-- FLOATING DRAGGABLE MILLISECOND COMBAT LOG HUD (BeverlyParryHud)
+	-- FLOATING DRAGGABLE MILLISECOND EVENT LOG HUD (ClientTimingHud)
 	-- ========================================================================
 	local parryHudGui, statsLbl, logLinesFrame, rowLabels = nil, nil, nil, {}
 	local function ensureParryHud()
@@ -4937,12 +7796,12 @@ do
 			return CoreGui.Name
 		end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
 		local sg = Instance.new("ScreenGui")
-		sg.Name = "BeverlyParryHud"
+		sg.Name = "ClientTimingHud"
 		sg.ResetOnSpawn = false
 		sg.IgnoreGuiInset = true
 		sg.DisplayOrder = 45
 		sg.Enabled = (S.parry.logHud == true)
-		sg:SetAttribute("FluffyHubOwner", "Eldforge")
+		sg:SetAttribute("FluffyOwner", "Eldforge")
 		sg.Parent = parent
 
 		local frame = Instance.new("Frame")
@@ -5002,7 +7861,7 @@ do
 			PE.resetCalibrations()
 		end)
 		mkBtn("Clear", -42, 36, function()
-			table.clear(PE.logs)
+			PE.clearLogs()
 			PE.hudDirty = true
 		end)
 
@@ -5100,11 +7959,11 @@ do
 					local entry = PE.logs[#PE.logs - i + 1]
 					lbl.Text = entry and PE.formatLogLine(entry) or ""
 					if entry then
-						if entry.kind == "PERF-B" or entry.kind == "PERF-D" then
+						if entry.kind == "PERF-B" or entry.kind == "PERF-D" or entry.kind == "PERFECT_BLOCK" or entry.kind == "PERFECT_DODGE" or entry.kind == "PARRY" or entry.kind == "EVADE" then
 							lbl.TextColor3 = Color3.fromRGB(163, 230, 53)
-						elseif entry.kind == "BREAK" then
+						elseif entry.kind == "BREAK" or entry.kind == "GUARD_BREAK" or entry.kind == "HIT" then
 							lbl.TextColor3 = Color3.fromRGB(248, 113, 113)
-						elseif entry.kind == "TELE" or entry.kind == "CAST" then
+						elseif entry.kind == "TELE" or entry.kind == "CAST" or entry.kind == "DEF_BLK" or entry.kind == "DEF_DDG" then
 							lbl.TextColor3 = Color3.fromRGB(251, 191, 36)
 						else
 							lbl.TextColor3 = Color3.fromRGB(205, 210, 224)
@@ -5121,36 +7980,38 @@ do
 end
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 05 LOCK-ON AIM ENGINE & AUTO PROGRESSION / HEAL
+-- FLUFFY — 05 TARGET TRACKING & PROGRESSION
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local regCleanup     = EldforgeHub.regCleanup
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local getModelPos    = EldforgeHub.getModelPos
-    local getMobHP       = EldforgeHub.getMobHP
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isBossModel    = EldforgeHub.isBossModel
-    local getMobDisplayName = EldforgeHub.getMobDisplayName
-    local getAllMobs      = EldforgeHub.getAllMobs
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local getPingSec     = EldforgeHub.getPingSec
-    local getEvents      = EldforgeHub.getEvents
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local getStatVal     = EldforgeHub.getStatVal
-    local notify         = EldforgeHub.notify
+    local S              = ClientCtx.S
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regCleanup     = ClientCtx.regCleanup
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getChar        = ClientCtx.getChar
+    local getHRP         = ClientCtx.getHRP
+    local getHum         = ClientCtx.getHum
+    local getModelPos    = ClientCtx.getModelPos
+    local getMobHP       = ClientCtx.getMobHP
+    local isMobAlive     = ClientCtx.isMobAlive
+    local isBossModel    = ClientCtx.isBossModel
+    local getMobDisplayName = ClientCtx.getMobDisplayName
+    local getAllMobs      = ClientCtx.getAllMobs
+    local isLocalAlive   = ClientCtx.isLocalAlive
+    local getPingSec     = ClientCtx.getPingSec
+    local getEvents      = ClientCtx.getEvents
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local getStatVal     = ClientCtx.getStatVal
+    local notify         = ClientCtx.notify
 
     local LockState = {
         target = nil,
         targetName = "None",
         aimPos = nil,
+        dist = 0,
+        hpPct = 0,
     }
-    EldforgeHub.LockState = LockState
+    ClientCtx.LockState = LockState
 
     local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "function")
     local fovCircle, tracerLine, reticleSq = nil, nil, nil
@@ -5199,10 +8060,10 @@ do
         if bannerGui and bannerGui.Parent then return bannerGui end
         local parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
         local sg = Instance.new("ScreenGui")
-        sg.Name = "BeverlyLockBanner"
+        sg.Name = "ClientLockBanner"
         sg.ResetOnSpawn = false
         sg.Enabled = false
-        sg:SetAttribute("FluffyHubOwner", "Eldforge")
+        sg:SetAttribute("FluffyOwner", "Eldforge")
         sg.Parent = parent
 
         local f = Instance.new("Frame")
@@ -5262,6 +8123,24 @@ do
         return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChild("Head") or model:FindFirstChildWhichIsA("BasePart")
     end
 
+    -- Async friend cache so RenderStepped lock-on never yields on IsFriendsWith
+    local friendCache = {}
+    local function cacheFriendStatus(plr)
+        if not plr or plr == LocalPlayer or friendCache[plr.UserId] ~= nil then return end
+        friendCache[plr.UserId] = false
+        task.spawn(function()
+            local okFr, isFr = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
+            if okFr and isAliveEpoch() then
+                friendCache[plr.UserId] = (isFr == true)
+            end
+        end)
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do cacheFriendStatus(plr) end
+    regConn(Players.PlayerAdded:Connect(cacheFriendStatus))
+    regConn(Players.PlayerRemoving:Connect(function(plr)
+        if plr then friendCache[plr.UserId] = nil end
+    end))
+
     local function isTargetValid(model)
         if not model or not model.Parent or model == getChar() then return false end
         local plr = Players:GetPlayerFromCharacter(model)
@@ -5269,13 +8148,21 @@ do
         if plr then
             if pool == "Mobs Only" or pool == "Bosses Only" then return false end
             if S.lockon.ignoreFriends then
-                local okFr, isFr = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
-                if okFr and isFr then return false end
+                if friendCache[plr.UserId] == nil then cacheFriendStatus(plr) end
+                if friendCache[plr.UserId] == true then return false end
             end
             if S.lockon.ignoreGuild then
                 local myG = LocalPlayer:GetAttribute("GuildId") or LocalPlayer:GetAttribute("Guild")
                 local thG = plr:GetAttribute("GuildId") or plr:GetAttribute("Guild")
                 if myG and myG ~= "" and myG == thG then return false end
+            end
+            if S.lockon.ignoreParty ~= false then
+                local myParty = LocalPlayer:GetAttribute("PartyK0412c")
+                local thParty = plr:GetAttribute("PartyK0412c")
+                if myParty and myParty ~= "" and myParty == thParty then return false end
+                local myTeam = LocalPlayer:GetAttribute("WarTeam")
+                local thTeam = plr:GetAttribute("WarTeam")
+                if myTeam and myTeam ~= "" and myTeam == thTeam then return false end
             end
             local hum = model:FindFirstChildOfClass("Humanoid")
             if not hum or hum.Health <= 0 then return false end
@@ -5288,15 +8175,18 @@ do
         end
     end
 
+    local losRayParams = nil
     local function hasLineOfSight(part)
         if not S.lockon.losCheck or not part then return true end
         local cam = Workspace.CurrentCamera
         if not cam then return true end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.FilterDescendantsInstances = { getChar(), part.Parent }
+        if not losRayParams then
+            losRayParams = RaycastParams.new()
+            losRayParams.FilterType = Enum.RaycastFilterType.Exclude
+        end
+        losRayParams.FilterDescendantsInstances = { getChar(), part.Parent }
         local dir = part.Position - cam.CFrame.Position
-        local hit = Workspace:Raycast(cam.CFrame.Position, dir, rp)
+        local hit = Workspace:Raycast(cam.CFrame.Position, dir, losRayParams)
         return hit == nil
     end
 
@@ -5363,10 +8253,22 @@ do
         if S.lockon.predict then
             local hrp = getHRP()
             local dist = hrp and (pos - hrp.Position).Magnitude or 30
-            local lead = math.clamp(dist / 160, 0.02, 0.35) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+            local uid = ClientCtx.getEquippedToolInfo and (ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon"))
+            local isBow = ClientCtx.getWeaponCategory and (ClientCtx.getWeaponCategory(uid) == "Bow")
+            local lead
+            if isBow then
+                local cFrac = math.clamp((tonumber(S.farm and S.farm.bowChargeSec) or 1.35) / 1.4, 0, 1)
+                local arrowSpd = 80 + (400 - 80) * cFrac
+                lead = math.clamp(dist / arrowSpd, 0.01, 0.45) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+            else
+                lead = math.clamp(dist / 160, 0.02, 0.35) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+            end
             local vel = part.AssemblyLinearVelocity
             if vel.Magnitude < 160 then
                 pos = pos + Vector3.new(vel.X * lead, S.lockon.airPitch and vel.Y * lead * 0.5 or 0, vel.Z * lead)
+            end
+            if isBow then
+                pos = pos + Vector3.new(0, 0.5 * 35 * (lead * lead), 0)
             end
         end
         return pos
@@ -5381,26 +8283,27 @@ do
         if mhuMod then
             local ok, mhu = pcall(require, mhuMod)
             if ok and type(mhu) == "table" and type(mhu.GetMouseHit) == "function" then
-                if type(_G.__BeverlyCleanMouseHitFn) ~= "function" then
-                    _G.__BeverlyCleanMouseHitFn = function()
+                if type(_G.__ClientCleanMouseHitFn) ~= "function" then
+                    _G.__ClientCleanMouseHitFn = function()
                         local lpMouse = Players.LocalPlayer and Players.LocalPlayer:GetMouse()
                         return lpMouse and lpMouse.Hit or CFrame.new()
                     end
                 end
 
                 -- Store dynamic callback used by singleton wrapper so re-executions never stack hooks
-                _G.__BeverlyMouseHitRedirect = function(origFn, ...)
+                _G.__ClientMouseHitRedirect = function(origFn, ...)
                     if isAliveEpoch() then
                         if S.lockon.enabled and S.lockon.skillAim and LockState.aimPos then
                             return CFrame.new(LockState.aimPos)
                         end
-                        local uid = EldforgeHub.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
-                        if S.farm.bowAutoAim and EldforgeHub.getWeaponCategory(uid) == "Bow" then
-                            local cs = EldforgeHub.Combat
+                        local uid = ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+                        local wCat = ClientCtx.getWeaponCategory(uid)
+                        if S.farm.bowAutoAim and (wCat == "Bow" or wCat == "Staff" or wCat == "Gun") then
+                            local cs = ClientCtx.Combat
                             if cs and cs.combatAimPos and (S.farm.enabled or S.quests.autoStoryQuest or S.farm.fastM1) then
                                 return CFrame.new(cs.combatAimPos)
-                            elseif type(EldforgeHub.findManualBowAimPos) == "function" then
-                                local mPos = EldforgeHub.findManualBowAimPos()
+                            elseif wCat == "Bow" and type(ClientCtx.findManualBowAimPos) == "function" then
+                                local mPos = ClientCtx.findManualBowAimPos()
                                 if mPos then
                                     return CFrame.new(mPos)
                                 end
@@ -5410,11 +8313,11 @@ do
                     if type(origFn) == "function" then
                         return origFn(...)
                     end
-                    return _G.__BeverlyCleanMouseHitFn()
+                    return _G.__ClientCleanMouseHitFn()
                 end
 
-                if _G.__BeverlyMHUInstalled ~= 3 then
-                    _G.__BeverlyMHUInstalled = 3
+                if _G.__ClientMHUInstalled ~= 3 then
+                    _G.__ClientMHUInstalled = 3
                     local wrappedUpval = false
                     -- Prefer hooking BowCenterAim wrapper's GetMouseHit upvalue (NOT centerHit!) so mhu.GetMouseHit == wrapper stays untouched
                     if type(debug) == "table" and type(debug.getupvalues) == "function" and type(debug.setupvalue) == "function" then
@@ -5447,12 +8350,12 @@ do
                                     end
                                     if highestLoadIdx then
                                         targetIdx = highestLoadIdx
-                                        baseFn = _G.__BeverlyCleanMouseHitFn
+                                        baseFn = _G.__ClientCleanMouseHitFn
                                     end
                                 end
                                 if targetIdx and baseFn then
                                     debug.setupvalue(mhu.GetMouseHit, targetIdx, function(...)
-                                        local cb = _G.__BeverlyMouseHitRedirect
+                                        local cb = _G.__ClientMouseHitRedirect
                                         if type(cb) == "function" then
                                             return cb(baseFn, ...)
                                         end
@@ -5466,7 +8369,7 @@ do
                     if not wrappedUpval then
                         local origFn = mhu.GetMouseHit
                         mhu.GetMouseHit = function(...)
-                            local cb = _G.__BeverlyMouseHitRedirect
+                            local cb = _G.__ClientMouseHitRedirect
                             if type(cb) == "function" then
                                 return cb(origFn, ...)
                             end
@@ -5481,46 +8384,64 @@ do
     -- Native PlayerAim streams every 0.05 s and otherwise overwrites the combat aim.
     -- Redirect its source too, using the same dynamic callback as MouseHitUtil.
     if type(filtergc) == "function" and type(hookfunction) == "function" then
-        _G.__BeverlyPlayerAimHooks = _G.__BeverlyPlayerAimHooks or {}
+        _G.__ClientAimHooks = _G.__ClientAimHooks or {}
         local okAimHook, aimHookErr = pcall(function()
             for _, fn in ipairs(filtergc("function", { Name = "currentAim" }, false)) do
                 local src = debug.info(fn, "s")
                 if type(src) == "string" and src:find("RojoClient.PlayerAim", 1, true)
-                    and not _G.__BeverlyPlayerAimHooks[fn] then
+                    and not _G.__ClientAimHooks[fn] then
                     local original
                     original = hookfunction(fn, function(...)
-                        local redirect = _G.__BeverlyMouseHitRedirect
+                        local redirect = _G.__ClientMouseHitRedirect
                         if type(redirect) == "function" then
                             local hit = redirect(function() return nil end)
                             if typeof(hit) == "CFrame" then return hit.Position end
                         end
                         return original(...)
                     end)
-                    _G.__BeverlyPlayerAimHooks[fn] = true
+                    _G.__ClientAimHooks[fn] = true
                 end
             end
         end)
         if not okAimHook then warn("[Eldforge PlayerAim] " .. tostring(aimHookErr)) end
     end
 
-    -- Lock-On RenderStep
-    local BIND_NAME = "BeverlyEldforgeLockOn_" .. tostring(EldforgeHub.Epoch)
-    RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 2, function()
+    -- Lock-On RenderStep (zero-work idle gate, 10 Hz idle target rescan, dt-normalized camera smoothing)
+    local lockWasActive = false
+    local lastLockScanAt = 0
+    local BIND_NAME = "ClientTargetLock_" .. tostring(ClientCtx.Epoch)
+    RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 2, function(dt)
         if not isAliveEpoch() then return end
-        local cam = Workspace.CurrentCamera
-        local mouseLoc = UserInputService:GetMouseLocation()
+        if not S.lockon.enabled then
+            if lockWasActive then
+                lockWasActive = false
+                LockState.target = nil
+                LockState.targetName = "None"
+                LockState.aimPos = nil
+                LockState.dist = 0
+                LockState.hpPct = 0
+                clearLockVisuals()
+                if bannerGui then bannerGui.Enabled = false end
+            end
+            return
+        end
+        lockWasActive = true
 
+        local cam = Workspace.CurrentCamera
         if fovCircle then
-            fovCircle.Visible = (S.lockon.enabled and S.lockon.showFov) == true
+            fovCircle.Visible = (S.lockon.showFov == true)
             if fovCircle.Visible then
-                fovCircle.Position = mouseLoc
+                fovCircle.Position = UserInputService:GetMouseLocation()
                 fovCircle.Radius = tonumber(S.lockon.fovRadius) or 260
             end
         end
 
-        if not S.lockon.enabled or not isLocalAlive() then
+        if not isLocalAlive() then
             LockState.target = nil
+            LockState.targetName = "None"
             LockState.aimPos = nil
+            LockState.dist = 0
+            LockState.hpPct = 0
             clearLockVisuals()
             if bannerGui then bannerGui.Enabled = false end
             return
@@ -5529,7 +8450,9 @@ do
         if LockState.target and not isTargetValid(LockState.target) then
             LockState.target = nil
         end
-        if not LockState.target then
+        local now = os.clock()
+        if not LockState.target and (now - lastLockScanAt) >= 0.10 then
+            lastLockScanAt = now
             LockState.target = pickLockTarget()
         end
 
@@ -5537,6 +8460,8 @@ do
         if not target then
             LockState.targetName = "Scanning..."
             LockState.aimPos = nil
+            LockState.dist = 0
+            LockState.hpPct = 0
             if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
             if tracerLine then tracerLine.Visible = false end
             if reticleSq then reticleSq.Visible = false end
@@ -5545,16 +8470,32 @@ do
         end
 
         local aimPos = getPredictedPosition(target)
-        LockState.aimPos = aimPos
-        LockState.targetName = getMobDisplayName(target)
-
         local hrp = getHRP()
         if hrp and aimPos then
-            if (aimPos - hrp.Position).Magnitude > (tonumber(S.lockon.maxDist) or 350) then
+            local distNow = (aimPos - hrp.Position).Magnitude
+            if distNow > (tonumber(S.lockon.maxDist) or 350) then
                 LockState.target = nil
+                LockState.aimPos = nil
+                LockState.dist = 0
+                if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
+                if tracerLine then tracerLine.Visible = false end
+                if reticleSq then reticleSq.Visible = false end
+                if bannerGui then bannerGui.Enabled = false end
                 return
             end
-            if S.lockon.faceTarget then
+            LockState.dist = math.floor(distNow)
+        end
+
+        LockState.aimPos = aimPos
+        local lockedPlr = Players:GetPlayerFromCharacter(target)
+        LockState.targetName = lockedPlr and lockedPlr.DisplayName or getMobDisplayName(target)
+        local hp, maxHp = getMobHP(target)
+        LockState.hpPct = (maxHp > 0) and math.floor(math.clamp(hp / maxHp, 0, 1) * 100 + 0.5) or 0
+
+        if hrp and aimPos then
+            local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
+            local farmHolding = ClientCtx.Combat and ClientCtx.Combat.holdTarget ~= nil
+            if S.lockon.faceTarget and not grounded and not farmHolding then
                 local flat = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
                 if (flat - hrp.Position).Magnitude > 0.3 then
                     hrp.CFrame = CFrame.lookAt(hrp.Position, flat)
@@ -5562,7 +8503,9 @@ do
             end
             if S.lockon.camLock and cam then
                 local desired = CFrame.lookAt(cam.CFrame.Position, aimPos)
-                cam.CFrame = cam.CFrame:Lerp(desired, math.clamp(tonumber(S.lockon.smooth) or 0.42, 0.08, 1))
+                local smooth = math.clamp(tonumber(S.lockon.smooth) or 0.42, 0.08, 0.99)
+                local alpha = 1 - ((1 - smooth) ^ (math.clamp(tonumber(dt) or (1 / 60), 0.001, 0.1) * 60))
+                cam.CFrame = cam.CFrame:Lerp(desired, alpha)
             end
         end
 
@@ -5571,7 +8514,7 @@ do
             if not lockHighlight or lockHighlight.Parent ~= target then
                 if lockHighlight then pcall(function() lockHighlight:Destroy() end) end
                 local hl = Instance.new("Highlight")
-                hl.Name = "BeverlyLockHL"
+                hl.Name = "TargetHighlight"
                 hl.FillColor = Color3.fromRGB(251, 191, 36)
                 hl.OutlineColor = Color3.fromRGB(255, 255, 255)
                 hl.FillTransparency = 0.72
@@ -5610,11 +8553,9 @@ do
         if S.lockon.showBanner then
             local b = ensureBanner()
             b.Enabled = true
-            local hp, maxHp = getMobHP(target)
-            local dist = (hrp and aimPos) and math.floor((aimPos - hrp.Position).Magnitude) or 0
             local lv = target:GetAttribute("MobLevel")
             local lvTxt = lv and ("Lv." .. tostring(lv) .. " ") or ""
-            bannerTitle.Text = ("%s%s · %dm"):format(lvTxt, LockState.targetName, dist)
+            bannerTitle.Text = ("%s%s · %dm"):format(lvTxt, LockState.targetName, LockState.dist or 0)
             if maxHp > 0 then
                 bannerHpFill.Size = UDim2.fromScale(math.clamp(hp / maxHp, 0, 1), 1)
             end
@@ -5627,15 +8568,20 @@ do
         pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
     end)
 
-    function EldforgeHub.toggleLockOnTarget()
+    function ClientCtx.toggleLockOnTarget()
         S.lockon.enabled = not S.lockon.enabled
+        lastLockScanAt = 0
         if not S.lockon.enabled then
             LockState.target = nil
+            LockState.targetName = "None"
+            LockState.aimPos = nil
+            LockState.dist = 0
+            LockState.hpPct = 0
         else
             LockState.target = pickLockTarget()
         end
-        if EldforgeHub.Toggles.LockEnabled and EldforgeHub.Toggles.LockEnabled.SetValue then
-            pcall(function() EldforgeHub.Toggles.LockEnabled:SetValue(S.lockon.enabled) end)
+        if ClientCtx.Toggles.LockEnabled and ClientCtx.Toggles.LockEnabled.SetValue then
+            pcall(function() ClientCtx.Toggles.LockEnabled:SetValue(S.lockon.enabled) end)
         end
     end
 
@@ -5675,8 +8621,8 @@ do
                 if firstId and firstId ~= "" then
                     local qu = getAddonRemote("QuickUse")
                     if qu and qu:IsA("RemoteFunction") then
-                        local ok = pcall(function() return qu:InvokeServer("Use", firstId) end)
-                        used = ok
+                        local ok, res = pcall(function() return qu:InvokeServer("Use", firstId) end)
+                        used = ok and (res == true or (type(res) == "table" and (res.Ok == true or res.ok == true or res.Success == true or res.Used == true)))
                     end
                 end
                 if not used then
@@ -5702,31 +8648,31 @@ do
 end
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 06 AUTO STORY QUESTS, GUILD BOARD, BOUNTY & GATHER
+-- FLUFFY — 06 TASK RUNNER, BOARDS & GATHERING
 -- ============================================================================
-do
-    local S                  = EldforgeHub.S
-    local ELD                = EldforgeHub.ELD
-    local isAliveEpoch       = EldforgeHub.isAliveEpoch
-    local regConn            = EldforgeHub.regConn
-    local spawnLoop          = EldforgeHub.spawnLoop
-    local getChar            = EldforgeHub.getChar
-    local getHRP             = EldforgeHub.getHRP
-    local getModelPos        = EldforgeHub.getModelPos
-    local isMobAlive         = EldforgeHub.isMobAlive
-    local getMobDisplayName  = EldforgeHub.getMobDisplayName
-    local matchesMobType     = EldforgeHub.matchesMobType
-    local getAllMobs          = EldforgeHub.getAllMobs
-    local isLocalAlive       = EldforgeHub.isLocalAlive
-    local getAddonRemote     = EldforgeHub.getAddonRemote
-    local getPlayerDataFolder= EldforgeHub.getPlayerDataFolder
-    local getStatVal         = EldforgeHub.getStatVal
-    local findGroundY        = EldforgeHub.findGroundY
-    local moveToCFrame       = EldforgeHub.moveToCFrame
-    local triggerPrompt      = EldforgeHub.triggerPrompt
-    local notify             = EldforgeHub.notify
+do (function()
+    local S                  = ClientCtx.S
+    local ELD                = ClientCtx.ELD
+    local isAliveEpoch       = ClientCtx.isAliveEpoch
+    local regConn            = ClientCtx.regConn
+    local spawnLoop          = ClientCtx.spawnLoop
+    local getChar            = ClientCtx.getChar
+    local getHRP             = ClientCtx.getHRP
+    local getModelPos        = ClientCtx.getModelPos
+    local isMobAlive         = ClientCtx.isMobAlive
+    local getMobDisplayName  = ClientCtx.getMobDisplayName
+    local matchesMobType     = ClientCtx.matchesMobType
+    local getAllMobs          = ClientCtx.getAllMobs
+    local isLocalAlive       = ClientCtx.isLocalAlive
+    local getAddonRemote     = ClientCtx.getAddonRemote
+    local getPlayerDataFolder= ClientCtx.getPlayerDataFolder
+    local getStatVal         = ClientCtx.getStatVal
+    local findGroundY        = ClientCtx.findGroundY
+    local moveToCFrame       = ClientCtx.moveToCFrame
+    local triggerPrompt      = ClientCtx.triggerPrompt
+    local notify             = ClientCtx.notify
 
-    EldforgeHub.QuestsState = {
+    ClientCtx.QuestsState = {
         guildRank       = "?",
         guildDone       = 0,
         guildTotal      = 0,
@@ -5742,7 +8688,11 @@ do
         nodesGathered   = 0,
         gatherStatus    = "Idle",
     }
-    local QS = EldforgeHub.QuestsState
+    local QS = ClientCtx.QuestsState
+    local function isGuardPaused()
+        local c = ClientCtx.Combat
+        return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
+    end
 
     -- Known item drop / resource / craft sources for HaveItem quest objectives
     local ITEM_SOURCE_MAP = {
@@ -5854,7 +8804,7 @@ do
         return _profData
     end
 
-    function EldforgeHub.getStoryQuestOptions()
+    function ClientCtx.getStoryQuestOptions()
         local out = {}
         local sqd = getSideQuestData()
         if type(sqd) == "table" and type(sqd.Order) == "table" and type(sqd.Quests) == "table" then
@@ -5959,8 +8909,8 @@ do
 
     -- Move reliably within SideQuest / Dialogue interaction range
     local function travelToNPC(npcName, maxDist)
-        if type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
         local limit = tonumber(maxDist) or 12.0
         local npc, pv = getLiveNpc(npcName)
@@ -6013,7 +8963,7 @@ do
         return opts
     end
 
-    function EldforgeHub.getGuildHuntOptions()
+    function ClientCtx.getGuildHuntOptions()
         local gbFn = getAddonRemote("GuildBoardFn")
         if gbFn and gbFn:IsA("RemoteFunction") then
             local ok, st = pcall(function() return gbFn:InvokeServer("State") end)
@@ -6046,26 +8996,26 @@ do
         QS.guildTotal = tonumber(st.Total) or 0
 
         local hunts = type(st.Hunts) == "table" and st.Hunts or {}
-        if type(EldforgeHub.onGuildHuntOptions) == "function" then
+        if type(ClientCtx.onGuildHuntOptions) == "function" then
             local opts = buildHuntOptionsFromList(hunts)
             local sig = table.concat(opts, "|")
             if sig ~= lastHuntOptsSig then
                 lastHuntOptsSig = sig
-                pcall(EldforgeHub.onGuildHuntOptions, opts)
+                pcall(ClientCtx.onGuildHuntOptions, opts)
             end
         end
 
         if type(st.Promo) == "table" then
             if st.Promo.Status == "active" then
                 local pm = tostring(st.Promo.Mob or "")
-                EldforgeHub.Combat.activeHuntMob = pm
+                ClientCtx.Combat.activeHuntMob = pm
                 QS.activeHuntText = "PROMO: " .. pm
                 return pm, st
             elseif st.Promo.Status == "ready" and (S.quests.autoAcceptPromo or forceAccept) then
                 local okP, resP = pcall(function() return gbFn:InvokeServer("AcceptPromo") end)
                 if okP and resP then
                     notify("Guild Board", "Accepted Promotion Trial: " .. tostring(st.Promo.Mob), 4)
-                    EldforgeHub.Combat.activeHuntMob = tostring(st.Promo.Mob or "")
+                    ClientCtx.Combat.activeHuntMob = tostring(st.Promo.Mob or "")
                     QS.activeHuntText = "PROMO: " .. tostring(st.Promo.Mob or "")
                     return tostring(st.Promo.Mob or ""), st
                 end
@@ -6075,13 +9025,13 @@ do
         for _, h in ipairs(hunts) do
             if type(h) == "table" and h.Status == "active" then
                 local hm = tostring(h.Mob or h.Target or "")
-                EldforgeHub.Combat.activeHuntMob = hm
+                ClientCtx.Combat.activeHuntMob = hm
                 QS.activeHuntText = ("%s (%d/%d)"):format(hm, tonumber(h.Progress) or 0, tonumber(h.Count) or 1)
                 return hm, st
             end
         end
 
-        EldforgeHub.Combat.activeHuntMob = nil
+        ClientCtx.Combat.activeHuntMob = nil
         QS.activeHuntText = "Idle"
 
         local eligible = {}
@@ -6127,7 +9077,7 @@ do
             local okA = pcall(function() return gbFn:InvokeServer("Accept", bestHunt.Id) end)
             if okA then
                 local hm = tostring(bestHunt.Mob or bestHunt.Id)
-                EldforgeHub.Combat.activeHuntMob = hm
+                ClientCtx.Combat.activeHuntMob = hm
                 QS.activeHuntText = "Accepted: " .. hm
                 notify("Guild Board", "Accepted Hunt: " .. hm, 3)
                 return hm, st
@@ -6146,22 +9096,22 @@ do
         if st.state == "claim" then
             pcall(function() return bbFn:InvokeServer("Claim") end)
             notify("Boss Bounty", "Claimed Boss Bounty reward!", 4)
-            EldforgeHub.Combat.activeBountyMob = nil
+            ClientCtx.Combat.activeBountyMob = nil
             QS.bountyText = "Claimed"
         elseif st.state == "offer" then
             local okA, res = pcall(function() return bbFn:InvokeServer("Accept") end)
             if okA and type(res) == "table" then
                 local mob = tostring(res.mob or res.boss or st.mob or "")
-                EldforgeHub.Combat.activeBountyMob = (mob ~= "") and mob or nil
+                ClientCtx.Combat.activeBountyMob = (mob ~= "") and mob or nil
                 QS.bountyText = "Accepted: " .. (mob ~= "" and mob or "Bounty")
                 notify("Boss Bounty", "Accepted Boss Bounty: " .. tostring(mob), 3.5)
             end
         elseif st.state == "active" then
             local mob = tostring(st.mob or st.boss or "")
-            EldforgeHub.Combat.activeBountyMob = (mob ~= "") and mob or nil
+            ClientCtx.Combat.activeBountyMob = (mob ~= "") and mob or nil
             QS.bountyText = mob ~= "" and ("Active: " .. mob) or "Active"
         else
-            EldforgeHub.Combat.activeBountyMob = nil
+            ClientCtx.Combat.activeBountyMob = nil
             QS.bountyText = tostring(st.state or "Cooldown")
         end
     end
@@ -6443,8 +9393,11 @@ do
         if type(ELD.BOSSES) == "table" then
             for _, b in ipairs(ELD.BOSSES) do
                 if normalizeMobKey(b.id) == normTarget or normalizeMobKey(b.name) == normTarget then
-                    appendUniqueXZPoint(pts, b.x, findGroundY(b.x, b.z, 550), b.z, 50)
-                    return pts
+                    if tonumber(b.x) and tonumber(b.z) then
+                        appendUniqueXZPoint(pts, b.x, findGroundY(b.x, b.z, 550), b.z, 50)
+                        return pts
+                    end
+                    break
                 end
             end
         end
@@ -6484,22 +9437,88 @@ do
         end
         mobPatrolState.idx = (mobPatrolState.idx % #pts) + 1
         local dest = pts[mobPatrolState.idx]
-        if EldforgeHub.Combat then
-            EldforgeHub.Combat.currentTargetName = ("Patrolling -> %s (%d/%d)"):format(tostring(mobTypeName), mobPatrolState.idx, #pts)
+        if ClientCtx.Combat then
+            ClientCtx.Combat.currentTargetName = ("Patrolling -> %s (%d/%d)"):format(tostring(mobTypeName), mobPatrolState.idx, #pts)
         end
         local gy = findGroundY(dest.X, dest.Z, (dest.Y or 80) + 250)
-        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true)
-        task.wait(0.45)
+        local lastMobCheck = 0
+        local function patrolStillWanted()
+            if not (S.farm.enabled or S.quests.autoStoryQuest) then return false end
+            if isGuardPaused() then return false end
+            local now = os.clock()
+            if (now - lastMobCheck) >= 0.35 then
+                lastMobCheck = now
+                if type(getAllMobs) == "function" and type(matchesMobType) == "function" then
+                    for _, m in ipairs(getAllMobs(650)) do
+                        local isFriendly = m.GetAttribute and (m:GetAttribute("PetOwner") ~= nil or m:GetAttribute("AddonHPFriendly") == true)
+                        if not isFriendly and matchesMobType(m, mobTypeName) then
+                            return false
+                        end
+                    end
+                end
+            end
+            return true
+        end
+        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true, patrolStillWanted)
+        task.wait(0.25)
         return true
     end
-    EldforgeHub.patrolMissingMob = patrolMissingMob
+    ClientCtx.patrolMissingMob = patrolMissingMob
+
+    local zonePatrolState = { key = nil, idx = 0 }
+    local function patrolZone(zoneName, useInstant)
+        local wanted = tostring(zoneName or "")
+        if wanted == "" then return false end
+        local wantedLow = wanted:lower()
+        local fallbackCenter = nil
+        for _, z in ipairs(ELD.ZONES or {}) do
+            if tostring(z.name or ""):lower() == wantedLow then
+                fallbackCenter = z.center
+                wanted = z.name
+                break
+            end
+        end
+        local pts = buildZonePatrolPoints(wanted, fallbackCenter)
+        if #pts == 0 then return false end
+        if zonePatrolState.key ~= wantedLow then
+            zonePatrolState.key = wantedLow
+            zonePatrolState.idx = 0
+        end
+        zonePatrolState.idx = (zonePatrolState.idx % #pts) + 1
+        local dest = pts[zonePatrolState.idx]
+        if ClientCtx.Combat then
+            ClientCtx.Combat.currentTargetName = ("Patrolling %s (%d/%d)"):format(wanted, zonePatrolState.idx, #pts)
+        end
+        local gy = findGroundY(dest.X, dest.Z, (dest.Y or 80) + 250)
+        local lastMobCheck = 0
+        local function zonePatrolStillWanted()
+            if not S.farm.enabled or S.farm.mode ~= "Selected Zone" then return false end
+            if isGuardPaused() then return false end
+            local now = os.clock()
+            if (now - lastMobCheck) >= 0.35 then
+                lastMobCheck = now
+                if type(getAllMobs) == "function" and type(ClientCtx.getMobZoneName) == "function" then
+                    for _, m in ipairs(getAllMobs(650)) do
+                        if tostring(ClientCtx.getMobZoneName(m) or ""):lower() == wantedLow then
+                            return false
+                        end
+                    end
+                end
+            end
+            return true
+        end
+        moveToCFrame(CFrame.new(dest.X, gy, dest.Z), useInstant == true, zonePatrolStillWanted)
+        task.wait(0.25)
+        return true
+    end
+    ClientCtx.patrolZone = patrolZone
 
     -- Find and fight a specific mob by MobType / Name / PlateName / SideBoss cleanly
     local function fightMobType(mobTypeName, fallbackPos, preferredZone)
         if not mobTypeName or mobTypeName == "" then return false end
-        local combat = EldforgeHub.Combat
+        local combat = ClientCtx.Combat
         if combat and combat.holdTarget and not matchesMobType(combat.holdTarget, mobTypeName) then
-            if type(EldforgeHub.clearCombatHold) == "function" then EldforgeHub.clearCombatHold() end
+            if type(ClientCtx.clearCombatHold) == "function" then ClientCtx.clearCombatHold() end
             combat.currentTarget, combat.currentTargetName = nil, "Searching: " .. mobTypeName
         end
         local hrp = getHRP()
@@ -6521,11 +9540,11 @@ do
         end
 
         if not bestMob then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
-            if type(EldforgeHub.patrolMissingMob) == "function" then
-                EldforgeHub.patrolMissingMob(mobTypeName, fallbackPos, preferredZone, not S.ui.safeGlide)
+            if type(ClientCtx.patrolMissingMob) == "function" then
+                ClientCtx.patrolMissingMob(mobTypeName, fallbackPos, preferredZone, not S.ui.safeGlide)
             else
                 local dest = fallbackPos or resolveZoneCenterForMob(mobTypeName, preferredZone)
                 if dest then
@@ -6536,10 +9555,10 @@ do
             return false
         end
 
-        if type(EldforgeHub.stepCombatAgainst) == "function" then
-            EldforgeHub.stepCombatAgainst(bestMob)
-        elseif type(EldforgeHub.fireCombatRotation) == "function" then
-            EldforgeHub.fireCombatRotation(bestMob)
+        if type(ClientCtx.stepCombatAgainst) == "function" then
+            ClientCtx.stepCombatAgainst(bestMob)
+        elseif type(ClientCtx.fireCombatRotation) == "function" then
+            ClientCtx.fireCombatRotation(bestMob)
         end
         return true
     end
@@ -6566,8 +9585,8 @@ do
         end
 
         if bestModel and bestPP then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             local p = getModelPos(bestModel)
             local gy = findGroundY(p.X, p.Z, p.Y + 12)
@@ -6704,7 +9723,7 @@ do
             task.wait(0.05)
         end
 
-        local Events = type(EldforgeHub.getEvents) == "function" and EldforgeHub.getEvents() or nil
+        local Events = type(ClientCtx.getEvents) == "function" and ClientCtx.getEvents() or nil
         if not Events then
             local net = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Shared") and ReplicatedStorage.Modules.Shared:FindFirstChild("Network") and ReplicatedStorage.Modules.Shared.Network:FindFirstChild("Events")
             if net then
@@ -6761,8 +9780,8 @@ do
         if not recipe then return false end
 
         if (tonumber(recipe.Can) or 0) >= 1 and not recipe.Locked then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             local cauldronPos = Vector3.new(1792, -78, 212)
             local brewPP = nil
@@ -6791,7 +9810,7 @@ do
             if okB and type(resB) == "table" and resB.Ok ~= false then
                 local waitSecs = (tonumber(recipe.Time) or 2.5) * count + 0.6
                 local t0 = os.clock()
-                while isAliveEpoch() and S.quests.autoStoryQuest and (os.clock() - t0) < waitSecs do
+                while isAliveEpoch() and S.quests.autoStoryQuest and not isGuardPaused() and (os.clock() - t0) < waitSecs do
                     task.wait(0.25)
                 end
                 return true
@@ -6857,8 +9876,8 @@ do
         end
 
         if not bestNode or not bestPP then return false end
-        if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
         local nPos = getModelPos(bestNode)
         local gy = findGroundY(nPos.X, nPos.Z, nPos.Y + 12)
@@ -6869,7 +9888,7 @@ do
         if kind == "Tree" then
             pcall(function() bestPP:InputHoldBegin() end)
             local t0 = os.clock()
-            while isAliveEpoch() and S.quests.autoStoryQuest and bestNode.Parent do
+            while isAliveEpoch() and S.quests.autoStoryQuest and not isGuardPaused() and bestNode.Parent do
                 local hp = tonumber(bestNode:GetAttribute("Health"))
                 if (hp and hp <= 0) or not bestPP.Enabled or (os.clock() - t0) > 10 then break end
                 task.wait(0.25)
@@ -6920,8 +9939,8 @@ do
                 pt = spotDef.Points[1]
             end
             if typeof(pt) == "Vector3" then
-                if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                    EldforgeHub.clearCombatHold()
+                if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                    ClientCtx.clearCombatHold()
                 end
                 local gy = findGroundY(pt.X, pt.Z, pt.Y + 12)
                 if math.abs(gy - pt.Y) > 10 then gy = pt.Y + 1.5 end
@@ -6988,20 +10007,27 @@ do
                     end
                 end
                 if bestBee and bestPP and bestBody then
-                    if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                        EldforgeHub.clearCombatHold()
+                    if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                        ClientCtx.clearCombatHold()
                     end
                     local bPos = bestBody.Position
                     local gy = findGroundY(bPos.X, bPos.Z, bPos.Y + 10)
                     moveToCFrame(CFrame.new(bPos.X, gy, bPos.Z), not S.ui.safeGlide)
                     local ring = findBeeCatchRing(bestBody)
                     local t0 = os.clock()
-                    while isAliveEpoch() and S.quests.autoStoryQuest and bestBee.Parent and (os.clock() - t0) < 2.4 do
+                    while isAliveEpoch() and S.quests.autoStoryQuest and not isGuardPaused() and bestBee.Parent and (os.clock() - t0) < 2.4 do
                         local hrpNow = getHRP()
                         if hrpNow then
-                            hrpNow.AssemblyLinearVelocity = Vector3.zero
-                            if (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
-                                hrpNow.CFrame = CFrame.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z)
+                            if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
+                                local humNow = getHum()
+                                if humNow and (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
+                                    pcall(humNow.MoveTo, humNow, Vector3.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z))
+                                end
+                            else
+                                hrpNow.AssemblyLinearVelocity = Vector3.zero
+                                if (hrpNow.Position - bestBody.Position).Magnitude > 7.5 then
+                                    hrpNow.CFrame = CFrame.new(bestBody.Position.X, hrpNow.Position.Y, bestBody.Position.Z)
+                                end
                             end
                         end
                         local moving = ring and ring:FindFirstChild("Moving")
@@ -7122,7 +10148,7 @@ do
         return fallbackQid, fallbackQ
     end
 
-    function EldforgeHub.acceptSpecificStoryQuest(optionLabel)
+    function ClientCtx.acceptSpecificStoryQuest(optionLabel)
         local qid = tostring(optionLabel or ""):match("%(([^%)]+)%)$") or tostring(optionLabel or "")
         local sqd = getSideQuestData()
         local q = sqd and sqd.Quests and sqd.Quests[qid]
@@ -7136,7 +10162,7 @@ do
         end
     end
 
-    function EldforgeHub.completeTutorialStepNow()
+    function ClientCtx.completeTutorialStepNow()
         local adv = getAddonRemote("AdventurerFn")
         if not adv then
             notify("Tutorial", "AdventurerFn remote not found", 3)
@@ -7160,7 +10186,7 @@ do
     end
 
     -- Legacy alias kept cleanly
-    EldforgeHub.registerTutorialGuildNow = EldforgeHub.completeTutorialStepNow
+    ClientCtx.registerTutorialGuildNow = ClientCtx.completeTutorialStepNow
 
     -- Main Auto Story Quest & Guild / Bounty Coordination Loop
     local lastStoryNpcCheck = 0
@@ -7169,39 +10195,41 @@ do
         local now = os.clock()
 
         -- 1. Independent Guild Board / Boss Bounty toggles (if enabled directly)
-        if S.quests.autoGuildBoard and not S.quests.autoStoryQuest then
+        if S.quests.autoGuildBoard and not S.quests.autoStoryQuest and not isGuardPaused() then
             if (now - lastGuildPoll) >= 4.0 then
                 lastGuildPoll = now
                 pollGuildBoard(false)
             end
         elseif not S.quests.autoGuildBoard and not S.quests.autoStoryQuest then
-            EldforgeHub.Combat.activeHuntMob = nil
+            if ClientCtx.Combat then ClientCtx.Combat.activeHuntMob = nil end
         end
 
-        if S.quests.autoBossBounty then
+        if S.quests.autoBossBounty and not isGuardPaused() then
             if (now - lastBountyPoll) >= 5.0 then
                 lastBountyPoll = now
                 pollBossBounty()
             end
-        else
-            EldforgeHub.Combat.activeBountyMob = nil
+        elseif not S.quests.autoBossBounty then
+            if ClientCtx.Combat then ClientCtx.Combat.activeBountyMob = nil end
         end
 
         -- 2. Master Auto Story / Main Quest Loop
-        if not S.quests.autoStoryQuest or EldforgeHub.Combat.playerGuardPaused then
+        if not S.quests.autoStoryQuest or isGuardPaused() then
             if not S.quests.autoStoryQuest then
                 QS.storyQuestName = "Idle"
                 QS.storyObjText = "Off"
+            elseif isGuardPaused() then
+                QS.storyObjText = "Paused"
             end
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             task.wait(0.4)
             return
         end
         if not isLocalAlive() then
-            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
             task.wait(0.3)
             return
@@ -7229,8 +10257,8 @@ do
                             task.wait(0.5)
                             return
                         elseif QS.tutorialStep == "toBoard" then
-                            if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-                                EldforgeHub.clearCombatHold()
+                            if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+                                ClientCtx.clearCombatHold()
                             end
                             QS.storyObjText = "Accepting 1st Guild Board Hunt"
                             moveToCFrame(CFrame.new(1650, findGroundY(1650, 345, 300), 345), not S.ui.safeGlide)
@@ -7338,21 +10366,21 @@ do
 
         -- Phase E: Guild Board Hunt (when mode includes Guild OR fallback leveling when side quests locked/unready)
         if allowGuild or (S.quests.fallbackGuildLvl and (mode == "Story & Side Quests" or mode == "Story / Side Quests Only")) then
-            if (now - lastGuildPoll) >= 4.0 or not EldforgeHub.Combat.activeHuntMob then
+            if (now - lastGuildPoll) >= 4.0 or not ClientCtx.Combat.activeHuntMob then
                 lastGuildPoll = now
                 pollGuildBoard(true)
             end
-            if EldforgeHub.Combat.activeHuntMob and EldforgeHub.Combat.activeHuntMob ~= "" then
+            if ClientCtx.Combat.activeHuntMob and ClientCtx.Combat.activeHuntMob ~= "" then
                 QS.storyQuestName = "Guild Hunt"
                 QS.storyObjText   = QS.activeHuntText
-                fightMobType(EldforgeHub.Combat.activeHuntMob)
+                fightMobType(ClientCtx.Combat.activeHuntMob)
                 task.wait(0.12)
                 return
             end
         end
 
-        if not S.farm.enabled and type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if not S.farm.enabled and type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
         task.wait(0.35)
     end)
@@ -7561,16 +10589,16 @@ do
     end
 
     local function setGatherStealth(on)
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then on = false end
-        if type(EldforgeHub.setPhysicsHold) == "function" then
-            EldforgeHub.setPhysicsHold("Gather", on == true)
+        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then on = false end
+        if type(ClientCtx.setPhysicsHold) == "function" then
+            ClientCtx.setPhysicsHold("Gather", on == true)
         end
-        if type(EldforgeHub.setNoclipOwner) == "function" then
-            EldforgeHub.setNoclipOwner("Gather", on == true)
+        if type(ClientCtx.setNoclipOwner) == "function" then
+            ClientCtx.setNoclipOwner("Gather", on == true)
         end
     end
-    if type(EldforgeHub.regCleanup) == "function" then
-        EldforgeHub.regCleanup(function() setGatherStealth(false) end)
+    if type(ClientCtx.regCleanup) == "function" then
+        ClientCtx.regCleanup(function() setGatherStealth(false) end)
     end
 
     local function findAggressiveHiveBees()
@@ -7597,7 +10625,7 @@ do
     local function clearHiveBeesIfAny(waitSpawnSecs)
         if (waitSpawnSecs or 0) > 0 then
             local tWait = os.clock()
-            while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and (os.clock() - tWait) < waitSpawnSecs do
+            while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and (os.clock() - tWait) < waitSpawnSecs do
                 if #findAggressiveHiveBees() > 0 then break end
                 task.wait(0.08)
             end
@@ -7605,7 +10633,7 @@ do
 
         local startAt = os.clock()
         local killed = 0
-        while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and (os.clock() - startAt) < 16 do
+        while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and (os.clock() - startAt) < 16 do
             local list = findAggressiveHiveBees()
             local first = list[1]
             if not first then break end
@@ -7613,11 +10641,11 @@ do
             local bee = first.mob
             QS.gatherStatus = ("Killing Bee (%d left)"):format(#list)
             local beeStart = os.clock()
-            while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and isMobAlive(bee) and (os.clock() - beeStart) < 10 do
-                if type(EldforgeHub.burstAttackTarget) == "function" then
-                    EldforgeHub.burstAttackTarget(bee)
-                elseif type(EldforgeHub.stepCombatAgainst) == "function" then
-                    EldforgeHub.stepCombatAgainst(bee)
+            while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and isMobAlive(bee) and (os.clock() - beeStart) < 10 do
+                if type(ClientCtx.burstAttackTarget) == "function" then
+                    ClientCtx.burstAttackTarget(bee)
+                elseif type(ClientCtx.stepCombatAgainst) == "function" then
+                    ClientCtx.stepCombatAgainst(bee)
                 end
                 task.wait(0.12)
             end
@@ -7625,9 +10653,9 @@ do
                 killed = killed + 1
             end
         end
-        if killed > 0 or (EldforgeHub.Combat and EldforgeHub.Combat.holdTarget ~= nil) then
-            if not S.farm.enabled and not S.quests.autoStoryQuest and type(EldforgeHub.clearCombatHold) == "function" then
-                EldforgeHub.clearCombatHold()
+        if killed > 0 or (ClientCtx.Combat and ClientCtx.Combat.holdTarget ~= nil) then
+            if not S.farm.enabled and not S.quests.autoStoryQuest and type(ClientCtx.clearCombatHold) == "function" then
+                ClientCtx.clearCombatHold()
             end
         end
         return killed
@@ -7847,7 +10875,7 @@ do
             local offset = cached.Position-promptPos
             if offset.X*toward.X+offset.Z*toward.Z > 0 then return cached end
         end
-        local hum = type(EldforgeHub.getHum)=="function" and EldforgeHub.getHum() or nil
+        local hum = type(ClientCtx.getHum)=="function" and ClientCtx.getHum() or nil
         local groundOffset = math.max(3,(hum and hum.HipHeight or 0)+(root and root.Size and root.Size.Y*0.5 or 1))
         local rp = RaycastParams.new()
         rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -7890,7 +10918,7 @@ do
     end
 
     local function computeGatherStandCF(target)
-        local grounded = EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement()
+        local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()
         local pp = target.prompt
         local maxAct = (pp and pp.MaxActivationDistance) or 8
         local safeDist = math.clamp(maxAct * 0.55, 2.2, 4.8)
@@ -7913,12 +10941,12 @@ do
         local standPos = Vector3.new(standXZ.X, gy, standXZ.Z)
         return CFrame.lookAt(standPos, Vector3.new(p.X, gy, p.Z))
     end
-    EldforgeHub.computeGatherStandCF = computeGatherStandCF
-    EldforgeHub.isTreeGatherPositionClear = isTreeGatherPositionClear
+    ClientCtx.computeGatherStandCF = computeGatherStandCF
+    ClientCtx.isTreeGatherPositionClear = isTreeGatherPositionClear
 
     spawnLoop("AutoGather", function()
         S.gather.enabled = (S.gather.mineEnabled == true) or (S.gather.chopEnabled == true) or (S.gather.harvestEnabled == true)
-        if not S.gather.enabled or EldforgeHub.Combat.playerGuardPaused then
+        if not S.gather.enabled or isGuardPaused() then
             setGatherStealth(false)
             QS.gatherStatus = S.gather.enabled and "Paused" or "Idle"
             task.wait(0.35)
@@ -7986,7 +11014,9 @@ do
                 if hrpCur and (hrpCur.Position - anchorPos).Magnitude > 140 then
                     QS.gatherStatus = ("Traveling -> biome (%.0fm)"):format((hrpCur.Position - anchorPos).Magnitude)
                     local gy = findGroundY(anchorPos.X, anchorPos.Z, anchorPos.Y + 40)
-                    moveToCFrame(CFrame.new(anchorPos.X, gy + 2, anchorPos.Z), not S.gather.glideNodes)
+                    moveToCFrame(CFrame.new(anchorPos.X, gy + 2, anchorPos.Z), not S.gather.glideNodes, function()
+                        return S.gather.enabled and not isGuardPaused()
+                    end)
                     task.wait(0.4)
                     return
                 end
@@ -7997,8 +11027,8 @@ do
             return
         end
 
-        if not S.farm.enabled and not S.quests.autoStoryQuest and type(EldforgeHub.clearCombatHold) == "function" then
-            EldforgeHub.clearCombatHold()
+        if not S.farm.enabled and not S.quests.autoStoryQuest and type(ClientCtx.clearCombatHold) == "function" then
+            ClientCtx.clearCombatHold()
         end
 
         QS.gatherStatus = ("Moving -> %s (%.0fm)"):format(tostring(target.inst.Name), target.dist)
@@ -8010,8 +11040,10 @@ do
             task.wait(0.2)
             return
         end
-        local okMove = moveToCFrame(destCF, not S.gather.glideNodes)
-        if not okMove or not S.gather.enabled or not target.inst.Parent then
+        local okMove = moveToCFrame(destCF, not S.gather.glideNodes, function()
+            return S.gather.enabled and not isGuardPaused()
+        end)
+        if not okMove or not S.gather.enabled or isGuardPaused() or not target.inst.Parent then
             setGatherStealth(false)
             task.wait(0.15)
             return
@@ -8020,12 +11052,16 @@ do
         local livePos = getPromptWorldPos(target.prompt, target.inst)
         local maxAct = (target.prompt and target.prompt.MaxActivationDistance) or 8
         local hrpNow = getHRP()
-        local treeOutside = target.kind=="Tree" and (EldforgeHub.isGroundedMovement() or not S.gather.stealthUnder)
+        local treeOutside = target.kind=="Tree" and (ClientCtx.isGroundedMovement() or not S.gather.stealthUnder)
         if livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > (maxAct - 0.3)
             or (treeOutside and not isTreeGatherPositionClear(target,hrpNow.Position))) then
             -- Re-snap closer if target shifted slightly
             local retryCF = computeGatherStandCF(target)
-            if retryCF then moveToCFrame(retryCF, not S.gather.glideNodes) end
+            if retryCF then
+                moveToCFrame(retryCF, not S.gather.glideNodes, function()
+                    return S.gather.enabled and not isGuardPaused()
+                end)
+            end
             hrpNow = getHRP()
             livePos = getPromptWorldPos(target.prompt, target.inst)
             if not retryCF or (livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > maxAct
@@ -8051,7 +11087,7 @@ do
                 local t0 = os.clock()
                 local lastDropAt = t0
                 pcall(function() pp:InputHoldBegin() end)
-                while isAliveEpoch() and S.gather.enabled and not EldforgeHub.Combat.playerGuardPaused and target.inst.Parent do
+                while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and target.inst.Parent do
                     local hpNow = tonumber(target.inst:GetAttribute("Health"))
                     local now = os.clock()
                     if hpNow and hpNow <= 0 then break end
@@ -8071,7 +11107,7 @@ do
                     local hrp = getHRP()
                     local curPos = getPromptWorldPos(pp, target.inst) or target.pos
                     if hrp then
-                        if S.gather.stealthUnder and not EldforgeHub.isGroundedMovement() then
+                        if S.gather.stealthUnder and not ClientCtx.isGroundedMovement() then
                             hrp.AssemblyLinearVelocity = Vector3.zero
                             hrp.AssemblyAngularVelocity = Vector3.zero
                         end
@@ -8079,8 +11115,10 @@ do
                             or (treeOutside and not isTreeGatherPositionClear(target,hrp.Position)) then
                             local recoveryCF = computeGatherStandCF(target)
                             if not recoveryCF then gatherBlacklist[target.inst]=now+20;break end
-                            if treeOutside or EldforgeHub.isGroundedMovement() then
-                                if not moveToCFrame(recoveryCF,not S.gather.glideNodes) then break end
+                            if treeOutside or ClientCtx.isGroundedMovement() then
+                                if not moveToCFrame(recoveryCF, not S.gather.glideNodes, function()
+                                    return S.gather.enabled and not isGuardPaused()
+                                end) then break end
                             else
                                 hrp.CFrame = recoveryCF
                             end
@@ -8104,8 +11142,8 @@ do
                 if target.inst.Parent and pp.Parent and pp.Enabled then
                     pcall(function() pp:InputHoldBegin() end)
                     local t0 = os.clock()
-                    while isAliveEpoch() and S.gather.enabled and target.inst.Parent and pp.Parent and pp.Enabled and (os.clock() - t0) < (holdDur + 0.4) do
-                        if S.gather.stealthUnder then
+                    while isAliveEpoch() and S.gather.enabled and not isGuardPaused() and target.inst.Parent and pp.Parent and pp.Enabled and (os.clock() - t0) < (holdDur + 0.4) do
+                        if S.gather.stealthUnder and not (ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()) then
                             local hrp = getHRP()
                             if hrp then
                                 hrp.AssemblyLinearVelocity = Vector3.zero
@@ -8151,7 +11189,7 @@ do
         task.wait(0.12)
     end)
 
-    function EldforgeHub.collectAllReadyCoinChestsNow()
+    function ClientCtx.collectAllReadyCoinChestsNow()
         local hrp = getHRP()
         if not hrp then return end
         local origCF = hrp.CFrame
@@ -8184,34 +11222,39 @@ do
         moveToCFrame(origCF, not S.ui.safeGlide)
         notify("Coin Chests", ("Sweep finished: looted %d ready chests!"):format(count), 4)
     end
-end
+end)() end
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 07 AUTO FISHING & WORLD TELEPORTS
+-- FLUFFY — 07 WORLD TASKS & NAVIGATION
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local findGroundY    = EldforgeHub.findGroundY
-    local moveToCFrame   = EldforgeHub.moveToCFrame
-    local moveToXZ       = EldforgeHub.moveToXZ
-    local notify         = EldforgeHub.notify
+    local S              = ClientCtx.S
+    local ELD            = ClientCtx.ELD
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regTask        = ClientCtx.regTask
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getChar        = ClientCtx.getChar
+    local getHRP         = ClientCtx.getHRP
+    local getHum         = ClientCtx.getHum
+    local isLocalAlive   = ClientCtx.isLocalAlive
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local findGroundY    = ClientCtx.findGroundY
+    local moveToCFrame   = ClientCtx.moveToCFrame
+    local moveToXZ       = ClientCtx.moveToXZ
+    local notify         = ClientCtx.notify
 
-    EldforgeHub.FishState = {
+    ClientCtx.FishState = {
         catches      = 0,
         lastFishName = "None",
         isWaitingBite= false,
         status       = "Idle",
     }
-    local FS = EldforgeHub.FishState
+    local FS = ClientCtx.FishState
+    local function isGuardPaused()
+        local c = ClientCtx.Combat
+        return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
+    end
 
     local WATER_SPOTS = {
         ["Hearthvale Dock"] = Vector3.new(1948, 12, 34),
@@ -8239,22 +11282,35 @@ do
         return nil
     end
 
-    -- Track seen reel tokens so QteKit + FishingEvent listener never double-invoke
+    -- Track seen reel tokens (bounded) so QteKit + FishingEvent listener never double-invoke
     local seenTokens = {}
+    local seenTokenCount = 0
+    local castSeq = 0
     local fishEv = getAddonRemote("FishingEvent")
     if fishEv and fishEv:IsA("RemoteEvent") then
         regConn(fishEv.OnClientEvent:Connect(function(kind, payload)
             if not isAliveEpoch() then return end
             if kind == "Reel" and type(payload) == "table" and payload.Token then
+                castSeq = castSeq + 1
                 FS.isWaitingBite = false
-                if S.fish.enabled and S.fish.autoReel and not seenTokens[payload.Token] then
+                if S.fish.enabled and S.fish.autoReel and not isGuardPaused() and not seenTokens[payload.Token] then
+                    if seenTokenCount >= 200 then
+                        table.clear(seenTokens)
+                        seenTokenCount = 0
+                    end
                     seenTokens[payload.Token] = true
+                    seenTokenCount = seenTokenCount + 1
                     FS.status = "Reeling..."
                     local fishFn = getAddonRemote("Fishing")
                     if fishFn and fishFn:IsA("RemoteFunction") then
-                        task.spawn(function()
+                        local th = task.spawn(function()
                             task.wait(0.18)
+                            if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then
+                                FS.status = isGuardPaused() and "Paused" or "Idle"
+                                return
+                            end
                             local ok, res = pcall(function() return fishFn:InvokeServer("Reel", payload.Token, true) end)
+                            if not isAliveEpoch() then return end
                             if ok and type(res) == "table" and res.Caught then
                                 FS.catches = FS.catches + 1
                                 FS.lastFishName = tostring(res.Name or res.Kind or "Catch")
@@ -8263,6 +11319,7 @@ do
                                 FS.status = "Idle"
                             end
                         end)
+                        if type(regTask) == "function" then regTask(th) end
                     end
                 end
             end
@@ -8270,9 +11327,15 @@ do
     end
 
     spawnLoop("AutoFish", function()
-        if not S.fish.enabled then
-            FS.isWaitingBite = false
-            FS.status = "Idle"
+        if not S.fish.enabled or isGuardPaused() then
+            if FS.isWaitingBite then
+                castSeq = castSeq + 1
+                FS.isWaitingBite = false
+                if ClientCtx.TaskTokens and type(ClientCtx.bumpTaskTokens) == "function" then
+                    ClientCtx.bumpTaskTokens("fishCast")
+                end
+            end
+            FS.status = (S.fish.enabled and isGuardPaused()) and "Paused" or "Idle"
             task.wait(0.35)
             return
         end
@@ -8306,7 +11369,10 @@ do
                 local spotKey = S.fish.locationMode
                 local targetSpot = WATER_SPOTS[spotKey] or WATER_SPOTS["Hearthvale Dock"]
                 FS.status = "Traveling to water..."
-                moveToCFrame(CFrame.new(targetSpot + Vector3.new(0, 4, 0)), not S.ui.safeGlide)
+                moveToCFrame(CFrame.new(targetSpot + Vector3.new(0, 4, 0)), not S.ui.safeGlide, function()
+                    return S.fish.enabled and not isGuardPaused()
+                end)
+                if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then return end
                 task.wait(0.25)
                 waterPos = findNearestWaterSurface(getHRP() and getHRP().Position or targetSpot, 64)
             end
@@ -8322,14 +11388,19 @@ do
                 end
                 local okC, resC = pcall(function() return fishFn:InvokeServer("Cast", waterPos) end)
                 if okC and type(resC) == "table" and resC.Ok then
+                    castSeq = castSeq + 1
+                    local myCast = castSeq
+                    local castTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
                     FS.isWaitingBite = true
                     FS.status = "Waiting for bite..."
-                    -- Safety timeout reset if bite packet missed
-                    task.delay(14, function()
-                        if isAliveEpoch() and FS.isWaitingBite then
+                    -- Safety timeout reset if bite packet missed (scoped & tokenized to this cast only)
+                    local delayHandle = task.delay(14, function()
+                        local curTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
+                        if isAliveEpoch() and curTok == castTok and castSeq == myCast and FS.isWaitingBite then
                             FS.isWaitingBite = false
                         end
                     end)
+                    if type(regTask) == "function" then regTask(delayHandle) end
                 else
                     FS.status = (type(resC) == "table" and resC.Error) and tostring(resC.Error) or "Cast retry..."
                 end
@@ -8344,7 +11415,7 @@ do
     -- ========================================================================
     -- WORLD NAVIGATION / TELEPORTS API (Zones, Landmarks, Services, Bosses, NPCs)
     -- ========================================================================
-    function EldforgeHub.teleportToPlace(name)
+    function ClientCtx.teleportToPlace(name)
         for _, z in ipairs(ELD.ZONES) do
             if z.name == name or z.display == name then
                 moveToXZ(z.center.X, z.center.Z, not S.ui.safeGlide)
@@ -8376,7 +11447,7 @@ do
         return false
     end
 
-    function EldforgeHub.getNPCList()
+    function ClientCtx.getNPCList()
         local out = {}
         local inter = Workspace:FindFirstChild("Interactive")
         local npcs = inter and inter:FindFirstChild("NPCs")
@@ -8389,7 +11460,7 @@ do
         return out
     end
 
-    function EldforgeHub.teleportToNPC(npcName)
+    function ClientCtx.teleportToNPC(npcName)
         local inter = Workspace:FindFirstChild("Interactive")
         local npcs = inter and inter:FindFirstChild("NPCs")
         local npc = npcs and npcs:FindFirstChild(npcName)
@@ -8407,30 +11478,30 @@ do
 end
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 08 PLAYER MODS, AC SAFETY, GUARD & DRAWING ESP
+-- FLUFFY — 08 CHARACTER STATE, RUNTIME GUARDS & OVERLAY
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local regCleanup     = EldforgeHub.regCleanup
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getChar        = EldforgeHub.getChar
-    local getHRP         = EldforgeHub.getHRP
-    local getHum         = EldforgeHub.getHum
-    local getModelPos    = EldforgeHub.getModelPos
-    local getMobHP       = EldforgeHub.getMobHP
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isBossModel    = EldforgeHub.isBossModel
-    local getMobDisplayName = EldforgeHub.getMobDisplayName
-    local getAllMobs      = EldforgeHub.getAllMobs
-    local isLocalAlive   = EldforgeHub.isLocalAlive
-    local moveToCFrame   = EldforgeHub.moveToCFrame
-    local setPhysicsHold = EldforgeHub.setPhysicsHold
-    local setNoclipOwner = EldforgeHub.setNoclipOwner
-    local isMoveActive   = EldforgeHub.isMoveActive
-    local notify         = EldforgeHub.notify
+    local S              = ClientCtx.S
+    local ELD            = ClientCtx.ELD
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regCleanup     = ClientCtx.regCleanup
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getChar        = ClientCtx.getChar
+    local getHRP         = ClientCtx.getHRP
+    local getHum         = ClientCtx.getHum
+    local getModelPos    = ClientCtx.getModelPos
+    local getMobHP       = ClientCtx.getMobHP
+    local isMobAlive     = ClientCtx.isMobAlive
+    local isBossModel    = ClientCtx.isBossModel
+    local getMobDisplayName = ClientCtx.getMobDisplayName
+    local getAllMobs      = ClientCtx.getAllMobs
+    local isLocalAlive   = ClientCtx.isLocalAlive
+    local moveToCFrame   = ClientCtx.moveToCFrame
+    local setPhysicsHold = ClientCtx.setPhysicsHold
+    local setNoclipOwner = ClientCtx.setNoclipOwner
+    local isMoveActive   = ClientCtx.isMoveActive
+    local notify         = ClientCtx.notify
 
     -- ========================================================================
     -- 1. SCOPED CLIENT MOVEMENT REPORT GUARD + FALL EXEMPT CUSHION
@@ -8440,28 +11511,100 @@ do
     -- does not prevent those callback bodies from pulling the root or sending reports.
     -- Only exact, observed local guard sources are managed; other game code is untouched.
     -- BEGIN MOVEMENT CALLBACK GUARD
+    local function getOwnershipLedger()
+        local ledger = rawget(_G, "__ClientOwnership")
+        if type(ledger) ~= "table" or ledger.version ~= 1 then
+            ledger = {
+                version = 1,
+                callbacks = {},
+                upvalues = {},
+                extLinks = {},
+                closureHooks = {},
+                sprint = nil,
+                conflicts = {},
+                runtimeMap = {},
+            }
+            _G.__ClientOwnership = ledger
+        end
+        ledger.callbacks = ledger.callbacks or {}
+        ledger.upvalues = ledger.upvalues or {}
+        ledger.extLinks = ledger.extLinks or {}
+        ledger.closureHooks = ledger.closureHooks or {}
+        ledger.conflicts = ledger.conflicts or {}
+        ledger.runtimeMap = ledger.runtimeMap or {}
+        return ledger
+    end
+    local function setQuarantineState(stats, nextState)
+        stats.state = nextState
+        stats.quarantineState = nextState
+    end
     local callbackEntries, callbackLastScan = {}, -math.huge
-    local callbackStats = { supported=false, ready=false, active=false, disabled=0, discovered=0, byScript={} }
-    EldforgeHub.MovementCallbackStats = callbackStats
+    local callbackStats = {
+        supported=false, ready=false, active=false, state="DISCOVERING", quarantineState="DISCOVERING",
+        disabled=0, discovered=0, byScript={}, conflicts=0, runtimeMap={},
+    }
+    ClientCtx.MovementCallbackStats = callbackStats
     local function restoreMovementCallbacks()
+        local ledger = getOwnershipLedger()
+        local hadOwned = false
+        for _, entry in ipairs(callbackEntries) do
+            if entry.owned then hadOwned = true; break end
+        end
+        if hadOwned then setQuarantineState(callbackStats, "RESTORING") end
+        local anyConflict = false
         for _, entry in ipairs(callbackEntries) do
             if entry.owned then
-                local ok, err = pcall(function() entry.connection:Enable() end)
-                if ok then entry.owned=false else callbackStats.lastError=tostring(err) end
+                local okCur, curEnabled = pcall(function() return entry.connection.Enabled end)
+                if okCur and curEnabled == true then
+                    entry.owned = false
+                    entry.ownershipState = "restoreConflict"
+                    anyConflict = true
+                    callbackStats.conflicts = (callbackStats.conflicts or 0) + 1
+                    table.insert(ledger.conflicts, {
+                        kind = "callback", guard = entry.guard, signal = entry.signal,
+                        reason = "externally re-enabled before restore", at = os.clock(),
+                    })
+                else
+                    local ok, err = pcall(function() entry.connection:Enable() end)
+                    if ok and entry.connection.Enabled == true then
+                        entry.owned = false
+                        entry.ownershipState = "restored"
+                    else
+                        entry.ownershipState = "restoreConflict"
+                        anyConflict = true
+                        callbackStats.conflicts = (callbackStats.conflicts or 0) + 1
+                        callbackStats.lastError = tostring(err or "enable failed")
+                        table.insert(ledger.conflicts, {
+                            kind = "callback", guard = entry.guard, signal = entry.signal,
+                            reason = callbackStats.lastError, at = os.clock(),
+                        })
+                    end
+                end
+                if entry.ledgerKey and ledger.callbacks[entry.ledgerKey] then
+                    ledger.callbacks[entry.ledgerKey].state = entry.ownershipState
+                end
             end
         end
         callbackStats.active, callbackStats.ready, callbackStats.disabled = false, false, 0
+        setQuarantineState(callbackStats, anyConflict and "DEGRADED" or "RESTORED")
     end
     local function updateMovementCallbackGuard(forceScan)
-        local active = isAliveEpoch() and type(_G.__BeverlyMovementReportState)=="function"
-            and _G.__BeverlyMovementReportState() == true
+        local ledger = getOwnershipLedger()
+        local myEpoch = ClientCtx.Epoch or 1
+        local active = isAliveEpoch() and type(_G.__ClientMoveReportState)=="function"
+            and _G.__ClientMoveReportState() == true
         callbackStats.active = active
         callbackStats.supported = type(getconnections)=="function"
-        if not callbackStats.supported then restoreMovementCallbacks(); return false end
+        if not callbackStats.supported then
+            restoreMovementCallbacks()
+            setQuarantineState(callbackStats, "DEGRADED")
+            return false
+        end
         local now = os.clock()
         if forceScan or now-callbackLastScan>=2 then
             callbackLastScan = now
             callbackStats.scanComplete=true
+            setQuarantineState(callbackStats, "DISCOVERING")
             local seen = {}
             local prefix = "Players."..LocalPlayer.Name..".PlayerScripts.RojoClient."
             local sources = {
@@ -8482,16 +11625,37 @@ do
                             local source = debug.info(fn,"s")
                             local guard = sources[source]
                             if not guard then return end
+                            -- Preserve RenderStepped FPS smoothers in StandStillK2511p & MoveWatchK2611h.
+                            local isFps = (signalName == "RenderStepped")
+                                and (guard == "StandStillK2511p" or guard == "MoveWatchK2611h")
+                            local category = isFps and "fps_lifecycle" or "movement_guard"
+                            local ledgerKey = signalName .. "|" .. guard .. "|" .. tostring(fn)
                             local existing
                             for _, entry in ipairs(callbackEntries) do
                                 if entry.fn==fn and entry.signal==signalName then existing=entry;break end
                             end
                             if existing then
                                 existing.connection=connection
+                                existing.category=category
+                                existing.quarantineTarget=not isFps
                                 seen[existing]=true
                             elseif type(connection.Enabled)=="boolean" then
-                                local entry={connection=connection,fn=fn,signal=signalName,
-                                    guard=guard,wasEnabled=connection.Enabled,owned=false}
+                                local prior = ledger.callbacks[ledgerKey]
+                                local inherited = (not connection.Enabled) and prior
+                                    and (prior.state == "disabledByThisEpoch" or prior.state == "inheritedOwned")
+                                local initState = connection.Enabled and "active"
+                                    or (inherited and "inheritedOwned" or "observedDisabled")
+                                local entry={
+                                    connection=connection, fn=fn, signal=signalName,
+                                    guard=guard, category=category, quarantineTarget=not isFps,
+                                    wasEnabled=connection.Enabled or (inherited == true),
+                                    owned=(inherited == true), ownershipState=initState,
+                                    ownerEpoch=inherited and myEpoch or nil, ledgerKey=ledgerKey,
+                                }
+                                ledger.callbacks[ledgerKey] = {
+                                    guard=guard, signal=signalName, category=category,
+                                    state=initState, ownerEpoch=entry.ownerEpoch,
+                                }
                                 callbackEntries[#callbackEntries+1]=entry
                                 seen[entry]=true
                             end
@@ -8503,69 +11667,155 @@ do
             local retained = {}
             for _, entry in ipairs(callbackEntries) do
                 if seen[entry] then retained[#retained+1]=entry
-                elseif entry.owned then pcall(function() entry.connection:Enable() end) end
+                elseif entry.owned then
+                    pcall(function() entry.connection:Enable() end)
+                    if entry.ledgerKey and ledger.callbacks[entry.ledgerKey] then
+                        ledger.callbacks[entry.ledgerKey].state = "restored"
+                    end
+                end
             end
             callbackEntries=retained
+            -- Record explicit non-connection / UNSUPPORTED guard surfaces in runtimeMap.
+            ledger.runtimeMap["StandStillK2511p/StandStillAfkK2611h"] = {
+                kind = "BindToRenderStep", category = "correction", status = "UNSUPPORTED",
+                note = "RenderStep binding calling Humanoid:Move(Vector3.zero) when state_2.engaged",
+            }
+            ledger.runtimeMap["StandStillK2511p/slowLoop"] = {
+                kind = "task.spawn", category = "reporter", status = "UNSUPPORTED_TELEMETRY_COVERED",
+                coveredBy = "CreepReportK2511p_proxy",
+            }
+            ledger.runtimeMap["WeaponFloatGuardK2511j/loop"] = {
+                kind = "task.spawn", category = "correction_and_reporter", status = "UNSUPPORTED_TELEMETRY_COVERED",
+                coveredBy = "WeaponFloatGuard_hook+DriftReportK2511j_proxy",
+            }
+            callbackStats.runtimeMap = ledger.runtimeMap
         end
         local disabled, discovered, byScript, allDisabled = 0, 0, {}, true
+        local externalEnableDetected = false
         for _, entry in ipairs(callbackEntries) do
             local ok, err = pcall(function()
                 discovered=discovered+1
+                if not entry.quarantineTarget then
+                    ledger.runtimeMap[entry.guard.."/"..entry.signal] = {
+                        kind = "RBXScriptConnection", category = entry.category, status = "PRESERVED",
+                    }
+                    return
+                end
                 if active and entry.wasEnabled then
                     if entry.connection.Enabled then
                         entry.owned=true
+                        entry.ownerEpoch=myEpoch
+                        entry.ownershipState=entry.ownershipState=="inheritedOwned" and "inheritedOwned" or "disabledByThisEpoch"
                         entry.connection:Disable()
                     end
-                    if entry.connection.Enabled then allDisabled=false;return end
+                    if entry.connection.Enabled then
+                        allDisabled=false
+                        entry.ownershipState="externallyOwned"
+                        externalEnableDetected=true
+                        return
+                    end
                     disabled=disabled+1
                     byScript[entry.guard]=(byScript[entry.guard] or 0)+1
+                elseif active and not entry.connection.Enabled then
+                    entry.ownershipState=entry.owned and entry.ownershipState or "observedDisabled"
+                    disabled=disabled+1
+                    byScript[entry.guard]=(byScript[entry.guard] or 0)+1
+                elseif active and entry.connection.Enabled and not entry.wasEnabled then
+                    -- Pre-disabled connection was externally enabled while guard is active: do not silently ignore.
+                    entry.ownershipState="externallyOwned"
+                    externalEnableDetected=true
+                    allDisabled=false
                 elseif not active and entry.owned then
-                    entry.connection:Enable()
-                    entry.owned=false
+                    local okCur, curEn = pcall(function() return entry.connection.Enabled end)
+                    if okCur and curEn == true then
+                        entry.owned=false
+                        entry.ownershipState="restoreConflict"
+                        callbackStats.conflicts=(callbackStats.conflicts or 0)+1
+                        table.insert(ledger.conflicts, {
+                            kind="callback", guard=entry.guard, signal=entry.signal,
+                            reason="externally re-enabled before inactive restore", at=now,
+                        })
+                    else
+                        entry.connection:Enable()
+                        entry.owned=false
+                        entry.ownershipState="restored"
+                    end
                 end
+                if entry.ledgerKey and ledger.callbacks[entry.ledgerKey] then
+                    ledger.callbacks[entry.ledgerKey].state = entry.ownershipState
+                    ledger.callbacks[entry.ledgerKey].ownerEpoch = entry.ownerEpoch
+                end
+                ledger.runtimeMap[entry.guard.."/"..entry.signal] = {
+                    kind = "RBXScriptConnection", category = entry.category,
+                    status = entry.ownershipState, enabled = entry.connection.Enabled,
+                }
             end)
             if not ok then allDisabled=false;callbackStats.lastError=tostring(err) end
         end
         callbackStats.disabled,callbackStats.discovered,callbackStats.byScript=disabled,discovered,byScript
-        callbackStats.ready=active and callbackStats.scanComplete and allDisabled and (byScript.StandStillK2511p or 0)>0
+        local mandatoryCovered = (byScript.StandStillK2511p or 0)>0
             and (byScript.DriftGuardK2511j or 0)>0 and (byScript.MoveWatchK2611h or 0)>0
+        local verified = active and callbackStats.scanComplete and allDisabled and mandatoryCovered and not externalEnableDetected
+        if not active then
+            callbackStats.ready = false
+            setQuarantineState(callbackStats, "RESTORED")
+        elseif verified then
+            setQuarantineState(callbackStats, "VERIFIED")
+            callbackStats.ready = true
+            setQuarantineState(callbackStats, "ACTIVE")
+        else
+            local prevState = callbackStats.state
+            callbackStats.ready = false
+            setQuarantineState(callbackStats, "DEGRADED")
+            if prevState ~= "DEGRADED" and type(ClientCtx.stopAutomatedMovement) == "function" then
+                local S = ClientCtx.S
+                local moving = S and ((S.farm and S.farm.enabled) or (S.quests and S.quests.autoStoryQuest)
+                    or (S.gather and S.gather.enabled) or (S.player and S.player.flyEnabled))
+                local hasHold = ClientCtx.Combat and (ClientCtx.Combat.holdTarget ~= nil or ClientCtx.Combat.holdCF ~= nil)
+                if moving or hasHold then
+                    pcall(ClientCtx.stopAutomatedMovement, "GUARD_DEGRADED",
+                        externalEnableDetected and "external_callback_reenable" or (callbackStats.lastError or "missing_mandatory_guard_coverage"))
+                end
+            end
+        end
         callbackStats.lastUpdate=now
-        local reportStats=_G.__BeverlyMovementReportStats
-        if reportStats then reportStats.ready=callbackStats.ready end
+        local reportStats=_G.__ClientMoveReportStats
+        if reportStats then reportStats.ready=callbackStats.ready; reportStats.quarantineState=callbackStats.state end
         return callbackStats.ready
     end
-    EldforgeHub.updateMovementCallbackGuard=updateMovementCallbackGuard
+    ClientCtx.updateMovementCallbackGuard=updateMovementCallbackGuard
     regCleanup(restoreMovementCallbacks)
     -- END MOVEMENT CALLBACK GUARD
 
     local function ensureNamecallHook()
-        _G.__BeverlyMovementReportState = function()
-            if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
-                local nativeStats = _G.__BeverlyMovementReportStats
+        if ClientCtx.InstallLocked or not isAliveEpoch() then return false end
+        _G.__ClientMoveReportState = function()
+            if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
+                local nativeStats = _G.__ClientMoveReportStats
                 if nativeStats then nativeStats.scope = "grounded-native" end
                 return false
             end
-            local movement = EldforgeHub.Combat and EldforgeHub.Combat.movement
-            local glide = type(EldforgeHub.isMoveActive)=="function" and EldforgeHub.isMoveActive() or false
+            local movement = ClientCtx.Combat and ClientCtx.Combat.movement
+            local glide = type(ClientCtx.isMoveActive)=="function" and ClientCtx.isMoveActive() or false
             local flight = S.player.flyEnabled == true
             local farmWindow = movement and os.clock() < (movement.guardUntil or 0) or false
             local automatic = S.farm.movementGuard and (glide or flight or farmWindow)
-            local stats = _G.__BeverlyMovementReportStats
+            local stats = _G.__ClientMoveReportStats
             if stats then
                 stats.scope = S.player.acReportGuard and "manual" or (automatic and (glide and "glide" or flight and "flight" or "farm-grace") or "inactive")
             end
             return isAliveEpoch() and (S.player.acReportGuard or automatic)
         end
         if type(filtergc) ~= "function" or type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then return false end
-        if _G.__BeverlyMovementReportHookVersion ~= 4 then
-            for fn in pairs(_G.__BeverlyMovementReportHooks or {}) do pcall(restorefunction, fn) end
-            _G.__BeverlyMovementReportHooks = {}
-            if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.installed = {} end
-            _G.__BeverlyMovementReportHookVersion = 4
+        if _G.__ClientMoveReportHookVer ~= 4 then
+            for fn in pairs(_G.__ClientMoveReportHooks or {}) do pcall(restorefunction, fn) end
+            _G.__ClientMoveReportHooks = {}
+            if _G.__ClientMoveReportStats then _G.__ClientMoveReportStats.installed = {} end
+            _G.__ClientMoveReportHookVer = 4
         end
-        _G.__BeverlyMovementReportHooks = _G.__BeverlyMovementReportHooks or {}
-        _G.__BeverlyMovementReportStats = _G.__BeverlyMovementReportStats or { blocked = 0, byScript = {}, installed = {} }
-        local hooks, stats = _G.__BeverlyMovementReportHooks, _G.__BeverlyMovementReportStats
+        _G.__ClientMoveReportHooks = _G.__ClientMoveReportHooks or {}
+        _G.__ClientMoveReportStats = _G.__ClientMoveReportStats or { blocked = 0, byScript = {}, installed = {} }
+        local hooks, stats = _G.__ClientMoveReportHooks, _G.__ClientMoveReportStats
         local prefix = "Players." .. LocalPlayer.Name .. ".PlayerScripts.RojoClient."
         for _, entry in ipairs({
             { "send", "MoveWatchK2611h", "report" },
@@ -8584,7 +11834,7 @@ do
                     if debug.info(fn, "s") == prefix .. guardName and not hooks[fn] then
                         local original
                         original = hookfunction(fn, function(...)
-                            local state = _G.__BeverlyMovementReportState
+                            local state = _G.__ClientMoveReportState
                             local owner = mode == "weapon" and select(1, ...) or nil
                             local characterScoped = mode == "character-skip" or mode == "character-report"
                             local currentChar = LocalPlayer.Character
@@ -8608,6 +11858,10 @@ do
                         end
                         hooks[fn] = guardName
                         hooks[original] = guardName .. "/original"
+                        local ledger = rawget(_G, "__ClientOwnership")
+                        if type(ledger) == "table" and type(ledger.closureHooks) == "table" then
+                            ledger.closureHooks[fn] = { guard = guardName, name = name, state = "disabledByThisEpoch", ownerEpoch = ClientCtx.Epoch }
+                        end
                         stats.installed[guardName] = true
                         stats.installed[guardName .. "/" .. name] = true
                     end
@@ -8622,11 +11876,11 @@ do
         stats.lastScan = os.clock()
         stats.ready = stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
         stats.closureReady = stats.ready
-        if EldforgeHub.updateMovementCallbackGuard then stats.ready=EldforgeHub.updateMovementCallbackGuard() end
-        EldforgeHub.MovementReportStats = stats
+        if ClientCtx.updateMovementCallbackGuard then stats.ready=ClientCtx.updateMovementCallbackGuard() end
+        ClientCtx.MovementReportStats = stats
         return stats.ready
     end
-    EldforgeHub.ensureNamecallHook = ensureNamecallHook
+    ClientCtx.ensureNamecallHook = ensureNamecallHook
 
     -- Hookless physical landing cushion for No Fall Damage (sets PlatformStand 1 tick near ground so FallDamageClient skips drop)
     local fallExemptHum = nil
@@ -8634,15 +11888,17 @@ do
         fallExemptHum = nil
         setPhysicsHold("Fall", false)
     end
-    EldforgeHub.releaseFallExemption = releaseFallExemption
+    ClientCtx.releaseFallExemption = releaseFallExemption
     regCleanup(releaseFallExemption)
-    EldforgeHub.regConn(RunService.Heartbeat:Connect(function()
+    local fallRayParams = RaycastParams.new()
+    fallRayParams.FilterType = Enum.RaycastFilterType.Exclude
+    ClientCtx.regConn(RunService.Heartbeat:Connect(function()
         -- The landing cushion owns only one heartbeat, never a grounded-state latch.
         if fallExemptHum then
             releaseFallExemption()
             return
         end
-        if not isAliveEpoch() or EldforgeHub.isGroundedMovement() or not S.player.noFallDmg or S.player.flyEnabled then
+        if not isAliveEpoch() or ClientCtx.isGroundedMovement() or not S.player.noFallDmg or S.player.flyEnabled then
             return
         end
         local char = getChar()
@@ -8651,10 +11907,9 @@ do
         if not hrp or not hum or hum.Health <= 0 or hum.PlatformStand or isMoveActive() then return end
         local vy = hrp.AssemblyLinearVelocity.Y
         if vy < -42 and hum.FloorMaterial == Enum.Material.Air then
-            local rp = RaycastParams.new()
-            rp.FilterType = Enum.RaycastFilterType.Exclude
-            rp.FilterDescendantsInstances = { char }
-            local hit = Workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), rp)
+            fallRayParams.FilterDescendantsInstances = { char }
+            local fallRayLen = math.clamp(math.abs(vy) * 0.16, 10, 40)
+            local hit = Workspace:Raycast(hrp.Position, Vector3.new(0, -fallRayLen, 0), fallRayParams)
             if hit then
                 fallExemptHum = hum
                 setPhysicsHold("Fall", true)
@@ -8663,59 +11918,76 @@ do
         end
     end))
 
-    -- SNAPBACK PHYSICS BRIDGE: preserve the existing target path without the ground solver pushing it away.
+    -- PHYSICS BRIDGE: preserve the existing target path without the ground solver pushing it away.
     local function updateSnapbackPhysicsBridge()
-        local combat=EldforgeHub.Combat
+        local combat=ClientCtx.Combat
         local movement=combat and combat.movement
-        local ownsTarget=combat and (combat.holdTarget~=nil or combat.holdCF~=nil or combat.retreatCF~=nil)
+        local ownsTarget=combat and (combat.holdTarget~=nil or combat.holdCF~=nil)
         local active=isAliveEpoch() and S.farm.movementGuard and isLocalAlive()
-            and not (EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement())
+            and not (ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement())
             and (S.farm.enabled or S.quests.autoStoryQuest) and ownsTarget
-            and not combat.playerGuardPaused and not S.player.flyEnabled
+            and not combat.playerGuardPaused and not combat.acAlertPaused and not S.player.flyEnabled
             and not isMoveActive() and not (movement and movement.blocked)
         -- Use the existing reference-counted ownership helpers; never touch another feature's owner.
         setPhysicsHold("SnapbackGuard",active==true)
         setNoclipOwner("SnapbackGuard",active==true)
-        local stats=_G.__BeverlyMovementReportStats
+        local stats=_G.__ClientMoveReportStats
         if stats then stats.physicsBridgeActive=active==true end
     end
-    -- END SNAPBACK PHYSICS BRIDGE FUNCTION
+    -- END PHYSICS BRIDGE FUNCTION
     regConn(RunService.PreSimulation:Connect(updateSnapbackPhysicsBridge))
     regCleanup(function()
         setPhysicsHold("SnapbackGuard",false)
         setNoclipOwner("SnapbackGuard",false)
-        if _G.__BeverlyMovementReportStats then _G.__BeverlyMovementReportStats.physicsBridgeActive=false end
+        if _G.__ClientMoveReportStats then _G.__ClientMoveReportStats.physicsBridgeActive=false end
     end)
 
     -- Pre-arm only the identified local guard closures. No CFrame/speed/target writer is changed.
     ensureNamecallHook()
-    function EldforgeHub.getSnapbackGuardStatus()
-        local stats=_G.__BeverlyMovementReportStats or {}
-        local active=type(_G.__BeverlyMovementReportState)=="function" and _G.__BeverlyMovementReportState() or false
-        return {version=_G.__BeverlyMovementReportHookVersion,ready=stats.ready==true,active=active,
+    function ClientCtx.getSnapbackGuardStatus()
+        local stats=_G.__ClientMoveReportStats or {}
+        local active=type(_G.__ClientMoveReportState)=="function" and _G.__ClientMoveReportState() or false
+        return {version=_G.__ClientMoveReportHookVer,ready=stats.ready==true,active=active,
             scope=stats.scope,installed=stats.installed,advancedReady=stats.advancedReady==true,physicsBridgeActive=stats.physicsBridgeActive==true,
             driftChecksBypassed=stats.byScript and stats.byScript["DriftGuardK2511j/skipChar"] or 0,
             pullChecksBypassed=stats.pullChecksBypassed or 0,
             reportsSuppressed=stats.reportsSuppressed or 0,lastError=stats.lastError,lastScan=stats.lastScan,
-            callbacks=EldforgeHub.MovementCallbackStats,closureReady=stats.closureReady,
-            flight=EldforgeHub.FlightMovementStatus,physicsPhase="PreSimulation"}
+            callbacks=ClientCtx.MovementCallbackStats,closureReady=stats.closureReady,
+            flight=ClientCtx.FlightMovementStatus,physicsPhase="PreSimulation"}
     end
     regConn(LocalPlayer.CharacterAdded:Connect(function()
         task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
     end))
-    local guardScripts = LocalPlayer:FindFirstChild("PlayerScripts")
-    guardScripts = guardScripts and guardScripts:FindFirstChild("RojoClient")
-    if guardScripts then
-        regConn(guardScripts.ChildAdded:Connect(function(child)
+    local function attachRojoChildListener(rojoFolder)
+        if not rojoFolder or ClientCtx.InstallLocked then return false end
+        regConn(rojoFolder.ChildAdded:Connect(function(child)
             if child.Name=="MoveWatchK2611h" or child.Name=="StandStillK2511p" or child.Name=="WeaponFloatGuardK2511j" or child.Name=="DriftGuardK2511j" then
-                task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
+                task.defer(function()
+                    if isAliveEpoch() and not ClientCtx.InstallLocked then
+                        ensureNamecallHook()
+                        if type(ClientCtx.installStealthGuard) == "function" then
+                            ClientCtx.installStealthGuard(true)
+                        end
+                    end
+                end)
             end
         end))
+        return true
     end
+    local guardScripts = LocalPlayer:FindFirstChild("PlayerScripts")
+    guardScripts = guardScripts and guardScripts:FindFirstChild("RojoClient")
+    local rojoListenerAttached = attachRojoChildListener(guardScripts)
+    local lastLazyStealthAt = 0
     spawnLoop("SnapbackGuardRefresh",function()
+        if ClientCtx.InstallLocked then task.wait(2); return end
+        if not rojoListenerAttached then
+            local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+            local rc = ps and ps:FindFirstChild("RojoClient")
+            if rc then rojoListenerAttached = attachRojoChildListener(rc) end
+        end
         updateMovementCallbackGuard()
         -- No repeated GC scans once all known closures are installed.
-        local stats=EldforgeHub.MovementReportStats
+        local stats=ClientCtx.MovementReportStats
         local installed=stats and stats.installed or {}
         if not installed["MoveWatchK2611h/send"] or not installed["StandStillK2511p/skipChar"]
             or not installed["StandStillK2511p/report"] or not installed["WeaponFloatGuardK2511j/report"]
@@ -8723,7 +11995,636 @@ do
             or not installed["DriftGuardK2511j/reportStuck"] or not installed["DriftGuardK2511j/reportGhost"] then
             ensureNamecallHook()
         end
+        local sStats = ClientCtx.StealthStats
+        local cov = sStats and sStats.upvalueCoverage or {}
+        local needCore = (not sStats or not sStats.sprintHooked or not sStats.acAlertConnected)
+            or not (cov.StandStillK2511p and cov.StandStillK2511p.state == "PATCHED")
+            or not (cov.DriftGuardK2511j and cov.DriftGuardK2511j.state == "PATCHED")
+            or not (cov.MoveWatchK2611h and cov.MoveWatchK2611h.state == "PATCHED")
+        local nowStealth = os.clock()
+        local needLazyWeapon = not (cov.WeaponFloatGuardK2511j and cov.WeaponFloatGuardK2511j.state == "PATCHED")
+            and (nowStealth - lastLazyStealthAt) >= 20
+        if (needCore or needLazyWeapon) and type(ClientCtx.installStealthGuard) == "function" then
+            if needLazyWeapon then lastLazyStealthAt = nowStealth end
+            ClientCtx.installStealthGuard()
+        end
         task.wait(2)
+    end)
+
+    -- ========================================================================
+    -- RUNTIME GUARD: Direct upvalue filtering, externalLinks handling,
+    -- SprintController speed hook, and ACAlert listener (all restored on Unload).
+    -- ========================================================================
+    local stealthStats = {
+        installed = false,
+        directRemotesBlocked = 0,
+        upvaluesPatched = 0,
+        externalLinksHooked = 0,
+        sprintHooked = false,
+        sprintRestoreMode = nil,
+        acAlertConnected = false,
+        acAlerts = 0,
+        restoreConflicts = 0,
+        remotes = {
+            attempted = 0,
+            dropped = 0,
+            forwarded = 0,
+            byRemote = {},
+        },
+        upvalueCoverage = {},
+    }
+    ClientCtx.StealthStats = stealthStats
+    ClientCtx.ACAlerts = ClientCtx.ACAlerts or {}
+
+    local function getStealthLedger()
+        local ledger = rawget(_G, "__ClientOwnership")
+        if type(ledger) ~= "table" or ledger.version ~= 1 then
+            ledger = {
+                version = 1,
+                callbacks = {},
+                upvalues = {},
+                extLinks = {},
+                closureHooks = {},
+                sprint = nil,
+                conflicts = {},
+                runtimeMap = {},
+            }
+            _G.__ClientOwnership = ledger
+        end
+        ledger.upvalues = ledger.upvalues or {}
+        ledger.extLinks = ledger.extLinks or {}
+        ledger.closureHooks = ledger.closureHooks or {}
+        ledger.conflicts = ledger.conflicts or {}
+        return ledger
+    end
+
+    local patchedUpvalues = {}
+    local hookedExternalFns = {}
+    local remoteProxyCache = {}
+    local sprintHookData = nil
+    local acAlertConn = nil
+    local stunModCached = nil
+    local charStatsCached = nil
+
+    local function isLocalStunnedOrRooted(char)
+        if ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+            local gd = ReplicatedStorage:FindFirstChild("GameData")
+            local stuns = gd and gd:FindFirstChild("Stuns")
+            local pName = LocalPlayer and LocalPlayer.Name
+            local myStuns = (stuns and pName) and stuns:FindFirstChild(pName) or nil
+            if myStuns and type(myStuns.GetChildren) == "function" and #myStuns:GetChildren() > 0 then
+                return true
+            end
+        end
+        if char and type(char.GetAttribute) == "function" then
+            local seRoot = char:GetAttribute("SE_Root")
+            if seRoot == true or (type(seRoot) == "number" and seRoot > 0) then
+                return true
+            end
+        end
+        if stunModCached == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" and type(require) == "function" then
+            local okM, mod = pcall(function()
+                return require(ReplicatedStorage.Modules.Shared.Frameworks.CombatFramework.Stun)
+            end)
+            stunModCached = (okM and type(mod) == "table" and type(mod.NoStun) == "function") and mod or false
+        end
+        if stunModCached and char then
+            local okNs, noStun = pcall(stunModCached.NoStun, char)
+            if okNs and noStun == false then
+                return true
+            end
+        end
+        return false
+    end
+    ClientCtx.isLocalStunnedOrRooted = isLocalStunnedOrRooted
+
+    local function getCharacterStatsMod()
+        if charStatsCached ~= nil then return charStatsCached or nil end
+        if ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" and type(require) == "function" then
+            local okC, cs = pcall(function()
+                local cfgs = ReplicatedStorage:FindFirstChild("Configs")
+                local mod = cfgs and cfgs:FindFirstChild("CHARACTER_STATS")
+                return mod and require(mod) or nil
+            end)
+            if okC and type(cs) == "table" then
+                charStatsCached = cs
+                return cs
+            end
+        end
+        charStatsCached = false
+        return nil
+    end
+
+    local function isWeaponForeignPayload(remName, firstArg)
+        if remName ~= "DriftReportK2511j" or type(firstArg) ~= "table" or firstArg.kind ~= "weapon" then
+            return false
+        end
+        local owner = firstArg.player or firstArg.Player or firstArg.target
+        if owner ~= nil and LocalPlayer ~= nil and owner ~= LocalPlayer then
+            return true
+        end
+        local uid = firstArg.userId or firstArg.UserId
+        if uid ~= nil and LocalPlayer and LocalPlayer.UserId ~= nil and uid ~= LocalPlayer.UserId then
+            return true
+        end
+        local pname = firstArg.playerName or firstArg.PlayerName
+        if type(pname) == "string" and LocalPlayer and type(LocalPlayer.Name) == "string" and pname ~= LocalPlayer.Name then
+            return true
+        end
+        return false
+    end
+
+    local function getOrMakeRemoteProxy(realRemote, remNameHint)
+        if type(realRemote) == "table" then
+            local existingMeta = rawget(realRemote, "__clientProxy")
+            if type(existingMeta) == "table" and existingMeta.real then
+                realRemote = existingMeta.real
+            end
+        end
+        local cached = remoteProxyCache[realRemote]
+        if cached then
+            local meta = rawget(cached, "__clientProxy")
+            if meta and not meta.revoked then
+                return cached
+            end
+        end
+        local okN, actualName = pcall(function() return realRemote.Name end)
+        local remName = (okN and type(actualName) == "string" and actualName) or tostring(remNameHint or "UnknownRemote")
+        local proxyMeta = {
+            real = realRemote,
+            epoch = ClientCtx.Epoch,
+            remoteName = remName,
+            revoked = false,
+        }
+        local unpackFn = table.unpack or unpack
+        local proxy
+        proxy = {
+            __clientProxy = proxyMeta,
+            FireServer = function(selfArg, ...)
+                local nArgs = select("#", ...)
+                local args = { ... }
+                local rStats = stealthStats.remotes
+                rStats.attempted = rStats.attempted + 1
+                local byR = rStats.byRemote[remName]
+                if not byR then
+                    byR = { attempted = 0, dropped = 0, forwarded = 0 }
+                    rStats.byRemote[remName] = byR
+                end
+                byR.attempted = byR.attempted + 1
+
+                local activeProxy = (not proxyMeta.revoked) and isAliveEpoch()
+                local guardOn = activeProxy and type(_G.__ClientMoveReportState) == "function"
+                    and _G.__ClientMoveReportState() == true
+                if guardOn and not isWeaponForeignPayload(remName, args[1]) then
+                    rStats.dropped = rStats.dropped + 1
+                    byR.dropped = byR.dropped + 1
+                    stealthStats.directRemotesBlocked = rStats.dropped
+                    return nil
+                end
+
+                rStats.forwarded = rStats.forwarded + 1
+                byR.forwarded = byR.forwarded + 1
+                if selfArg == nil or selfArg == proxy then
+                    return realRemote:FireServer(unpackFn(args, 1, nArgs))
+                end
+                return realRemote.FireServer(selfArg, unpackFn(args, 1, nArgs))
+            end,
+            IsA = function(_, cls)
+                return realRemote:IsA(cls)
+            end,
+        }
+        setmetatable(proxy, {
+            __index = realRemote,
+            __tostring = function() return tostring(realRemote) end,
+        })
+        remoteProxyCache[realRemote] = proxy
+        return proxy
+    end
+
+    local TARGET_GUARD_SCRIPTS = {
+        StandStillK2511p = true,
+        MoveWatchK2611h = true,
+        DriftGuardK2511j = true,
+        WeaponFloatGuardK2511j = true,
+    }
+    local EXTERNAL_LINKS_SCRIPTS = {
+        StandStillK2511p = true,
+        MoveWatchK2611h = true,
+    }
+    local TARGET_REPORT_REMOTES = {
+        CreepReportK2511p = true,
+        MoveReportK2611h = true,
+        DriftReportK2511j = true,
+    }
+
+    local function installStealthGuard(forceScan)
+        if ClientCtx.InstallLocked or not isAliveEpoch() then return false end
+        stealthStats.installed = true
+        local ledger = getStealthLedger()
+        local myEpoch = ClientCtx.Epoch
+        local getUps = getupvalues or (debug and debug.getupvalues)
+        local setUp = setupvalue or (debug and debug.setupvalue)
+        local fnInfo = debug and debug.info
+
+        local playerName = LocalPlayer and type(LocalPlayer.Name) == "string" and LocalPlayer.Name ~= "" and LocalPlayer.Name or nil
+        local prefix = playerName and ("Players." .. playerName .. ".PlayerScripts.RojoClient.") or nil
+        local ps = LocalPlayer and type(LocalPlayer.FindFirstChild) == "function" and LocalPlayer:FindFirstChild("PlayerScripts") or nil
+        local rojoClient = ps and type(ps.FindFirstChild) == "function" and ps:FindFirstChild("RojoClient") or nil
+
+        local function resolveTargetScript(fn)
+            if type(fnInfo) == "function" then
+                local okS, s = pcall(fnInfo, fn, "s")
+                if okS and type(s) == "string" and s ~= "" then
+                    if prefix then
+                        for k in pairs(TARGET_GUARD_SCRIPTS) do
+                            if s == prefix .. k then
+                                return k
+                            end
+                        end
+                    elseif TARGET_GUARD_SCRIPTS[s] then
+                        return s
+                    end
+                end
+            end
+            if type(getfenv) == "function" then
+                local okEnv, env = pcall(getfenv, fn)
+                local scr = okEnv and type(env) == "table" and rawget(env, "script") or nil
+                if scr and type(scr.Name) == "string" and TARGET_GUARD_SCRIPTS[scr.Name] then
+                    if rojoClient then
+                        if scr.Parent == rojoClient then
+                            return scr.Name
+                        end
+                    elseif not prefix then
+                        return scr.Name
+                    end
+                end
+            end
+            return nil
+        end
+
+        local wantExtHook = (S and S.player and S.player.hookExternalLinks == true) or false
+        ledger.extLinksByScript = ledger.extLinksByScript or {}
+        local allCov = stealthStats.upvalueCoverage
+        local allPatched = not forceScan
+            and allCov.StandStillK2511p and allCov.StandStillK2511p.state == "PATCHED"
+            and allCov.DriftGuardK2511j and allCov.DriftGuardK2511j.state == "PATCHED"
+            and allCov.MoveWatchK2611h and allCov.MoveWatchK2611h.state == "PATCHED"
+            and allCov.WeaponFloatGuardK2511j and allCov.WeaponFloatGuardK2511j.state == "PATCHED"
+            and (not wantExtHook or stealthStats.externalLinksHooked >= 2)
+
+        if not allPatched and type(getgc) == "function" then
+            local okGc, objs = pcall(getgc, false)
+            if okGc and type(objs) == "table" then
+                for _, fn in ipairs(objs) do
+                    if type(fn) == "function" then
+                        local srcName = resolveTargetScript(fn)
+                        if srcName then
+                            local cov = stealthStats.upvalueCoverage[srcName]
+                            if not cov then
+                                cov = { closures = 0, patched = 0, state = "UNSEEN" }
+                                stealthStats.upvalueCoverage[srcName] = cov
+                            end
+                            cov.closures = cov.closures + 1
+                            if cov.state == "UNSEEN" then cov.state = "NIL_UNINIT" end
+
+                            if type(getUps) == "function" and type(setUp) == "function" then
+                                local okU, ups = pcall(getUps, fn)
+                                if okU and type(ups) == "table" then
+                                    for idx, val in pairs(ups) do
+                                        local proxyMeta = (type(val) == "table") and rawget(val, "__clientProxy") or nil
+                                        if type(proxyMeta) == "table" and proxyMeta.real and TARGET_REPORT_REMOTES[proxyMeta.remoteName] then
+                                            cov.state = "PATCHED"
+                                            local key = tostring(fn) .. "#" .. tostring(idx)
+                                            if proxyMeta.epoch ~= myEpoch or proxyMeta.revoked then
+                                                local newProxy = getOrMakeRemoteProxy(proxyMeta.real, proxyMeta.remoteName)
+                                                local okSet = pcall(setUp, fn, idx, newProxy)
+                                                if okSet then
+                                                    local rec = {
+                                                        fn = fn, idx = idx, orig = proxyMeta.real, proxy = newProxy,
+                                                        script = srcName, remote = proxyMeta.remoteName,
+                                                        state = "inheritedOwned", ownerEpoch = myEpoch,
+                                                    }
+                                                    patchedUpvalues[key] = rec
+                                                    ledger.upvalues[key] = rec
+                                                    cov.patched = cov.patched + 1
+                                                    stealthStats.upvaluesPatched = stealthStats.upvaluesPatched + 1
+                                                end
+                                            elseif not patchedUpvalues[key] then
+                                                patchedUpvalues[key] = {
+                                                    fn = fn, idx = idx, orig = proxyMeta.real, proxy = val,
+                                                    script = srcName, remote = proxyMeta.remoteName,
+                                                    state = "disabledByThisEpoch", ownerEpoch = myEpoch,
+                                                }
+                                            end
+                                        else
+                                            local isInst = false
+                                            if type(typeof) == "function" and typeof(val) == "Instance" then
+                                                local okIsA, resIsA = pcall(val.IsA, val, "RemoteEvent")
+                                                isInst = okIsA and resIsA == true
+                                            elseif type(val) == "table" and not proxyMeta then
+                                                isInst = type(rawget(val, "FireServer")) == "function" and type(rawget(val, "Name")) == "string"
+                                            end
+                                            if isInst then
+                                                local okN, remName = pcall(function() return val.Name end)
+                                                if okN and type(remName) == "string" and TARGET_REPORT_REMOTES[remName] then
+                                                    cov.state = "PATCHED"
+                                                    local key = tostring(fn) .. "#" .. tostring(idx)
+                                                    if not patchedUpvalues[key] then
+                                                        local proxy = getOrMakeRemoteProxy(val, remName)
+                                                        local okSet = pcall(setUp, fn, idx, proxy)
+                                                        if okSet then
+                                                            local rec = {
+                                                                fn = fn, idx = idx, orig = val, proxy = proxy,
+                                                                script = srcName, remote = remName,
+                                                                state = "disabledByThisEpoch", ownerEpoch = myEpoch,
+                                                            }
+                                                            patchedUpvalues[key] = rec
+                                                            ledger.upvalues[key] = rec
+                                                            cov.patched = cov.patched + 1
+                                                            stealthStats.upvaluesPatched = stealthStats.upvaluesPatched + 1
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+
+                            if wantExtHook and EXTERNAL_LINKS_SCRIPTS[srcName]
+                                and type(hookfunction) == "function" and type(fnInfo) == "function"
+                                and not ledger.extLinksByScript[srcName]
+                                and not hookedExternalFns[fn] and not ledger.extLinks[fn] then
+                                local okN, fnName = pcall(fnInfo, fn, "n")
+                                if okN and fnName == "externalLinks" then
+                                    ledger.extLinksByScript[srcName] = fn
+                                    local origFn
+                                    origFn = hookfunction(fn, function(...)
+                                        local guardOn = isAliveEpoch()
+                                            and type(_G.__ClientMoveReportState) == "function"
+                                            and _G.__ClientMoveReportState() == true
+                                        if guardOn then
+                                            return ""
+                                        end
+                                        return origFn(...)
+                                    end)
+                                    if type(origFn) == "function" then
+                                        hookedExternalFns[fn] = origFn
+                                        hookedExternalFns[origFn] = true
+                                        ledger.extLinks[fn] = {
+                                            fn = fn, orig = origFn, script = srcName,
+                                            state = "disabledByThisEpoch", ownerEpoch = myEpoch,
+                                        }
+                                        ledger.extLinks[origFn] = { isOriginalClone = true, ownerEpoch = myEpoch }
+                                        stealthStats.externalLinksHooked = stealthStats.externalLinksHooked + 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if not sprintHookData and ReplicatedStorage and type(require) == "function" then
+            pcall(function()
+                local mods = ReplicatedStorage:FindFirstChild("Modules")
+                local cl = mods and mods:FindFirstChild("Client")
+                local ctrls = cl and cl:FindFirstChild("Controllers")
+                local scMod = ctrls and ctrls:FindFirstChild("SprintController")
+                if scMod then
+                    local okSc, sc = pcall(require, scMod)
+                    if okSc and type(sc) == "table" and type(sc.GetSprintSpeed) == "function" and type(sc.GetWalkSpeed) == "function" then
+                        local existingSlot = ledger.sprint
+                        if type(existingSlot) == "table" and existingSlot.mod == sc
+                            and type(existingSlot.origSprint) == "function" and type(existingSlot.origWalk) == "function" then
+                            existingSlot.active = true
+                            existingSlot.epoch = myEpoch
+                            existingSlot.state = "inheritedOwned"
+                            existingSlot.handler = function(isSprint, ...)
+                                local origFn = isSprint and existingSlot.origSprint or existingSlot.origWalk
+                                local base = origFn(...)
+                                if not existingSlot.active or existingSlot.epoch ~= ClientCtx.Epoch or not isAliveEpoch() then
+                                    return base
+                                end
+                                local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
+                                local char = type(ClientCtx.getChar) == "function" and ClientCtx.getChar() or (LocalPlayer and LocalPlayer.Character)
+                                if S.player.wsEnabled == true and not grounded and not isLocalStunnedOrRooted(char) then
+                                    local target = tonumber(S.player.walkSpeed) or 32
+                                    local cs = getCharacterStatsMod()
+                                    local def = cs and (isSprint and cs.RUN_SPEED or cs.WALK_SPEED) or nil
+                                    if type(base) == "number" and base > 0 and type(def) == "number" and def > 0 then
+                                        return target * (base / def)
+                                    end
+                                    return target
+                                end
+                                return base
+                            end
+                            sprintHookData = existingSlot
+                            stealthStats.sprintHooked = true
+                        else
+                            local origSprint, origWalk = sc.GetSprintSpeed, sc.GetWalkSpeed
+                            local slot = {
+                                active = true,
+                                epoch = myEpoch,
+                                mod = sc,
+                                origSprint = origSprint,
+                                origWalk = origWalk,
+                                state = "disabledByThisEpoch",
+                            }
+                            slot.handler = function(isSprint, ...)
+                                local origFn = isSprint and slot.origSprint or slot.origWalk
+                                local base = origFn(...)
+                                if not slot.active or slot.epoch ~= ClientCtx.Epoch or not isAliveEpoch() then
+                                    return base
+                                end
+                                local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
+                                local char = type(ClientCtx.getChar) == "function" and ClientCtx.getChar() or (LocalPlayer and LocalPlayer.Character)
+                                if S.player.wsEnabled == true and not grounded and not isLocalStunnedOrRooted(char) then
+                                    local target = tonumber(S.player.walkSpeed) or 32
+                                    local cs = getCharacterStatsMod()
+                                    local def = cs and (isSprint and cs.RUN_SPEED or cs.WALK_SPEED) or nil
+                                    if type(base) == "number" and base > 0 and type(def) == "number" and def > 0 then
+                                        return target * (base / def)
+                                    end
+                                    return target
+                                end
+                                return base
+                            end
+                            slot.ourSprint = function(...) return slot.handler(true, ...) end
+                            slot.ourWalk = function(...) return slot.handler(false, ...) end
+                            sc.GetSprintSpeed = slot.ourSprint
+                            sc.GetWalkSpeed = slot.ourWalk
+                            sprintHookData = slot
+                            ledger.sprint = slot
+                            stealthStats.sprintHooked = true
+                        end
+                    end
+                end
+            end)
+        end
+
+        if not acAlertConn and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+            pcall(function()
+                local ea = ReplicatedStorage:FindFirstChild("EldforgeAddons")
+                local rems = ea and ea:FindFirstChild("Remotes")
+                local acEv = rems and rems:FindFirstChild("ACAlert")
+                if acEv and acEv.OnClientEvent then
+                    acAlertConn = regConn(acEv.OnClientEvent:Connect(function(msg)
+                        if not isAliveEpoch() then return end
+                        local text = tostring(msg or "")
+                        local log = ClientCtx.ACAlerts
+                        table.insert(log, { at = os.clock(), msg = text })
+                        while #log > 50 do table.remove(log, 1) end
+                        stealthStats.acAlerts = #log
+                        notify("ACAlert", text, 6)
+                        if S.guard and S.guard.acAlertGuard ~= false and ClientCtx.Combat then
+                            ClientCtx.Combat.acAlertPaused = true
+                            ClientCtx.Combat.playerGuardPaused = true
+                            if type(ClientCtx.cancelMove) == "function" then pcall(ClientCtx.cancelMove) end
+                            if type(ClientCtx.clearCombatHold) == "function" then pcall(ClientCtx.clearCombatHold) end
+                            local tok = nil
+                            if ClientCtx.TaskTokens then
+                                ClientCtx.TaskTokens.acAlert = (ClientCtx.TaskTokens.acAlert or 0) + 1
+                                tok = ClientCtx.TaskTokens.acAlert
+                            end
+                            local h = task.delay(6, function()
+                                if not isAliveEpoch() or not ClientCtx.Combat then return end
+                                if tok ~= nil and ClientCtx.TaskTokens and ClientCtx.TaskTokens.acAlert ~= tok then
+                                    return
+                                end
+                                ClientCtx.Combat.acAlertPaused = false
+                                if not (S.guard and S.guard.playerGuard) then
+                                    ClientCtx.Combat.playerGuardPaused = false
+                                end
+                            end)
+                            if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(h) end
+                        end
+                    end))
+                    stealthStats.acAlertConnected = acAlertConn ~= nil
+                end
+            end)
+        end
+    end
+
+    ClientCtx.installStealthGuard = installStealthGuard
+    ClientCtx.getStealthStatus = function()
+        return stealthStats
+    end
+    installStealthGuard(true)
+    regConn(LocalPlayer.CharacterAdded:Connect(function()
+        task.defer(function()
+            if isAliveEpoch() and not ClientCtx.InstallLocked then installStealthGuard() end
+        end)
+    end))
+    regCleanup(function()
+        local ledger = getStealthLedger()
+        for _, proxy in pairs(remoteProxyCache) do
+            local meta = type(proxy) == "table" and rawget(proxy, "__clientProxy") or nil
+            if type(meta) == "table" then meta.revoked = true end
+        end
+        local getUps = getupvalues or (debug and debug.getupvalues)
+        local getUpVal = getupvalue or (debug and debug.getupvalue)
+        local setUp = setupvalue or (debug and debug.setupvalue)
+        if type(setUp) == "function" then
+            for key, entry in pairs(patchedUpvalues) do
+                local curOk, curVal = false, nil
+                if type(getUpVal) == "function" then
+                    curOk, curVal = pcall(getUpVal, entry.fn, entry.idx)
+                elseif type(getUps) == "function" then
+                    local okU, ups = pcall(getUps, entry.fn)
+                    if okU and type(ups) == "table" then
+                        curOk, curVal = true, ups[entry.idx]
+                    end
+                end
+                if curOk and curVal == entry.orig then
+                    entry.state = "restored"
+                elseif curOk and entry.proxy ~= nil and curVal ~= entry.proxy then
+                    entry.state = "restoreConflict"
+                    stealthStats.restoreConflicts = (stealthStats.restoreConflicts or 0) + 1
+                    table.insert(ledger.conflicts, {
+                        kind = "upvalue", key = key, script = entry.script, remote = entry.remote,
+                        reason = "upvalue modified externally before unload", at = os.clock(),
+                    })
+                else
+                    local okSet = pcall(setUp, entry.fn, entry.idx, entry.orig)
+                    entry.state = okSet and "restored" or "restoreConflict"
+                end
+                ledger.upvalues[key] = nil
+            end
+        end
+        table.clear(patchedUpvalues)
+
+        for fn, origFn in pairs(hookedExternalFns) do
+            if type(origFn) == "function" then
+                if type(restorefunction) == "function" then
+                    pcall(restorefunction, fn)
+                elseif type(hookfunction) == "function" then
+                    pcall(hookfunction, fn, origFn)
+                end
+                local rec = ledger.extLinks[fn]
+                if type(rec) == "table" then
+                    if rec.script and ledger.extLinksByScript then
+                        ledger.extLinksByScript[rec.script] = nil
+                    end
+                    ledger.extLinks[rec.orig] = nil
+                end
+                ledger.extLinks[fn] = nil
+            end
+        end
+        table.clear(hookedExternalFns)
+
+        if type(restorefunction) == "function" and type(_G.__ClientMoveReportHooks) == "table" then
+            for fn, tag in pairs(_G.__ClientMoveReportHooks) do
+                if type(fn) == "function" and type(tag) == "string" and not tag:find("/original", 1, true) then
+                    pcall(restorefunction, fn)
+                    if ledger.closureHooks[fn] then
+                        ledger.closureHooks[fn].state = "restored"
+                    end
+                end
+            end
+            table.clear(_G.__ClientMoveReportHooks)
+            if type(_G.__ClientMoveReportStats) == "table" and type(_G.__ClientMoveReportStats.installed) == "table" then
+                table.clear(_G.__ClientMoveReportStats.installed)
+            end
+        end
+
+        if sprintHookData then
+            local slot = sprintHookData
+            slot.active = false
+            local sc = slot.mod
+            local restoredSprint, restoredWalk = false, false
+            pcall(function()
+                if sc.GetSprintSpeed == slot.ourSprint then
+                    sc.GetSprintSpeed = slot.origSprint
+                    restoredSprint = true
+                end
+                if sc.GetWalkSpeed == slot.ourWalk then
+                    sc.GetWalkSpeed = slot.origWalk
+                    restoredWalk = true
+                end
+            end)
+            if restoredSprint and restoredWalk then
+                slot.state = "restored"
+                stealthStats.sprintRestoreMode = "RESTORED"
+                if ledger.sprint == slot then ledger.sprint = nil end
+            else
+                slot.state = "restoreConflict"
+                stealthStats.sprintRestoreMode = "PASSTHROUGH_CHAIN_PRESERVED"
+                table.insert(ledger.conflicts, {
+                    kind = "sprint", reason = "external wrapper chained after hub hook; preserved via pass-through",
+                    at = os.clock(),
+                })
+            end
+            sprintHookData = nil
+            stealthStats.sprintHooked = false
+        end
+
+        if acAlertConn then
+            pcall(function() acAlertConn:Disconnect() end)
+            acAlertConn = nil
+            stealthStats.acAlertConnected = false
+        end
     end)
 
     -- ========================================================================
@@ -8737,7 +12638,7 @@ do
     local prevFlyOn = false
     local flightRoot, flightCommand, flightStartedAt = nil, nil, nil
     local flightStats = { active = false, corrections = 0, maxCorrection = 0, history = {} }
-    EldforgeHub.FlightMovementStatus = flightStats
+    ClientCtx.FlightMovementStatus = flightStats
     local function stopFlightCleanly()
         local hrp = getHRP()
         setPhysicsHold("Fly", false)
@@ -8750,18 +12651,44 @@ do
         end
     end
     regCleanup(stopFlightCleanly)
+    ClientCtx.stopFlightCleanly = stopFlightCleanly
 
     local origCamFov = Workspace.CurrentCamera and Workspace.CurrentCamera.FieldOfView or 70
     local origMaxZoom = LocalPlayer.CameraMaxZoomDistance or 40
+    local prevWsActive, prevJhActive = false, false
+    local origJumpHeight = nil
+
+    local function getSprintDesiredWalkSpeed()
+        if ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" and type(require) == "function" then
+            local okSc, sc = pcall(function()
+                return require(ReplicatedStorage.Modules.Client.Controllers.SprintController)
+            end)
+            if okSc and type(sc) == "table" and type(sc.GetWalkSpeed) == "function" then
+                local isSpr = type(sc.IsSprinting) == "function" and sc.IsSprinting() or false
+                if isSpr and type(sc.GetSprintSpeed) == "function" then
+                    local okS, v = pcall(sc.GetSprintSpeed)
+                    if okS and type(v) == "number" then return v end
+                end
+                local okW, v = pcall(sc.GetWalkSpeed)
+                if okW and type(v) == "number" then return v end
+            end
+        end
+        return 16
+    end
 
     regCleanup(function()
         local cam = Workspace.CurrentCamera
         if cam then cam.FieldOfView = origCamFov end
         pcall(function() LocalPlayer.CameraMaxZoomDistance = origMaxZoom end)
-        local hum = getHum()
-        if hum then
-            hum.WalkSpeed = 16
-            hum.JumpHeight = 7.2
+        local char = getChar()
+        local hum = getHum(char)
+        if hum and not isLocalStunnedOrRooted(char) then
+            if prevWsActive then
+                hum.WalkSpeed = getSprintDesiredWalkSpeed()
+            end
+            if prevJhActive then
+                hum.JumpHeight = origJumpHeight or 7.2
+            end
         end
     end)
 
@@ -8783,7 +12710,7 @@ do
     -- FLIGHT PHYSICS WRITER: one bounded CFrame step per simulation frame.
     -- No timed ground/state spoofing and no extra catch-up teleport after a correction.
     local function updateFlightMovement(dt)
-        if EldforgeHub.isGroundedMovement and EldforgeHub.isGroundedMovement() then
+        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
             if prevFlyOn then prevFlyOn = false; stopFlightCleanly() end
             setCharNoclip(false)
             return
@@ -8798,7 +12725,7 @@ do
         local cam = Workspace.CurrentCamera
         if S.player.flyEnabled and hrp and hum and hum.Health > 0 and cam then
             if not prevFlyOn then
-                EldforgeHub.cancelMove()
+                ClientCtx.cancelMove()
             end
             prevFlyOn = true
             releaseFallExemption()
@@ -8831,9 +12758,28 @@ do
                 if displacement > math.max(2, spd * stepDt * 1.5) then
                     flightStats.corrections = flightStats.corrections + 1
                     flightStats.maxCorrection = math.max(flightStats.maxCorrection, displacement)
-                    table.insert(flightStats.history, { time = os.clock(), displacement = displacement })
+                    local nowClk = os.clock()
+                    table.insert(flightStats.history, { time = nowClk, displacement = displacement })
                     if #flightStats.history > 16 then table.remove(flightStats.history, 1) end
-                    flightStats.lastAction = "REBASE_CONTINUE"
+                    if type(ClientCtx.classifyDisplacement) == "function" then
+                        pcall(ClientCtx.classifyDisplacement, "FLIGHT", hrp.Position, flightCommand.Position, { correction = displacement })
+                    end
+                    local recentTotal, recentLarge = 0, 0
+                    for _, ev in ipairs(flightStats.history) do
+                        if (nowClk - ev.time) <= 20 then
+                            recentTotal = recentTotal + 1
+                            if ev.displacement > 30 then recentLarge = recentLarge + 1 end
+                        end
+                    end
+                    if (recentLarge >= 2 or recentTotal >= 3) and type(ClientCtx.stopAutomatedMovement) == "function" then
+                        flightStats.lastAction = "STOPPED_REPEATED_CORRECTIONS"
+                        pcall(ClientCtx.stopAutomatedMovement, "REPEATED_CORRECTIONS", ("flight displacement %.1f"):format(displacement))
+                        prevFlyOn = false
+                        stopFlightCleanly()
+                        return
+                    else
+                        flightStats.lastAction = "REBASE_CONTINUE"
+                    end
                 end
             end
             flightStats.active = true
@@ -8847,11 +12793,17 @@ do
             local flatDir = Vector3.new(flatCam.X, 0, flatCam.Z)
             local lookGoal = (flatDir.Magnitude > 0.05) and (stepPos + flatDir) or (stepPos + Vector3.new(0, 0, -1))
             local flightGoal = CFrame.lookAt(stepPos, lookGoal)
-            if EldforgeHub.applyMovementStep then
-                flightCommand = EldforgeHub.applyMovementStep(hrp, flightGoal, stepDt, spd)
+            if type(ClientCtx.recordPhaseSample) == "function" then
+                pcall(ClientCtx.recordPhaseSample, "PreSimulation_Fly_Pre", hrp, hum, flightGoal)
+            end
+            if ClientCtx.applyMovementStep then
+                flightCommand = ClientCtx.applyMovementStep(hrp, flightGoal, stepDt, spd)
             else
                 hrp.CFrame = flightGoal
                 flightCommand = hrp.CFrame
+            end
+            if type(ClientCtx.recordPhaseSample) == "function" then
+                pcall(ClientCtx.recordPhaseSample, "PreSimulation_Fly_Post", hrp, hum, flightCommand)
             end
         else
             if prevFlyOn then
@@ -8863,8 +12815,24 @@ do
     end
     -- END FLIGHT PHYSICS WRITER
     regConn(RunService.PreSimulation:Connect(updateFlightMovement))
+    if RunService.PostSimulation then
+        regConn(RunService.PostSimulation:Connect(function()
+            if not isAliveEpoch() or not S.player.flyEnabled then return end
+            if type(ClientCtx.recordPhaseSample) == "function" then
+                local char = getChar()
+                local hrp = getHRP(char)
+                local hum = getHum(char)
+                if hrp and hum then
+                    pcall(ClientCtx.recordPhaseSample, "PostSimulation_Fly", hrp, hum, flightCommand)
+                end
+            end
+        end))
+    end
 
-    local BIND_PLAYER = "BeverlyEldforgePlayer_" .. tostring(EldforgeHub.Epoch)
+    local restorePrompts
+    local prevFovActive, prevZoomActive, prevInstantPrompts = false, false, false
+
+    local BIND_PLAYER = "ClientPlayer_" .. tostring(ClientCtx.Epoch)
     RunService:BindToRenderStep(BIND_PLAYER, Enum.RenderPriority.Character.Value + 1, function(dt)
         if not isAliveEpoch() then return end
 
@@ -8872,16 +12840,39 @@ do
         local hum  = getHum(char)
         local hrp  = getHRP(char)
         local cam  = Workspace.CurrentCamera
+        local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
 
-        -- WalkSpeed / JumpHeight
+        -- WalkSpeed / JumpHeight: respect StunHandler & Controls; let hooked SprintController drive WalkSpeed cleanly.
+        local stunned = isLocalStunnedOrRooted(char)
+        local noJump = char and type(char.GetAttribute) == "function" and char:GetAttribute("LimbNoJump")
+        local wsActive = S.player.wsEnabled == true and not grounded and not stunned
+        local jhActive = S.player.jhEnabled == true and not grounded and not stunned and not noJump
         if hum and hum.Health > 0 then
-            if S.player.wsEnabled and not EldforgeHub.isGroundedMovement() then
-                hum.WalkSpeed = tonumber(S.player.walkSpeed) or 32
+            if jhActive and origJumpHeight == nil then
+                origJumpHeight = hum.JumpHeight
             end
-            if S.player.jhEnabled and not EldforgeHub.isGroundedMovement() then
+            if wsActive then
+                if not stealthStats.sprintHooked then
+                    hum.WalkSpeed = tonumber(S.player.walkSpeed) or 32
+                end
+            elseif prevWsActive then
+                if not stunned then hum.WalkSpeed = getSprintDesiredWalkSpeed() end
+            end
+            if jhActive then
                 hum.JumpHeight = tonumber(S.player.jumpHeight) or 14
+            elseif prevJhActive then
+                if not stunned and not noJump then hum.JumpHeight = origJumpHeight or 7.2 end
             end
         end
+        prevWsActive = wsActive
+        prevJhActive = jhActive
+
+        -- Instant Prompts toggle-off restore
+        local instantOn = S.player.instantPrompts == true
+        if prevInstantPrompts and not instantOn and restorePrompts then
+            restorePrompts()
+        end
+        prevInstantPrompts = instantOn
 
         -- Infinite Stamina
         if S.player.infStamina and char then
@@ -8901,17 +12892,25 @@ do
             end
         end
 
-        -- Visuals: FOV, Zoom, FullBright, No Screen Shake
+        -- Visuals: FOV, Zoom, FullBright, No Screen Shake (restore defaults on toggle OFF)
+        local fovActive = S.vis.fovEnabled == true
         if cam then
-            if S.vis.fovEnabled then
+            if fovActive then
                 cam.FieldOfView = tonumber(S.vis.fov) or 80
-            elseif S.vis.noShake then
+            elseif prevFovActive or S.vis.noShake then
                 cam.FieldOfView = origCamFov
             end
         end
-        if S.vis.infZoom then
+        prevFovActive = fovActive
+
+        local zoomActive = S.vis.infZoom == true
+        if zoomActive then
             LocalPlayer.CameraMaxZoomDistance = 400
+        elseif prevZoomActive then
+            pcall(function() LocalPlayer.CameraMaxZoomDistance = origMaxZoom end)
         end
+        prevZoomActive = zoomActive
+
         if S.vis.fullBright then
             Lighting.Brightness = 2.4
             Lighting.ClockTime = 14
@@ -8925,7 +12924,7 @@ do
         pcall(function() RunService:UnbindFromRenderStep(BIND_PLAYER) end)
     end)
 
-    function EldforgeHub.setFullBrightEnabled(on)
+    function ClientCtx.setFullBrightEnabled(on)
         S.vis.fullBright = on
         if not on then restoreLighting() end
     end
@@ -8934,7 +12933,7 @@ do
     -- 3. INSTANT PROMPTS, CLICK TP, DEATH TP BACK & ANTI-AFK
     -- ========================================================================
     local origPromptHolds = {}
-    local function restorePrompts()
+    restorePrompts = function()
         for pp, orig in pairs(origPromptHolds) do
             if pp and pp.Parent then pcall(function() pp.HoldDuration = orig end) end
             origPromptHolds[pp] = nil
@@ -8974,22 +12973,29 @@ do
         end
     end))
 
-    -- TP Back On Death
+    -- TP Back On Death + Death Webhook
     local lastDeathCF = nil
+    local deathConn = nil
     local function hookCharDeath(char)
         if not char then return end
         local hum = char:WaitForChild("Humanoid", 5)
-        if hum then
-            regConn(hum.Died:Connect(function()
+        if hum and isAliveEpoch() then
+            if deathConn then pcall(function() deathConn:Disconnect() end) end
+            deathConn = regConn(hum.Died:Connect(function()
                 if not isAliveEpoch() then return end
                 local hrp = char:FindFirstChild("HumanoidRootPart")
                 if hrp then lastDeathCF = hrp.CFrame end
+                if type(ClientCtx.sendWebhook) == "function"
+                    and S.guard.webhookEvents and S.guard.webhookEvents.Death then
+                    local posTxt = hrp and ("%d, %d, %d"):format(math.floor(hrp.Position.X), math.floor(hrp.Position.Y), math.floor(hrp.Position.Z)) or "unknown"
+                    ClientCtx.sendWebhook("Player Died", "Character died at (" .. posTxt .. ").", 15158332)
+                end
             end))
         end
     end
-    if LocalPlayer.Character then hookCharDeath(LocalPlayer.Character) end
+    if LocalPlayer.Character then task.spawn(hookCharDeath, LocalPlayer.Character) end
     regConn(LocalPlayer.CharacterAdded:Connect(function(newChar)
-        hookCharDeath(newChar)
+        task.spawn(hookCharDeath, newChar)
         if isAliveEpoch() and S.player.tpBackOnDeath and lastDeathCF then
             local saved = lastDeathCF
             lastDeathCF = nil
@@ -9042,14 +13048,18 @@ do
         if isStaff then
             alertedStaff[plr.UserId] = true
             notify("STAFF DETECTED", ("%s (@%s) · %s"):format(plr.DisplayName, plr.Name, reason), 8)
-            if type(EldforgeHub.sendWebhook) == "function" and S.guard.webhookEvents.Staff then
-                EldforgeHub.sendWebhook("Staff Detected", ("%s (@%s) joined server (%s)"):format(plr.DisplayName, plr.Name, reason), 16729156)
+            if type(ClientCtx.sendWebhook) == "function" and S.guard.webhookEvents.Staff then
+                ClientCtx.sendWebhook("Staff Detected", ("%s (@%s) joined server (%s)"):format(plr.DisplayName, plr.Name, reason), 16729156)
             end
-            if S.guard.staffAction == "Server Hop" and type(EldforgeHub.hopServer) == "function" then
-                EldforgeHub.hopServer()
+            if S.guard.staffAction == "Server Hop" and type(ClientCtx.hopServer) == "function" then
+                ClientCtx.hopServer()
             elseif S.guard.staffAction == "Sky Hide" then
-                local hrp = getHRP()
-                if hrp then moveToCFrame(hrp.CFrame + Vector3.new(0, 260, 0), true) end
+                if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() and type(ClientCtx.teleportToPlace) == "function" then
+                    ClientCtx.teleportToPlace("Adventurers' Guild")
+                else
+                    local hrp = getHRP()
+                    if hrp then moveToCFrame(hrp.CFrame + Vector3.new(0, 260, 0), true) end
+                end
             end
         end
         return isStaff
@@ -9057,7 +13067,13 @@ do
 
     regConn(Players.PlayerAdded:Connect(function(plr)
         if isAliveEpoch() and S.guard.staffDetect then
-            task.delay(0.5, function() checkPlayerStaff(plr) end)
+            local tok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.staffCheck or nil
+            local h = task.delay(0.5, function()
+                if not isAliveEpoch() or not S.guard.staffDetect then return end
+                if tok ~= nil and ClientCtx.TaskTokens and ClientCtx.TaskTokens.staffCheck ~= tok then return end
+                checkPlayerStaff(plr)
+            end)
+            if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(h) end
         end
     end))
 
@@ -9094,35 +13110,37 @@ do
                 if S.guard.playerGuard then
                     local gRange = tonumber(S.guard.guardRange) or 90
                     local shouldPause = nearestPlrDist <= gRange
-                    if shouldPause ~= EldforgeHub.Combat.playerGuardPaused then
-                        EldforgeHub.Combat.playerGuardPaused = shouldPause
-                        notify("PlayerGuard", shouldPause and ("Paused farming (" .. tostring(nearestPlrName) .. " within " .. gRange .. "m)") or "Player left range — resuming!", 3)
+                    if shouldPause ~= ClientCtx.Combat.playerGuardPaused then
+                        if shouldPause or not ClientCtx.Combat.acAlertPaused then
+                            ClientCtx.Combat.playerGuardPaused = shouldPause
+                            notify("PlayerGuard", shouldPause and ("Paused farming (" .. tostring(nearestPlrName) .. " within " .. gRange .. "m)") or "Player left range — resuming!", 3)
+                        end
                     end
-                else
-                    EldforgeHub.Combat.playerGuardPaused = false
+                elseif not ClientCtx.Combat.acAlertPaused then
+                    ClientCtx.Combat.playerGuardPaused = false
                 end
 
                 if S.guard.nearbyRetreat and nearestPlrDist <= (tonumber(S.guard.retreatRange) or 60) then
                     local act = S.guard.retreatAction
-                    if act == "Server Hop" and type(EldforgeHub.hopServer) == "function" then
-                        EldforgeHub.hopServer()
-                    elseif act == "Hearthvale Safe" then
-                        EldforgeHub.teleportToPlace("Adventurers' Guild")
+                    if act == "Server Hop" and type(ClientCtx.hopServer) == "function" then
+                        ClientCtx.hopServer()
+                    elseif act == "Hearthvale Safe" or (ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()) then
+                        ClientCtx.teleportToPlace("Adventurers' Guild")
                     else
                         moveToCFrame(CFrame.new(myPos.X, myPos.Y + 240, myPos.Z), true)
                     end
                     task.wait(2.5)
                 end
             end
-        else
-            EldforgeHub.Combat.playerGuardPaused = false
+        elseif not ClientCtx.Combat.acAlertPaused then
+            ClientCtx.Combat.playerGuardPaused = false
         end
 
         task.wait(0.45)
     end)
 
     -- ========================================================================
-    -- 5. STREAMING-PROOF DRAWING ESP + PLAYER CHAMS
+    -- 5. STREAMING-SAFE DRAWING OVERLAY + VISUALS
     -- ========================================================================
     local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "function")
     local espPool = {} -- [key] = { box, name, hpBg, hpFill, tracer }
@@ -9176,22 +13194,23 @@ do
         hideAllESP()
     end)
 
-    local function drawEntitySlot(key, worldPos, labelText, col, hpFrac, modelForCham, dist)
+    local activeChams = {}
+
+    local function drawEntitySlot(key, worldPos, labelText, col, hpFrac, modelForCham, dist, frameNow)
         local cam = Workspace.CurrentCamera
         if not cam or not worldPos then return end
-        local slot = getOrAllocSlot(key)
-        local sp, onScr = cam:WorldToViewportPoint(worldPos + Vector3.new(0, 2, 0))
         local maxD = tonumber(S.esp.maxDist) or 1500
         if dist > maxD then return end
 
         -- Chams for players (cap active highlights cleanly at 25)
         if modelForCham and S.esp.chams then
+            activeChams[modelForCham] = true
             if not chamPool[modelForCham] or not chamPool[modelForCham].Parent then
                 local chamCount = 0
                 for _ in pairs(chamPool) do chamCount = chamCount + 1 end
                 if chamCount < 25 then
                     local hl = Instance.new("Highlight")
-                    hl.Name = "BeverlyCham"
+                    hl.Name = "Highlight"
                     hl.FillColor = col
                     hl.OutlineColor = Color3.new(1, 1, 1)
                     hl.FillTransparency = 0.72
@@ -9203,56 +13222,84 @@ do
             end
         end
 
+        local sp, onScr = cam:WorldToViewportPoint(worldPos + Vector3.new(0, 2, 0))
         if not onScr or sp.Z <= 0 then return end
+        local slot = getOrAllocSlot(key)
         slot.active = true
+        slot.lastSeen = frameNow or os.clock()
         local scaleH = math.clamp(1600 / math.max(sp.Z, 4), 16, 110)
         local boxW = scaleH * 0.65
 
-        if slot.box and S.esp.boxes then
-            slot.box.Size = Vector2.new(boxW, scaleH)
-            slot.box.Position = Vector2.new(sp.X - boxW * 0.5, sp.Y - scaleH * 0.4)
-            slot.box.Color = col
-            slot.box.Visible = true
+        if slot.box then
+            if S.esp.boxes then
+                slot.box.Size = Vector2.new(boxW, scaleH)
+                slot.box.Position = Vector2.new(sp.X - boxW * 0.5, sp.Y - scaleH * 0.4)
+                slot.box.Color = col
+                slot.box.Visible = true
+            else
+                slot.box.Visible = false
+            end
         end
 
-        if slot.name and S.esp.names then
-            local dTxt = S.esp.distance and (" [" .. math.floor(dist) .. "m]") or ""
-            slot.name.Text = labelText .. dTxt
-            slot.name.Color = col
-            slot.name.Position = Vector2.new(sp.X, sp.Y - scaleH * 0.4 - 16)
-            slot.name.Visible = true
+        if slot.name then
+            if S.esp.names then
+                local dTxt = S.esp.distance and (" [" .. math.floor(dist) .. "m]") or ""
+                slot.name.Text = labelText .. dTxt
+                slot.name.Color = col
+                slot.name.Position = Vector2.new(sp.X, sp.Y - scaleH * 0.4 - 16)
+                slot.name.Visible = true
+            else
+                slot.name.Visible = false
+            end
         end
 
-        if hpFrac and S.esp.healthBar and slot.hpBg and slot.hpFill then
-            local bx = sp.X - boxW * 0.5 - 5
-            local topY = sp.Y - scaleH * 0.4
-            local botY = topY + scaleH
-            slot.hpBg.From = Vector2.new(bx, topY)
-            slot.hpBg.To   = Vector2.new(bx, botY)
-            slot.hpBg.Visible = true
+        if slot.hpBg and slot.hpFill then
+            if hpFrac and S.esp.healthBar then
+                local bx = sp.X - boxW * 0.5 - 5
+                local topY = sp.Y - scaleH * 0.4
+                local botY = topY + scaleH
+                slot.hpBg.From = Vector2.new(bx, topY)
+                slot.hpBg.To   = Vector2.new(bx, botY)
+                slot.hpBg.Visible = true
 
-            local f = math.clamp(hpFrac, 0, 1)
-            slot.hpFill.From = Vector2.new(bx, botY)
-            slot.hpFill.To   = Vector2.new(bx, botY - scaleH * f)
-            slot.hpFill.Color = Color3.fromRGB(math.floor(255 * (1 - f)), math.floor(220 * f), 80)
-            slot.hpFill.Visible = true
+                local f = math.clamp(hpFrac, 0, 1)
+                slot.hpFill.From = Vector2.new(bx, botY)
+                slot.hpFill.To   = Vector2.new(bx, botY - scaleH * f)
+                slot.hpFill.Color = Color3.fromRGB(math.floor(255 * (1 - f)), math.floor(220 * f), 80)
+                slot.hpFill.Visible = true
+            else
+                slot.hpBg.Visible = false
+                slot.hpFill.Visible = false
+            end
         end
 
-        if slot.tracer and S.esp.tracers then
-            slot.tracer.From = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y - 12)
-            slot.tracer.To   = Vector2.new(sp.X, sp.Y)
-            slot.tracer.Color = col
-            slot.tracer.Visible = true
+        if slot.tracer then
+            if S.esp.tracers then
+                slot.tracer.From = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y - 12)
+                slot.tracer.To   = Vector2.new(sp.X, sp.Y)
+                slot.tracer.Color = col
+                slot.tracer.Visible = true
+            else
+                slot.tracer.Visible = false
+            end
         end
     end
 
-    local BIND_ESP = "BeverlyEldforgeESP_" .. tostring(EldforgeHub.Epoch)
+    local espHidden = true
+    local lastEspPrune = 0
+    local BIND_ESP = "ClientOverlay_" .. tostring(ClientCtx.Epoch)
     RunService:BindToRenderStep(BIND_ESP, Enum.RenderPriority.Last.Value, function()
         if not isAliveEpoch() then return end
         if not S.esp.enabled or not hasDrawing then
-            hideAllESP()
+            if not espHidden then
+                hideAllESP()
+                espHidden = true
+            end
             return
         end
+        espHidden = false
+        local frameNow = os.clock()
+        table.clear(activeChams)
 
         for _, slot in pairs(espPool) do
             slot.active = false
@@ -9273,7 +13320,7 @@ do
                         if dist <= 180 or S.esp.farPlayers then
                             local hum = plr.Character:FindFirstChildOfClass("Humanoid")
                             local frac = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth) or 1
-                            drawEntitySlot("P_" .. plr.UserId, pos, plr.DisplayName, Color3.fromRGB(96, 165, 250), frac, plr.Character, dist)
+                            drawEntitySlot("P_" .. plr.UserId, pos, plr.DisplayName, Color3.fromRGB(96, 165, 250), frac, plr.Character, dist, frameNow)
                         end
                     end
                 end
@@ -9293,7 +13340,7 @@ do
                         local lv = mob:GetAttribute("MobLevel")
                         local lbl = (lv and ("Lv." .. tostring(lv) .. " ") or "") .. getMobDisplayName(mob)
                         local col = boss and Color3.fromRGB(251, 146, 60) or Color3.fromRGB(248, 113, 113)
-                        drawEntitySlot("M_" .. mob:GetDebugId(), pos, lbl, col, frac, nil, dist)
+                        drawEntitySlot("M_" .. mob:GetDebugId(), pos, lbl, col, frac, nil, dist, frameNow)
                     end
                 end
             end
@@ -9311,7 +13358,7 @@ do
                         local rem = readyAt - srvNow
                         local txt = (rem <= 0) and "Coin Chest [READY]" or ("Coin Chest (" .. math.ceil(rem) .. "s)")
                         local col = (rem <= 0) and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(161, 161, 170)
-                        drawEntitySlot("C_" .. ch:GetDebugId(), pos, txt, col, nil, nil, (pos - refPos).Magnitude)
+                        drawEntitySlot("C_" .. ch:GetDebugId(), pos, txt, col, nil, nil, (pos - refPos).Magnitude, frameNow)
                     end
                 end
             end
@@ -9324,19 +13371,32 @@ do
                 for _, h in ipairs(hf:GetChildren()) do
                     local pos = getModelPos(h)
                     if pos then
-                        drawEntitySlot("H_" .. h:GetDebugId(), pos, h.Name, Color3.fromRGB(52, 211, 153), nil, nil, (pos - refPos).Magnitude)
+                        drawEntitySlot("H_" .. h:GetDebugId(), pos, h.Name, Color3.fromRGB(52, 211, 153), nil, nil, (pos - refPos).Magnitude, frameNow)
                     end
                 end
             end
             local sp = Workspace:FindFirstChild("Spawners")
-            local ores = sp and sp:FindFirstChild("Resources") and sp.Resources:FindFirstChild("Ores")
+            local resFolder = sp and sp:FindFirstChild("Resources")
+            local ores = resFolder and resFolder:FindFirstChild("Ores")
             if ores then
                 for _, o in ipairs(ores:GetChildren()) do
                     local hp = tonumber(o:GetAttribute("Health"))
                     if (not hp or hp > 0) then
                         local pos = getModelPos(o)
                         if pos then
-                            drawEntitySlot("O_" .. o:GetDebugId(), pos, o.Name, Color3.fromRGB(167, 139, 250), nil, nil, (pos - refPos).Magnitude)
+                            drawEntitySlot("O_" .. o:GetDebugId(), pos, o.Name, Color3.fromRGB(167, 139, 250), nil, nil, (pos - refPos).Magnitude, frameNow)
+                        end
+                    end
+                end
+            end
+            local trees = resFolder and resFolder:FindFirstChild("Trees")
+            if trees then
+                for _, t in ipairs(trees:GetChildren()) do
+                    local hp = tonumber(t:GetAttribute("Health"))
+                    if (not hp or hp > 0) then
+                        local pos = getModelPos(t)
+                        if pos then
+                            drawEntitySlot("T_" .. t:GetDebugId(), pos, t.Name, Color3.fromRGB(163, 230, 53), nil, nil, (pos - refPos).Magnitude, frameNow)
                         end
                     end
                 end
@@ -9351,20 +13411,37 @@ do
                 for _, n in ipairs(npcs:GetChildren()) do
                     local pos = getModelPos(n)
                     if pos then
-                        drawEntitySlot("N_" .. n:GetDebugId(), pos, n.Name, Color3.fromRGB(250, 204, 21), nil, nil, (pos - refPos).Magnitude)
+                        drawEntitySlot("N_" .. n:GetDebugId(), pos, n.Name, Color3.fromRGB(250, 204, 21), nil, nil, (pos - refPos).Magnitude, frameNow)
                     end
                 end
             end
         end
 
-        -- Hide unused slots
-        for _, slot in pairs(espPool) do
+        -- Prune stale/disabled player chams immediately
+        for m, hl in pairs(chamPool) do
+            if (not S.esp.chams) or (not activeChams[m]) or (not m.Parent) or (not hl.Parent) then
+                pcall(function() hl:Destroy() end)
+                chamPool[m] = nil
+            end
+        end
+
+        -- Hide unused slots and periodically prune stale Drawing instances
+        local doPrune = (frameNow - lastEspPrune) >= 5
+        if doPrune then lastEspPrune = frameNow end
+        for key, slot in pairs(espPool) do
             if not slot.active then
-                if slot.box then slot.box.Visible = false end
-                if slot.name then slot.name.Visible = false end
-                if slot.hpBg then slot.hpBg.Visible = false end
-                if slot.hpFill then slot.hpFill.Visible = false end
-                if slot.tracer then slot.tracer.Visible = false end
+                if doPrune and (frameNow - (slot.lastSeen or 0)) > 15 then
+                    for _, obj in ipairs({ slot.box, slot.name, slot.hpBg, slot.hpFill, slot.tracer }) do
+                        if obj then pcall(function() obj:Remove() end) end
+                    end
+                    espPool[key] = nil
+                else
+                    if slot.box then slot.box.Visible = false end
+                    if slot.name then slot.name.Visible = false end
+                    if slot.hpBg then slot.hpBg.Visible = false end
+                    if slot.hpFill then slot.hpFill.Visible = false end
+                    if slot.tracer then slot.tracer.Visible = false end
+                end
             end
         end
     end)
@@ -9373,7 +13450,7 @@ do
         pcall(function() RunService:UnbindFromRenderStep(BIND_ESP) end)
     end)
 
-    function EldforgeHub.runFPSBoost()
+    function ClientCtx.runFPSBoost()
         S.vis.fpsBoost = true
         pcall(function() Lighting.GlobalShadows = false end)
         for _, d in ipairs(Workspace:GetDescendants()) do
@@ -9388,37 +13465,37 @@ do
 end
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 09 SERVER HOP, WEBHOOK, CODES, RADAR HUD & UNLOAD
+-- FLUFFY — 09 SESSION, WEBHOOK, RADAR HUD & CLEANUP
 -- ============================================================================
 do
-    local S              = EldforgeHub.S
-    local ELD            = EldforgeHub.ELD
-    local isAliveEpoch   = EldforgeHub.isAliveEpoch
-    local regConn        = EldforgeHub.regConn
-    local regCleanup     = EldforgeHub.regCleanup
-    local spawnLoop      = EldforgeHub.spawnLoop
-    local getHRP         = EldforgeHub.getHRP
-    local getModelPos    = EldforgeHub.getModelPos
-    local isMobAlive     = EldforgeHub.isMobAlive
-    local isBossModel    = EldforgeHub.isBossModel
-    local getMobDisplayName = EldforgeHub.getMobDisplayName
-    local getAllMobs      = EldforgeHub.getAllMobs
-    local getAddonRemote = EldforgeHub.getAddonRemote
-    local notify         = EldforgeHub.notify
-    local cancelMove     = EldforgeHub.cancelMove
+    local S              = ClientCtx.S
+    local ELD            = ClientCtx.ELD
+    local isAliveEpoch   = ClientCtx.isAliveEpoch
+    local regConn        = ClientCtx.regConn
+    local regCleanup     = ClientCtx.regCleanup
+    local spawnLoop      = ClientCtx.spawnLoop
+    local getHRP         = ClientCtx.getHRP
+    local getModelPos    = ClientCtx.getModelPos
+    local isMobAlive     = ClientCtx.isMobAlive
+    local isBossModel    = ClientCtx.isBossModel
+    local getMobDisplayName = ClientCtx.getMobDisplayName
+    local getAllMobs      = ClientCtx.getAllMobs
+    local getAddonRemote = ClientCtx.getAddonRemote
+    local notify         = ClientCtx.notify
+    local cancelMove     = ClientCtx.cancelMove
 
     -- ========================================================================
     -- 1. DISCORD WEBHOOK HELPER
     -- ========================================================================
     local httpRequest = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
-    function EldforgeHub.sendWebhook(title, desc, colorDec)
+    function ClientCtx.sendWebhook(title, desc, colorDec)
         if not S.guard.webhookEnabled then return false end
         local url = tostring(S.guard.webhookUrl or "")
         if url == "" or not url:find("^https://discord") then return false end
         if type(httpRequest) ~= "function" then return false end
 
         local payload = HttpService:JSONEncode({
-            username = "Fluffy Hub · Eldforge",
+            username = "Fluffy · Eldforge",
             embeds = {
                 {
                     title       = tostring(title or "Event"),
@@ -9429,7 +13506,8 @@ do
                 }
             }
         })
-        task.spawn(function()
+        local th = task.spawn(function()
+            if not isAliveEpoch() then return end
             pcall(httpRequest, {
                 Url     = url,
                 Method  = "POST",
@@ -9437,25 +13515,28 @@ do
                 Body    = payload,
             })
         end)
+        if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
         return true
     end
 
     -- ========================================================================
     -- 2. SERVER HOP & REJOIN
     -- ========================================================================
-    function EldforgeHub.rejoinServer()
+    function ClientCtx.rejoinServer()
         notify("Server", "Rejoining current server...", 3)
         pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
         end)
     end
 
-    function EldforgeHub.hopServer()
+    function ClientCtx.hopServer()
         notify("Server Hop", "Searching for a public Eldforge server...", 3.5)
-        task.spawn(function()
+        local th = task.spawn(function()
+            if not isAliveEpoch() then return end
             local ok, raw = pcall(function()
                 return game:HttpGet(("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId))
             end)
+            if not isAliveEpoch() then return end
             if ok and type(raw) == "string" then
                 local okJ, data = pcall(HttpService.JSONDecode, HttpService, raw)
                 if okJ and type(data) == "table" and type(data.data) == "table" then
@@ -9480,14 +13561,15 @@ do
             notify("Server Hop", "Fallback Teleporting to place...", 3)
             pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
         end)
+        if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
     end
 
     -- ========================================================================
     -- 3. PROMO CODE REDEEMER
     -- ========================================================================
-    EldforgeHub.KNOWN_CODES = { "RELEASE", "SORRYFORBUG" }
+    ClientCtx.KNOWN_CODES = { "RELEASE", "SORRYFORBUG" }
 
-    function EldforgeHub.redeemCode(codeStr)
+    function ClientCtx.redeemCode(codeStr)
         local c = tostring(codeStr or ""):gsub("^%s+", ""):gsub("%s+$", "")
         if c == "" then return false end
         local rem = getAddonRemote("RedeemCode")
@@ -9501,9 +13583,9 @@ do
         return ok
     end
 
-    function EldforgeHub.redeemAllKnownCodes()
-        for _, c in ipairs(EldforgeHub.KNOWN_CODES) do
-            EldforgeHub.redeemCode(c)
+    function ClientCtx.redeemAllKnownCodes()
+        for _, c in ipairs(ClientCtx.KNOWN_CODES) do
+            ClientCtx.redeemCode(c)
             task.wait(0.35)
         end
     end
@@ -9516,17 +13598,18 @@ do
         if mobs then
             regConn(mobs.ChildAdded:Connect(function(m)
                 if not isAliveEpoch() or not S.esp.bossNotifier then return end
-                task.delay(0.25, function()
+                local th = task.delay(0.25, function()
                     if not isAliveEpoch() or not m.Parent then return end
                     if isBossModel(m) and isMobAlive(m) then
                         local nm = getMobDisplayName(m)
                         local lv = m:GetAttribute("MobLevel") or "?"
                         notify("Boss Spawned", ("%s (Lv.%s) has appeared!"):format(nm, tostring(lv)), 5)
                         if S.guard.webhookEvents.Boss then
-                            EldforgeHub.sendWebhook("Boss Spawned", ("%s (Lv.%s) spawned in world!"):format(nm, tostring(lv)), 16492075)
+                            ClientCtx.sendWebhook("Boss Spawned", ("%s (Lv.%s) spawned in world!"):format(nm, tostring(lv)), 16492075)
                         end
                     end
                 end)
+                if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
             end))
         end
 
@@ -9537,7 +13620,7 @@ do
                     if not isAliveEpoch() or not S.esp.bossNotifier then return end
                     notify("World Drop", ("%s spawned: %s"):format(dropFolderName, ch.Name), 4)
                     if S.guard.webhookEvents.Drop then
-                        EldforgeHub.sendWebhook("Rare Drop Spawned", ("%s: %s"):format(dropFolderName, ch.Name), 5763719)
+                        ClientCtx.sendWebhook("Rare Drop Spawned", ("%s: %s"):format(dropFolderName, ch.Name), 5763719)
                     end
                 end))
             end
@@ -9545,7 +13628,7 @@ do
     end
 
     -- ========================================================================
-    -- 5. FLOATING DRAGGABLE PLAYER RADAR HUD (BeverlyRadarGui)
+    -- 5. FLOATING DRAGGABLE PLAYER RADAR HUD (ClientRadarGui)
     -- ========================================================================
     local radarGui, radarCanvas, radarCoordsLbl = nil, nil, nil
     local blipPool = {}
@@ -9554,12 +13637,12 @@ do
         if radarGui and radarGui.Parent then return radarGui end
         local parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
         local sg = Instance.new("ScreenGui")
-        sg.Name = "BeverlyRadarGui"
+        sg.Name = "ClientRadarGui"
         sg.ResetOnSpawn = false
         sg.IgnoreGuiInset = true
         sg.DisplayOrder = 40
         sg.Enabled = (S.esp.radarHud == true)
-        sg:SetAttribute("FluffyHubOwner", "Eldforge")
+        sg:SetAttribute("FluffyOwner", "Eldforge")
         sg.Parent = parent
 
         local frame = Instance.new("Frame")
@@ -9689,7 +13772,7 @@ do
             local dx = worldPos.X - myPos.X
             local dz = worldPos.Z - myPos.Z
             local rx = (-dx * cosY + dz * sinY) / range
-            local ry = (-dx * sinY - dz * cosY) / range
+            local ry = (dx * sinY + dz * cosY) / range
             local ux = math.clamp(0.5 + rx * 0.45, 0.04, 0.96)
             local uy = math.clamp(0.5 - ry * 0.45, 0.04, 0.96)
             idx = idx + 1
@@ -9735,36 +13818,161 @@ do
     end)
 
     -- ========================================================================
-    -- 6. CLEAN COMPLETE UNLOAD
+    -- 6. STRICT 6-PHASE CLEAN UNLOAD & BASELINE VERIFICATION
     -- ========================================================================
-    function EldforgeHub.Unload()
-        if EldforgeHub.Unloaded then return end
-        EldforgeHub.Unloaded = true
-        cancelMove()
-        if EldforgeHub.PE and type(EldforgeHub.PE.clearHitboxViz) == "function" then
-            pcall(EldforgeHub.PE.clearHitboxViz)
+    function ClientCtx.Unload()
+        if ClientCtx.Unloaded or ClientCtx.Unloading then return end
+
+        -- Phase 1: Stop all work producers
+        ClientCtx.Unloading = true
+        ClientCtx.Unloaded = true
+        if S.farm then
+            S.farm.enabled = false
+            S.farm.fastM1 = false
+            S.farm.instaKill = false
+            S.farm.instaKillVis = false
+        end
+        if S.quests then
+            S.quests.autoStoryQuest = false
+            S.quests.autoGuildBoard = false
+            S.quests.autoBossBounty = false
+        end
+        if S.gather then
+            S.gather.enabled = false
+            S.gather.mineEnabled = false
+            S.gather.chopEnabled = false
+            S.gather.harvestEnabled = false
+        end
+        if S.fish then S.fish.enabled = false end
+        if S.player then
+            S.player.flyEnabled = false
+            S.player.wsEnabled = false
+            S.player.jhEnabled = false
+            S.player.noclip = false
+        end
+        if S.parry then
+            S.parry.enabled = false
+            S.parry.recording = false
+            S.parry.autoClash = false
+            S.parry.autoQte = false
+        end
+        if S.lockon then S.lockon.enabled = false end
+        if S.esp then
+            S.esp.enabled = false
+            S.esp.radarHud = false
+        end
+        for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoStoryQuest", "AutoGather", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "FlyEnabled" }) do
+            local t = (ClientCtx.Toggles and ClientCtx.Toggles[id])
+                or (ClientCtx.Library and ClientCtx.Library.Toggles and ClientCtx.Library.Toggles[id])
+            if t and type(t.SetValue) == "function" then
+                pcall(function() t:SetValue(false) end)
+            end
+        end
+        if type(cancelMove) == "function" then pcall(cancelMove) end
+        if type(ClientCtx.clearCombatHold) == "function" then pcall(ClientCtx.clearCombatHold) end
+        if type(ClientCtx.stopFlightCleanly) == "function" then pcall(ClientCtx.stopFlightCleanly) end
+        if type(ClientCtx.releaseFallExemption) == "function" then pcall(ClientCtx.releaseFallExemption) end
+        if ClientCtx.PE and type(ClientCtx.PE.clearHitboxViz) == "function" then
+            pcall(ClientCtx.PE.clearHitboxViz)
         end
 
-        for _, conn in ipairs(EldforgeHub.Connections) do
-            pcall(function() conn:Disconnect() end)
-        end
-        table.clear(EldforgeHub.Connections)
+        -- Phase 2: Lock against any new installs / deferred re-arms
+        ClientCtx.InstallLocked = true
 
-        for _, th in ipairs(EldforgeHub.Threads) do
+        -- Phase 3: Cancel & drain all hub threads and pending tasks (zero backlog flush)
+        if type(ClientCtx.bumpTaskTokens) == "function" then
+            pcall(ClientCtx.bumpTaskTokens)
+        end
+        for _, th in ipairs(ClientCtx.Threads or {}) do
             pcall(task.cancel, th)
         end
-        table.clear(EldforgeHub.Threads)
+        table.clear(ClientCtx.Threads)
+        if type(ClientCtx.PendingTasks) == "table" then
+            for _, th in ipairs(ClientCtx.PendingTasks) do
+                pcall(task.cancel, th)
+            end
+            table.clear(ClientCtx.PendingTasks)
+        end
 
-        for _, fn in ipairs(EldforgeHub.Cleanups) do
+        -- Phase 4: Restore interventions (ownership-checked via Cleanups)
+        for _, fn in ipairs(ClientCtx.Cleanups or {}) do
             pcall(fn)
         end
-        table.clear(EldforgeHub.Cleanups)
+        table.clear(ClientCtx.Cleanups)
 
+        -- Phase 5: Disconnect all listeners, unbind RenderSteps, and unload UI
+        for _, conn in ipairs(ClientCtx.Connections or {}) do
+            pcall(function() conn:Disconnect() end)
+        end
+        table.clear(ClientCtx.Connections)
+        local ep = tostring(ClientCtx.Epoch or "")
+        if RunService and type(RunService.UnbindFromRenderStep) == "function" then
+            for _, bindName in ipairs({
+                "ClientCombatHold_" .. ep,
+                "ClientTargetLock_" .. ep,
+                "ClientPlayer_" .. ep,
+                "ClientOverlay_" .. ep,
+            }) do
+                pcall(function() RunService:UnbindFromRenderStep(bindName) end)
+            end
+        end
         pcall(function()
-            if EldforgeHub.Library and type(EldforgeHub.Library.Unload) == "function" then
-                EldforgeHub.Library:Unload()
+            if ClientCtx.Library and type(ClientCtx.Library.Unload) == "function" then
+                ClientCtx.Library:Unload()
             end
         end)
+
+        -- Phase 6: Verify baseline & write LastUnloadReport
+        local ledger = rawget(_G, "__ClientOwnership")
+        local restoredCount, conflictCount, untouchedCount = 0, 0, 0
+        local function tally(tbl)
+            if type(tbl) ~= "table" then return end
+            for _, entry in pairs(tbl) do
+                if type(entry) == "table" then
+                    if entry.state == "restored" then
+                        restoredCount = restoredCount + 1
+                    elseif entry.state == "restoreConflict" then
+                        conflictCount = conflictCount + 1
+                    elseif entry.state == "observedDisabled" or entry.state == "externallyOwned" then
+                        untouchedCount = untouchedCount + 1
+                    end
+                end
+            end
+        end
+        if type(ledger) == "table" then
+            tally(ledger.callbacks)
+            tally(ledger.upvalues)
+            tally(ledger.extLinks)
+            tally(ledger.closureHooks)
+            if type(ledger.sprint) == "table" then
+                if ledger.sprint.state == "restored" then
+                    restoredCount = restoredCount + 1
+                elseif ledger.sprint.state == "restoreConflict" then
+                    conflictCount = conflictCount + 1
+                elseif ledger.sprint.state == "observedDisabled" or ledger.sprint.state == "externallyOwned" then
+                    untouchedCount = untouchedCount + 1
+                end
+            end
+            if type(ledger.conflicts) == "table" then
+                conflictCount = math.max(conflictCount, #ledger.conflicts)
+            end
+        end
+        local remConn = #(ClientCtx.Connections or {})
+        local remThreads = #(ClientCtx.Threads or {})
+        local remTasks = #(ClientCtx.PendingTasks or {})
+        ClientCtx.LastUnloadReport = {
+            ok = (conflictCount == 0 and remConn == 0 and remThreads == 0 and remTasks == 0 and ClientCtx.Unloaded == true and ClientCtx.InstallLocked == true),
+            epoch = ClientCtx.Epoch,
+            at = os.clock(),
+            restoredCount = restoredCount,
+            conflictCount = conflictCount,
+            untouchedCount = untouchedCount,
+            remainingConnections = remConn,
+            remainingThreads = remThreads,
+            remainingPendingTasks = remTasks,
+            installLocked = ClientCtx.InstallLocked == true,
+        }
+        ClientCtx.Unloading = false
     end
 end
 
@@ -9773,21 +13981,21 @@ do
     local branding = {
         asset = "assets/fluffy-logo-ui.png",
         url = "https://raw.githubusercontent.com/bevankeren/eldforge/refs/heads/main/assets/fluffy-logo-ui.png",
-        cache = "FluffyHubLogo-a15c144f340e.png",
+        cache = "ClientBrandLogo-a15c144f340e.png",
         sha256 = "a15c144f340eba24df14393d3f1140db87ff19bd993e118a5974f3134a3d6e6d",
         bytes = 49117,
         state = "UNRESOLVED",
         revision = "native-logo-v2",
     }
     -- Keep the supplied design, pink color and dark background; no AI redrawing.
-    EldforgeHub.Branding = branding
+    ClientCtx.Branding = branding
 
     local function validLogo(data)
         return type(data) == "string" and #data == branding.bytes
             and data:sub(1, 8) == "\137PNG\r\n\26\n"
     end
 
-    function EldforgeHub.resolveBrandLogo()
+    function ClientCtx.resolveBrandLogo()
         if branding.image then return branding.image end
         local register = getcustomasset or getsynasset
         if type(register) ~= "function" then
@@ -9851,8 +14059,8 @@ do
         return nil -- Leave the library's default icon intact if an executor cannot load images.
     end
 
-    function EldforgeHub.styleBrandLogoImages(image)
-        local library = EldforgeHub.Library
+    function ClientCtx.styleBrandLogoImages(image)
+        local library = ClientCtx.Library
         local gui = library and library.ScreenGui
         if not image or not gui then return end
         for _, object in ipairs(gui:GetDescendants()) do
@@ -9862,14 +14070,14 @@ do
                 if type(registry) == "table" then registry.ImageColor3 = nil end
                 object.ImageColor3 = Color3.new(1, 1, 1)
                 object.ScaleType = Enum.ScaleType.Fit
-                object:SetAttribute("FluffyBrandLogo", true)
+                object:SetAttribute("ClientBrandLogo", true)
             end
         end
         -- Older cached library builds can silently ignore WindowInfo.Icon. Mount a
         -- native ImageLabel in the real header instead of relying on icon parsing.
         local holder
         for _, object in ipairs(gui:GetDescendants()) do
-            if object:IsA("TextLabel") and object.Text == "Fluffy Hub" then
+            if object:IsA("TextLabel") and object.Text == "Fluffy" then
                 local parent = object.Parent
                 for _ = 1, 4 do
                     if not parent then break end
@@ -9881,17 +14089,17 @@ do
             end
         end
         if not holder then branding.mountState = "HEADER_NOT_FOUND"; return end
-        local logo = holder:FindFirstChild("FluffyBrandLogo")
+        local logo = holder:FindFirstChild("ClientBrandLogo")
         if not logo then
             logo = Instance.new("ImageLabel")
-            logo.Name = "FluffyBrandLogo"
+            logo.Name = "ClientBrandLogo"
             logo.BackgroundTransparency = 1
             logo.Size = UDim2.fromOffset(30, 30)
             logo.LayoutOrder = -1
             logo.Parent = holder
         end
         logo.Image, logo.ImageColor3, logo.ScaleType = image, Color3.new(1, 1, 1), Enum.ScaleType.Fit
-        logo:SetAttribute("FluffyBrandLogo", true)
+        logo:SetAttribute("ClientBrandLogo", true)
         for _, object in ipairs(holder:GetChildren()) do
             if object ~= logo and (object:IsA("ImageLabel")
                 or (object:IsA("TextLabel") and (object.Text == "F" or object.Text == "FH"))) then
@@ -9902,12 +14110,12 @@ do
         -- Desktop minimized handles use a TextButton, not ToggleButtonIcon.
         -- Keep its original click/drag behavior and replace only the text artwork.
         for _, object in ipairs(gui:GetDescendants()) do
-            if object:IsA("TextLabel") and object.Text:find("Fluffy Hub", 1, true) == 1 and object.Parent:IsA("TextButton") then
+            if object:IsA("TextLabel") and object.Text:find("Fluffy", 1, true) == 1 and object.Parent:IsA("TextButton") then
                 local button = object.Parent
-                local menuLogo = button:FindFirstChild("FluffyBrandMenuLogo")
+                local menuLogo = button:FindFirstChild("ClientBrandMenuLogo")
                 if not menuLogo then
                     menuLogo = Instance.new("ImageLabel")
-                    menuLogo.Name = "FluffyBrandMenuLogo"
+                    menuLogo.Name = "ClientBrandMenuLogo"
                     menuLogo.BackgroundTransparency = 1
                     menuLogo.Size = UDim2.fromOffset(26, 26)
                     menuLogo.Parent = button
@@ -9915,14 +14123,14 @@ do
                 menuLogo.AnchorPoint = Vector2.new(0, 0.5)
                 menuLogo.Position = UDim2.new(0, 12, 0.5, 0)
                 menuLogo.Image, menuLogo.ImageColor3, menuLogo.ScaleType = image, Color3.new(1, 1, 1), Enum.ScaleType.Fit
-                menuLogo:SetAttribute("FluffyBrandLogo", true)
+                menuLogo:SetAttribute("ClientBrandLogo", true)
                 for _, label in ipairs(button:GetChildren()) do
                     if label:IsA("TextLabel") then
-                        if label.Text:find("Fluffy Hub", 1, true) == 1 then label.Visible = true; label.TextTransparency = 0 end
-                        if not label:GetAttribute("FluffyLogoTextOffsetApplied") then
+                        if label.Text:find("Fluffy", 1, true) == 1 then label.Visible = true; label.TextTransparency = 0 end
+                        if not label:GetAttribute("ClientLogoTextOffsetApplied") then
                             label.Position = UDim2.new(label.Position.X.Scale, label.Position.X.Offset + 15,
                                 label.Position.Y.Scale, label.Position.Y.Offset)
-                            label:SetAttribute("FluffyLogoTextOffsetApplied", true)
+                            label:SetAttribute("ClientLogoTextOffsetApplied", true)
                         end
                     end
                 end
@@ -9930,29 +14138,29 @@ do
             end
         end
         -- A registered URI is not proof that Roblox decoded and displayed it.
-        if type(EldforgeHub.regConn) == "function" then
+        if type(ClientCtx.regConn) == "function" then
             local function loaded()
                 if logo.IsLoaded then branding.state = "READY" end
             end
             if branding.watchedImage ~= logo then
                 if branding.loadConnection then branding.loadConnection:Disconnect() end
                 branding.watchedImage = logo
-                branding.loadConnection = EldforgeHub.regConn(logo:GetPropertyChangedSignal("IsLoaded"):Connect(loaded))
+                branding.loadConnection = ClientCtx.regConn(logo:GetPropertyChangedSignal("IsLoaded"):Connect(loaded))
                 if task and type(task.delay) == "function" then
                     local timer = task.delay(8, function()
-                        if type(EldforgeHub.isAliveEpoch) == "function" and not EldforgeHub.isAliveEpoch() then return end
+                        if type(ClientCtx.isAliveEpoch) == "function" and not ClientCtx.isAliveEpoch() then return end
                         if logo.Parent then
                             if logo.IsLoaded then
                                 branding.state = "READY"
                             else
                                 branding.state = "LOAD_FAILED"
-                                if type(EldforgeHub.notify) == "function" then
-                                    EldforgeHub.notify("Logo", "Executor belum berhasil memuat gambar logo.", 5)
+                                if type(ClientCtx.notify) == "function" then
+                                    ClientCtx.notify("Logo", "Executor failed to load logo image.", 5)
                                 end
                             end
                         end
                     end)
-                    if type(EldforgeHub.Threads) == "table" then table.insert(EldforgeHub.Threads, timer) end
+                    if type(ClientCtx.Threads) == "table" then table.insert(ClientCtx.Threads, timer) end
                 end
             end
             loaded()
@@ -9961,40 +14169,40 @@ do
 end
 
 -- ============================================================================
--- FLUFFY HUB: ELDFORGE — 10 UI BUILDER (SAVEMANAGER & STATUS)
+-- FLUFFY — 10 UI BUILDER (SAVEMANAGER & STATUS)
 -- ============================================================================
 do
-    _G.__EldforgePreUIId = type(getthreadidentity) == "function" and getthreadidentity() or -1
+    _G.__ClientPreUIId = type(getthreadidentity) == "function" and getthreadidentity() or -1
     if type(setthreadidentity) == "function" then
         pcall(setthreadidentity, 8)
     end
     local okUI, errUI = xpcall(function()
-    local Library     = EldforgeHub.Library
-    local SaveManager = EldforgeHub.SaveManager
-    local S           = EldforgeHub.S
-    local ELD         = EldforgeHub.ELD
-    local PE          = EldforgeHub.PE
-    local THEMES      = EldforgeHub.THEMES
-    local applyTheme  = EldforgeHub.applyTheme
-    local isAliveEpoch= EldforgeHub.isAliveEpoch
-    local spawnLoop   = EldforgeHub.spawnLoop
-    local getPingSec  = EldforgeHub.getPingSec
-    local getStatVal  = EldforgeHub.getStatVal
-    local getEquippedToolInfo = EldforgeHub.getEquippedToolInfo
-    local notify      = EldforgeHub.notify
+    local Library     = ClientCtx.Library
+    local SaveManager = ClientCtx.SaveManager
+    local S           = ClientCtx.S
+    local ELD         = ClientCtx.ELD
+    local PE          = ClientCtx.PE
+    local THEMES      = ClientCtx.THEMES
+    local applyTheme  = ClientCtx.applyTheme
+    local isAliveEpoch= ClientCtx.isAliveEpoch
+    local spawnLoop   = ClientCtx.spawnLoop
+    local getPingSec  = ClientCtx.getPingSec
+    local getStatVal  = ClientCtx.getStatVal
+    local getEquippedToolInfo = ClientCtx.getEquippedToolInfo
+    local notify      = ClientCtx.notify
 
     -- Track screen FPS smoothly for footer readout
     local curFps = 60
-    if EldforgeHub.UIFpsConnection then EldforgeHub.UIFpsConnection:Disconnect() end
-    EldforgeHub.UIFpsConnection = EldforgeHub.regConn(RunService.RenderStepped:Connect(function(dt)
+    if ClientCtx.UIFpsConnection then ClientCtx.UIFpsConnection:Disconnect() end
+    ClientCtx.UIFpsConnection = ClientCtx.regConn(RunService.RenderStepped:Connect(function(dt)
         if dt > 0.001 then
             curFps = curFps * 0.9 + (1 / dt) * 0.1
         end
     end))
 
-    local brandLogo = type(EldforgeHub.resolveBrandLogo) == "function" and EldforgeHub.resolveBrandLogo() or nil
+    local brandLogo = type(ClientCtx.resolveBrandLogo) == "function" and ClientCtx.resolveBrandLogo() or nil
     local Window = Library:CreateWindow({
-        Title                  = "Fluffy Hub",
+        Title                  = "Fluffy",
         Icon                   = brandLogo,
         IconSize               = UDim2.fromOffset(30, 30),
         Version                = "Eldforge",
@@ -10017,17 +14225,17 @@ do
         NotifySide             = S.ui.notifySide or "Right",
         ToggleKeybind          = Enum.KeyCode.RightShift,
     })
-    EldforgeHub.Window = Window
+    ClientCtx.Window = Window
     applyTheme(S.ui.theme)
-    if type(EldforgeHub.styleBrandLogoImages) == "function" then
-        EldforgeHub.styleBrandLogoImages(brandLogo)
+    if type(ClientCtx.styleBrandLogoImages) == "function" then
+        ClientCtx.styleBrandLogoImages(brandLogo)
     end
-    if not brandLogo and EldforgeHub.Branding then
-        notify("Logo", "Logo belum termuat: " .. tostring(EldforgeHub.Branding.state), 5)
+    if not brandLogo and ClientCtx.Branding then
+        notify("Logo", "Logo failed to load: " .. tostring(ClientCtx.Branding.state), 5)
     end
 
     if Library.ScreenGui then
-        pcall(function() Library.ScreenGui:SetAttribute("FluffyHubOwner", "Eldforge") end)
+        pcall(function() Library.ScreenGui:SetAttribute("FluffyOwner", "Eldforge") end)
     end
     pcall(function() Window:SetScriptStatus("Ready", "Eldforge") end)
 
@@ -10076,7 +14284,7 @@ do
 
     -- Translate old toggle profiles into compact dropdowns. New-format values win.
     local legacyIds = {
-        FarmOptions = { "FarmSkyHeal", "FarmBossRoute" },
+        FarmOptions = { "FarmBossRoute" },
         FarmActions = { "AutoAttackM1", "AutoHeavy", "AutoSkills", "AutoWeaponArt", "AutoRaceSkill", "AutoSpirit" },
         ParryAssists = { "ParryFaceAttacker", "ParryHitboxCheck", "AutoClash", "AutoQte" },
         ParryTargets = { "ParryIgnoreMobs", "ParryIgnorePlrs" },
@@ -10124,7 +14332,7 @@ do
     end
     -- END COMPACT CONFIG MIGRATION
 
-    -- Compact multi-selects. BeverlyLIB expects an array for Default, a map for Value.
+    -- Compact multi-selects. ClientUI expects an array for Default, a map for Value.
     local function bindFlags(box, id, text, state, entries, tooltip)
         local values, defaults = {}, {}
         for _, entry in ipairs(entries) do
@@ -10168,7 +14376,7 @@ do
     local catSettings = Window:AddCategory("Settings")
 
     -- ========================================================================
-    -- TAB 1: FARM (COMBAT -> FARM)
+    -- TAB 1: ACTION LOOP
     -- ========================================================================
     local tabFarm = catCombat:AddTab("Farm", "sword", "Targets & attacks")
     local gbFarmMain   = tabFarm:AddLeftGroupbox("Farm")
@@ -10180,19 +14388,20 @@ do
         Tooltip = "Farms mobs or bosses using selected mode & position",
         Callback = function(v)
             S.farm.enabled = v
-            if v then EldforgeHub.resetCombatMovement() end
+            if v then ClientCtx.resetCombatMovement() end
             if not v and not S.quests.autoStoryQuest then
-                EldforgeHub.cancelMove()
-                EldforgeHub.clearCombatHold()
+                ClientCtx.cancelMove()
+                ClientCtx.clearCombatHold()
             end
         end,
     })
-    EldforgeHub.Toggles.FarmEnabled = tgFarm
+    ClientCtx.Toggles.FarmEnabled = tgFarm
 
     local ddFarmMode = gbFarmMain:AddDropdown("FarmMode", {
         Text = "Target",
         Default = S.farm.mode,
         Values = { "Nearest Mob", "Specific Mob", "Selected Zone", "Bosses Only", "Guild Hunt / Bounty" },
+        Tooltip = "Choose which enemies Auto Farm targets and patrols for",
         Callback = function(v) S.farm.mode = v end,
     })
 
@@ -10227,25 +14436,31 @@ do
         Text = "Position",
         Default = S.farm.posMode,
         Values = { "Behind", "Above", "Below", "Stand Front" },
+        Tooltip = "Stand position relative to target (Grounded mode projects Above/Below to Behind)",
         Callback = function(v) S.farm.posMode = v end,
     })
     gbFarmMain:AddSlider("FarmDist", {
         Text = "Distance", Default = S.farm.dist, Min = 2, Max = 30, Rounding = 1, Suffix = " studs",
+        Tooltip = "Standoff distance from target (overridden to 42+ studs when Bow Long Shot is active)",
         Callback = function(v) S.farm.dist = v end,
     })
 
-    bindFlags(gbFarmAction, "FarmOptions", "Options", S.farm, { { "Heal retreat", "skyHeal" }, { "Boss route", "bossRoute" } })
+    bindFlags(gbFarmMain, "FarmOptions", "Options", S.farm, {
+        { "Boss route", "bossRoute" },
+        { "Auto equip", "autoEquip" },
+        { "Bow auto-aim", "bowAutoAim" },
+    }, "Boss route cycles spawns; Auto equip holds your weapon; Bow auto-aim leads Bow/Staff/Gun shots")
 
     local lblFarmStatus = gbFarmMain:AddLabel("Idle", true)
 
     -- Combat Rotation Right Box
-    bindFlags(gbFarmAction, "FarmActions", "Attacks", S.farm, { { "Primary", "autoAttack" }, { "Heavy", "autoHeavy" }, { "Skills", "autoSkills" }, { "Weapon art", "autoWeaponArt" }, { "Race skill", "autoRaceSkill" }, { "Spirit", "autoSpirit" } })
+    bindFlags(gbFarmAction, "FarmActions", "Attacks", S.farm, { { "Primary", "autoAttack" }, { "Heavy", "autoHeavy" }, { "Skills", "autoSkills" }, { "Weapon art", "autoWeaponArt" }, { "Race skill", "autoRaceSkill" }, { "Spirit", "autoSpirit" } }, "Cooldown-aware combat rotation (skips on-CD skills, gates Weapon Art by Fury, cycles Spirit moves)")
     local tgFastM1 = gbFarmAction:AddToggle("FastM1", {
         Text = "Fast M1", Default = S.farm.fastM1,
         Tooltip = "Pulses melee/bow/staff attacks rapidly even manually",
         Callback = function(v)
             S.farm.fastM1 = v
-            if v then EldforgeHub.resetCombatMovement() end
+            if v then ClientCtx.resetCombatMovement() end
         end,
     })
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
@@ -10254,17 +14469,17 @@ do
         Tooltip = "Waits for an observed knock/stun then recovery. One selected target; early-rise timing. Already-zero HP is skipped; retries only if HP becomes positive again. No global NPC wipe; credit unverified.",
         Callback = function(v)
             S.farm.instaKill = v
-            if not v and type(EldforgeHub.resetInstaKillRecovery) == "function" then EldforgeHub.resetInstaKillRecovery() end
+            if not v and type(ClientCtx.resetInstaKillRecovery) == "function" then ClientCtx.resetInstaKillRecovery() end
         end,
     })
-    EldforgeHub.Toggles.AutoInstaKill = tgInstaKill
+    ClientCtx.Toggles.AutoInstaKill = tgInstaKill
     gbFarmAction:AddSlider("InstaKillRange", {
         Text = "Insta kill range", Default = S.farm.instaKillRange, Min = 20, Max = 500, Rounding = 0, Suffix = " studs",
         Callback = function(v) S.farm.instaKillRange = v end,
     })
     local lblInstaKillStatus = gbFarmAction:AddLabel("IK: Off", true)
     gbFarmAction:AddButton({ Text = "Copy insta-kill log", Func = function()
-        local report = EldforgeHub.getInstaKillReport()
+        local report = ClientCtx.getInstaKillReport()
         if type(setclipboard) == "function" then
             setclipboard(HttpService:JSONEncode(report))
             notify("Insta kill log", "Copied attempts/evidence; reward changes are not kill attribution", 5)
@@ -10284,7 +14499,7 @@ do
         Callback = function(v) S.farm.bowLongShot = v end,
     })
     -- ========================================================================
-    -- TAB 2: PARRY (COMBAT -> PARRY)
+    -- TAB 2: TIMING & LOGS
     -- ========================================================================
     local tabParry = catCombat:AddTab("Parry", "shield", "Defense & recording")
     local gbParryCore   = tabParry:AddLeftGroupbox("Defense")
@@ -10308,22 +14523,14 @@ do
     })
     gbParryCore:AddDropdown("ParryMode", {
         Text = "Style", Default = S.parry.mode,
-        Values = { "Block & Perfect", "Dodge Only" },
+        Values = { "Block & Perfect", "Block Then Dodge", "Smart (Cue+Evade)", "Dodge Only" },
+        Tooltip = "Block & Perfect blocks parriables; Block Then Dodge falls back to Dash if guard busy/unblockable; Smart (Cue+Evade) evades heavy/guard-break cues",
         Callback = function(v) S.parry.mode = v end,
     })
-    gbParryCore:AddSlider("ParryRange", { Text = "Range", Default = S.parry.range, Min = 10, Max = 70, Rounding = 0, Suffix = " studs", Callback = function(v) S.parry.range = v end })
-    gbParryCore:AddSlider("ParryTimingOffset", {
-        Text = "Timing offset", Default = math.round((S.parry.timingOffset or 0) * 1000), Min = -250, Max = 250, Rounding = 0, Suffix = " ms",
-        Tooltip = "Positive = parry later, Negative = parry earlier",
-        Callback = function(v) S.parry.timingOffset = v / 1000 end,
-    })
-    gbParryCore:AddSlider("ParryLeadMs", { Text = "Lead window", Default = S.parry.leadMs, Min = 0, Max = 220, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.leadMs = v end })
-    gbParryCore:AddSlider("ParryHoldMs", { Text = "Block hold", Default = S.parry.holdMs, Min = 60, Max = 350, Rounding = 0, Suffix = " ms", Callback = function(v) S.parry.holdMs = v end })
-    gbParryCore:AddSlider("ParryHitboxPad", { Text = "Hitbox padding", Default = S.parry.hitboxPadding, Min = -2, Max = 10, Rounding = 1, Suffix = " st", Callback = function(v) S.parry.hitboxPadding = v end })
-    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Hitbox check", "hitboxCheck" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } })
-    bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } })
+    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Hitbox check", "hitboxCheck" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } }, "Combat defense assists: auto-face, 3D hitbox filter, Power Clash mash, QTE solve")
+    bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } }, "Select which attacker types trigger Auto Parry")
     local gbRecorder = tabParry:AddRightGroupbox("Recorder")
-    gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Callback=function(v) S.parry.recording=v end})
+    gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Tooltip="Opt-in telemetry recorder for timing diagnostics (off by default for best FPS)", Callback=function(v) S.parry.recording=v end})
     bindFlags(gbRecorder, "RecorderOptions", "Options", S.parry, { { "Learn from hits", "learnFromHits" }, { "Show HUD", "logHud" }, { "Verbose logs", "verboseLog" } })
     gbRecorder:AddButton({Text="Clear recording",Func=function() table.clear(PE.records); PE.recordSeq=0 end})
     local lblRecorder=gbRecorder:AddLabel("Recorder starting",true)
@@ -10345,22 +14552,30 @@ do
 
     local tgLock = gbLockCore:AddToggle("LockEnabled", {
         Text = "Lock-On", Default = S.lockon.enabled,
+        Tooltip = "Locks camera, facing, and ranged/skill aim onto a selected enemy",
         Callback = function(v)
             S.lockon.enabled = v
-            if not v and EldforgeHub.LockState then EldforgeHub.LockState.target = nil end
+            if not v and ClientCtx.LockState then ClientCtx.LockState.target = nil end
         end,
     })
-    EldforgeHub.Toggles.LockEnabled = tgLock
-    tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On Toggle", Callback = function() EldforgeHub.toggleLockOnTarget() end })
+    ClientCtx.Toggles.LockEnabled = tgLock
+    tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On Toggle", Callback = function() ClientCtx.toggleLockOnTarget() end })
 
-    bindFlags(gbLockCore, "LockAssists", "Assists", S.lockon, { { "Camera lock", "camLock" }, { "Face target", "faceTarget" }, { "Skill aim", "skillAim" } })
-    gbLockCore:AddDropdown("LockPool",     { Text = "Targets", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Callback = function(v) S.lockon.pool = v end })
-    gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Callback = function(v) S.lockon.priority = v end })
-    gbLockCore:AddSlider("LockMaxDist",    { Text = "Range", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Callback = function(v) S.lockon.maxDist = v end })
-    gbLockCore:AddSlider("LockFovRadius",  { Text = "FOV radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Callback = function(v) S.lockon.fovRadius = v end })
+    bindFlags(gbLockCore, "LockAssists", "Assists", S.lockon, {
+        { "Camera lock", "camLock" },
+        { "Face target", "faceTarget" },
+        { "Skill aim", "skillAim" },
+        { "Velocity predict", "predict" },
+    }, "Camera tracking (dt-smoothed), character facing, skill/bow aim redirect, and target velocity lead")
+    gbLockCore:AddDropdown("LockPool",     { Text = "Targets", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Tooltip = "Filter which entities can be locked", Callback = function(v) S.lockon.pool = v end })
+    gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Tooltip = "Target acquisition priority when locking on", Callback = function(v) S.lockon.priority = v end })
+    gbLockCore:AddDropdown("LockAimPart",  { Text = "Aim part", Default = S.lockon.aimPart, Values = { "HumanoidRootPart", "Head", "Torso" }, Tooltip = "Body part aimed at by camera & projectiles", Callback = function(v) S.lockon.aimPart = v end })
+    gbLockCore:AddSlider("LockMaxDist",    { Text = "Range", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Tooltip = "Maximum lock acquisition and hold distance", Callback = function(v) S.lockon.maxDist = v end })
+    gbLockCore:AddSlider("LockFovRadius",  { Text = "FOV radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Tooltip = "Cursor cone radius in pixels (used when Priority = Cursor)", Callback = function(v) S.lockon.fovRadius = v end })
+    local lblLockStatus = gbLockCore:AddLabel("Lock-On: Idle", true)
 
-    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, { { "Line of sight", "losCheck" }, { "Ignore friends", "ignoreFriends" }, { "Ignore guild", "ignoreGuild" } })
-    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, { { "Highlight", "showHighlight" }, { "Reticle", "showReticle" }, { "Tracer", "showTracer" }, { "FOV circle", "showFov" }, { "HP banner", "showBanner" } })
+    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, { { "Line of sight", "losCheck" }, { "Ignore friends", "ignoreFriends" }, { "Ignore guild", "ignoreGuild" }, { "Ignore party", "ignoreParty" } }, "Skip obstructed targets, Roblox friends, guild, or party/war teammates")
+    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, { { "Highlight", "showHighlight" }, { "Reticle", "showReticle" }, { "Tracer", "showTracer" }, { "FOV circle", "showFov" }, { "HP banner", "showBanner" } }, "Visual indicators for the currently locked target")
 
     -- ========================================================================
     -- TAB 4: QUESTS & STORY PROGRESSION (WORLD -> QUESTS)
@@ -10375,10 +14590,10 @@ do
         Tooltip = "Runs quest objectives, combat and turn-in.",
         Callback = function(v)
             S.quests.autoStoryQuest = v
-            if v then EldforgeHub.resetCombatMovement() end
+            if v then ClientCtx.resetCombatMovement() end
             if not v and not S.farm.enabled then
-                EldforgeHub.cancelMove()
-                EldforgeHub.clearCombatHold()
+                ClientCtx.cancelMove()
+                ClientCtx.clearCombatHold()
             end
         end,
     })
@@ -10393,32 +14608,32 @@ do
         Callback = function(v) S.quests.fallbackGuildLvl = v end,
     })
 
-    local storyOpts = EldforgeHub.getStoryQuestOptions()
+    local storyOpts = ClientCtx.getStoryQuestOptions()
     if #storyOpts == 0 then storyOpts = { "01. [Lv.1] SlimeI (SlimeI)" } end
     local selStoryOpt = storyOpts[1]
     gbStory:AddDropdown("SelectStoryQuest", {
         Text = "Quest", Default = selStoryOpt, Values = storyOpts, Searchable = true,
         Callback = function(v) selStoryOpt = v end,
     })
-    gbStory:AddButton({ Text = "Accept quest", Func = function() task.spawn(EldforgeHub.acceptSpecificStoryQuest, selStoryOpt) end })
-    gbStory:AddButton({ Text = "Advance tutorial", Func = function() task.spawn(EldforgeHub.completeTutorialStepNow) end })
+    gbStory:AddButton({ Text = "Accept quest", Func = function() task.spawn(ClientCtx.acceptSpecificStoryQuest, selStoryOpt) end })
+    gbStory:AddButton({ Text = "Advance tutorial", Func = function() task.spawn(ClientCtx.completeTutorialStepNow) end })
     local lblStoryStatus = gbStory:AddLabel("Story: Idle | Done: 0/27", true)
 
     bindFlags(gbGuild, "GuildTasks", "Tasks", S.quests, { { "Hunts", "autoGuildBoard" }, { "Bounties", "autoBossBounty" } })
     gbGuild:AddDropdown("PreferHuntType",{ Text = "Hunts", Default = S.quests.preferHuntType, Values = { "All Available", "Non-Boss Only", "Boss Only" }, Callback = function(v) S.quests.preferHuntType = v end })
-    local huntOpts = type(EldforgeHub.getGuildHuntOptions) == "function" and EldforgeHub.getGuildHuntOptions() or { "Auto (Easiest)" }
+    local huntOpts = type(ClientCtx.getGuildHuntOptions) == "function" and ClientCtx.getGuildHuntOptions() or { "Auto (Easiest)" }
     if #huntOpts == 0 then huntOpts = { "Auto (Easiest)" } end
     local ddHuntTarget = gbGuild:AddDropdown("PreferHuntTarget", {
         Text = "Hunt quest", Default = S.quests.preferHuntTarget or "Auto (Easiest)", Values = huntOpts, Searchable = true,
         Callback = function(v) S.quests.preferHuntTarget = v or "Auto (Easiest)" end,
     })
-    EldforgeHub.onGuildHuntOptions = function(newOpts)
+    ClientCtx.onGuildHuntOptions = function(newOpts)
         if ddHuntTarget and type(ddHuntTarget.SetValues) == "function" and type(newOpts) == "table" and #newOpts > 0 then
             ddHuntTarget:SetValues(newOpts)
         end
     end
     gbGuild:AddButton({ Text = "Refresh hunts", Func = function()
-        local fresh = type(EldforgeHub.getGuildHuntOptions) == "function" and EldforgeHub.getGuildHuntOptions() or { "Auto (Easiest)" }
+        local fresh = type(ClientCtx.getGuildHuntOptions) == "function" and ClientCtx.getGuildHuntOptions() or { "Auto (Easiest)" }
         if #fresh > 0 and ddHuntTarget then ddHuntTarget:SetValues(fresh) end
     end })
     local lblQuestStatus = gbGuild:AddLabel("Guild: ? | Hunt: None | Bounty: None", true)
@@ -10434,7 +14649,7 @@ do
     local function syncGatherToggle()
         S.gather.enabled = (S.gather.mineEnabled or S.gather.chopEnabled or S.gather.harvestEnabled) and true or false
         if not S.gather.enabled and not S.farm.enabled and not S.quests.autoStoryQuest then
-            EldforgeHub.cancelMove()
+            ClientCtx.cancelMove()
         end
     end
 
@@ -10472,7 +14687,7 @@ do
     bindFlags(gbHarvest, "HarvestTargets", "Collect", S.gather, { { "Herbs", "herbs" }, { "Coin chests", "coinChests" }, { "Relics & drops", "relicsDrops" } })
     bindMulti(gbHarvest, "HarvestHerbs", "Herbs", S.gather, "herbTargets", { "Moss", "Cotton", "Vitalcap", "Honeycomb", "Pineroot", "Glowcap", "Emberthorn" }, "Leave empty to harvest all herbs")
     bindFlags(gbHarvest, "GatherTravel", "Travel", S.gather, { { "Smooth glide", "glideNodes" }, { "Underground", "stealthUnder" } })
-    gbHarvest:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(EldforgeHub.collectAllReadyCoinChestsNow) end })
+    gbHarvest:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(ClientCtx.collectAllReadyCoinChestsNow) end })
     local lblGatherStatus = gbHarvest:AddLabel("Gather: Idle | Nodes: 0 | Chests: 0", true)
 
     gbFish:AddToggle("AutoFish", { Text = "Auto Fish", Default = S.fish.enabled, Callback = function(v) S.fish.enabled = v end })
@@ -10486,7 +14701,7 @@ do
     local gbTpLeft  = tabTP:AddLeftGroupbox("Destination")
     local gbTpRight = tabTP:AddRightGroupbox("Movement")
 
-    local destinations = { Zone = zoneNames, Landmark = {}, Boss = bossNameList, Service = {}, NPC = EldforgeHub.getNPCList() }
+    local destinations = { Zone = zoneNames, Landmark = {}, Boss = bossNameList, Service = {}, NPC = ClientCtx.getNPCList() }
     for _, place in ipairs(ELD.PLACES) do table.insert(destinations.Landmark, place.name) end
     for _, service in ipairs(ELD.SERVICES) do table.insert(destinations.Service, service.name) end
     if #destinations.NPC == 0 then destinations.NPC = { "Bram the Guildmaster", "Sutz the Blacksmith", "Nils Netmender" } end
@@ -10509,10 +14724,10 @@ do
     })
     gbTpLeft:AddButton({ Text = "Travel", Func = function()
         if not travelDestination then return end
-        task.spawn(travelKind == "NPC" and EldforgeHub.teleportToNPC or EldforgeHub.teleportToPlace, travelDestination)
+        task.spawn(travelKind == "NPC" and ClientCtx.teleportToNPC or ClientCtx.teleportToPlace, travelDestination)
     end })
     gbTpLeft:AddButton({ Text = "Refresh NPCs", Func = function()
-        destinations.NPC = EldforgeHub.getNPCList()
+        destinations.NPC = ClientCtx.getNPCList()
         if travelKind == "NPC" then
             ddDestination:SetValues(destinations.NPC)
             ddDestination:SetValue(destinations.NPC[1])
@@ -10527,17 +14742,17 @@ do
         Text = "Movement engine", Default = S.ui.groundedMovement and "Grounded" or "Fast Physics", Values = { "Fast Physics", "Grounded" },
         Tooltip = "Fast Physics retains configured glide/fly speeds without position teleports. Grounded is optional walking, not a bypass.",
         Callback = function(value)
-            EldforgeHub.cancelMove()
+            ClientCtx.cancelMove()
             S.ui.groundedMovement = value == "Grounded"
-            if EldforgeHub.clearMovementOwners then EldforgeHub.clearMovementOwners() end
-            if EldforgeHub.clearCombatHold then EldforgeHub.clearCombatHold() end
-            if EldforgeHub.updateMovementCallbackGuard then EldforgeHub.updateMovementCallbackGuard() end
+            if ClientCtx.clearMovementOwners then ClientCtx.clearMovementOwners() end
+            if ClientCtx.clearCombatHold then ClientCtx.clearCombatHold() end
+            if ClientCtx.updateMovementCallbackGuard then ClientCtx.updateMovementCallbackGuard() end
         end,
     })
     gbTpRight:AddSlider("GlideSpeed", { Text = "Speed", Default = S.ui.glideSpeed, Min = 50, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
 
     -- ========================================================================
-    -- TAB 7: ESP & VISUALS (VISUALS -> ESP)
+    -- TAB 7: OVERLAY & VISUALS
     -- ========================================================================
     local tabESP = catPlayer:AddTab("Visuals", "eye", "ESP & camera")
     local gbEspMain  = tabESP:AddLeftGroupbox("ESP")
@@ -10551,11 +14766,11 @@ do
     bindFlags(gbEspWorld, "WorldOverlays", "HUD", S.esp, { { "Spawn alerts", "bossNotifier" }, { "Radar", "radarHud" } })
     gbEspWorld:AddDivider()
     bindFlags(gbEspWorld, "CameraOptions", "Camera", S.vis, {
-        { "Full bright", "fullBright", false, function(v) EldforgeHub.setFullBrightEnabled(v) end },
+        { "Full bright", "fullBright", false, function(v) ClientCtx.setFullBrightEnabled(v) end },
         { "No shake", "noShake" }, { "Custom FOV", "fovEnabled" }, { "Infinite zoom", "infZoom" },
     })
     gbEspWorld:AddSlider("FovVal",     { Text = "FOV", Default = S.vis.fov, Min = 45, Max = 120, Rounding = 0, Callback = function(v) S.vis.fov = v end })
-    gbEspWorld:AddButton({ Text = "FPS boost", Func = function() EldforgeHub.runFPSBoost() end })
+    gbEspWorld:AddButton({ Text = "FPS boost", Func = function() ClientCtx.runFPSBoost() end })
 
     -- ========================================================================
     -- TAB 8: PLAYER & SAFETY (CHARACTER -> PLAYER)
@@ -10589,13 +14804,13 @@ do
     local gbSrv   = tabUtil:AddLeftGroupbox("Server")
     local gbHook  = tabUtil:AddRightGroupbox("Webhook")
 
-    gbSrv:AddButton({ Text = "Server hop", Func = function() EldforgeHub.hopServer() end })
-    gbSrv:AddButton({ Text = "Rejoin", Func = function() EldforgeHub.rejoinServer() end })
+    gbSrv:AddButton({ Text = "Server hop", Func = function() ClientCtx.hopServer() end })
+    gbSrv:AddButton({ Text = "Rejoin", Func = function() ClientCtx.rejoinServer() end })
     gbSrv:AddDivider()
     local customCode = "RELEASE"
     gbSrv:AddInput("CodeInput", { Text = "Code", Default = "RELEASE", Placeholder = "Enter code...", Finished = false, Callback = function(v) customCode = v end })
-    gbSrv:AddButton({ Text = "Redeem code", Func = function() EldforgeHub.redeemCode(customCode) end })
-    gbSrv:AddButton({ Text = "Redeem known codes", Func = function() task.spawn(EldforgeHub.redeemAllKnownCodes) end })
+    gbSrv:AddButton({ Text = "Redeem code", Func = function() ClientCtx.redeemCode(customCode) end })
+    gbSrv:AddButton({ Text = "Redeem known codes", Func = function() task.spawn(ClientCtx.redeemAllKnownCodes) end })
 
     gbHook:AddToggle("WebhookEnabled", { Text = "Webhook", Default = S.guard.webhookEnabled, Callback = function(v) S.guard.webhookEnabled = v end })
     gbHook:AddInput("WebhookUrl", { Text = "Webhook URL", Default = S.guard.webhookUrl, Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v) S.guard.webhookUrl = v end })
@@ -10603,7 +14818,7 @@ do
     gbHook:AddButton({ Text = "Test webhook", Func = function()
         local prev = S.guard.webhookEnabled
         S.guard.webhookEnabled = true
-        local ok = EldforgeHub.sendWebhook("Fluffy Hub · Test", "Eldforge webhook connection verified!", 65380)
+        local ok = ClientCtx.sendWebhook("Fluffy · Test", "Eldforge webhook connection verified!", 65380)
         S.guard.webhookEnabled = prev
         notify("Webhook", ok and "Sent test embed!" or "Check Webhook URL & executor request()", 3)
     end })
@@ -10627,7 +14842,7 @@ do
         Tooltip = "Masks your username and display name in the UI and webhooks",
         Callback = function(v) applyHideName(v) end,
     })
-    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() EldforgeHub.Unload() end })
+    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() ClientCtx.Unload() end })
 
     local lblAccount = gbProf:AddLabel("Level: ? | Class: ? | Weapon: None", true)
     local lblStats   = gbProf:AddLabel("Race: ? | SkillPoints: 0 | Ping: 0ms", true)
@@ -10649,9 +14864,9 @@ do
                     return originalLoadJSON(self, content)
                 end
             end
-            SaveManager:SetFolder("FluffyHub/Eldforge")
+            SaveManager:SetFolder("Fluffy/Eldforge")
             SaveManager:BuildConfigSection(tabCfg)
-            if not EldforgeHub.SkipUIAutoload then SaveManager:LoadAutoloadConfig() end
+            if not ClientCtx.SkipUIAutoload then SaveManager:LoadAutoloadConfig() end
         end)
     end
     applyHideName(S.ui.hideName)
@@ -10661,7 +14876,7 @@ do
         S.player.acReportGuard=true
         local toggle=Library.Toggles and Library.Toggles.AcReportGuard
         if toggle and type(toggle.SetValue)=="function" then toggle:SetValue(true) end
-        if type(EldforgeHub.ensureNamecallHook)=="function" then EldforgeHub.ensureNamecallHook() end
+        if type(ClientCtx.ensureNamecallHook)=="function" then ClientCtx.ensureNamecallHook() end
     end
     -- END ALWAYS-ON GUARD POLICY
     enableAlwaysOnGuard()
@@ -10669,8 +14884,8 @@ do
     -- ========================================================================
     -- LIVE HEARTBEAT & TELEMETRY REFRESH LOOP
     -- ========================================================================
-    if EldforgeHub.UIHeartbeatThread then pcall(task.cancel, EldforgeHub.UIHeartbeatThread) end
-    EldforgeHub.UIHeartbeatThread = spawnLoop("UIHeartbeat", function()
+    if ClientCtx.UIHeartbeatThread then pcall(task.cancel, ClientCtx.UIHeartbeatThread) end
+    ClientCtx.UIHeartbeatThread = spawnLoop("UIHeartbeat", function()
         if not isAliveEpoch() then return end
 
         local lv  = tostring(getStatVal("Level") or 0)
@@ -10686,12 +14901,13 @@ do
         end)
 
         pcall(function()
-            local cs = EldforgeHub.Combat
+            local cs = ClientCtx.Combat
             local targetTxt = cs and cs.currentTargetName or "Idle"
+            local wCatTxt = (cs and cs.currentWeaponCat) and (" [" .. tostring(cs.currentWeaponCat) .. "]") or ""
             local guardTxt = (cs and cs.playerGuardPaused) and " [PAUSED: PLAYER]" or ""
             local movementTxt = (cs and cs.movement and cs.movement.blocked) and " [PAUSED: POSITION CORRECTION]" or ""
-            lblFarmStatus:SetText(("Target: %s%s%s"):format(targetTxt, guardTxt, movementTxt))
-            if EldforgeHub.InstaKill then lblInstaKillStatus:SetText("IK: " .. EldforgeHub.InstaKill.status) end
+            lblFarmStatus:SetText(("Target: %s%s%s%s"):format(targetTxt, wCatTxt, guardTxt, movementTxt))
+            if ClientCtx.InstaKill then lblInstaKillStatus:SetText("IK: " .. ClientCtx.InstaKill.status) end
             if cs and cs.movement and cs.movement.blocked then
                 for _, id in ipairs({ "FarmEnabled", "AutoStoryQuest", "FastM1" }) do
                     local toggle = Library.Toggles and Library.Toggles[id]
@@ -10699,11 +14915,22 @@ do
                 end
             end
 
-            lblRecorder:SetText(("%s | Events: %d | Timing sets: %d"):format(S.parry.recording and "Recording" or "Paused", #PE.records, PE.learnedCount))
-            lblParryStats:SetText(("%d animations · Block %d/%d perfect · Dodge %d/%d perfect")
-                :format(PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))
+            lblRecorder:SetText(("%s | Events: %d | Timing sets: %d"):format(S.parry.recording and "Recording" or "Idle", #PE.records, PE.learnedCount))
+            lblParryStats:SetText(("DB: %d verified · Blk %d (%d perf) · Ddg %d (%d perf)")
+                :format(PE.verifiedDbCount or PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))
 
-            local qs = EldforgeHub.QuestsState
+            local ls = ClientCtx.LockState
+            if S.lockon.enabled and ls then
+                if ls.target then
+                    lblLockStatus:SetText(("Locked: %s · %dm (%d%% HP)"):format(tostring(ls.targetName or "?"), tonumber(ls.dist) or 0, tonumber(ls.hpPct) or 0))
+                else
+                    lblLockStatus:SetText("Lock-On: Scanning...")
+                end
+            else
+                lblLockStatus:SetText("Lock-On: Idle")
+            end
+
+            local qs = ClientCtx.QuestsState
             if qs then
                 lblStoryStatus:SetText(("Quest: %s (%s) · %d/%d · Tutorial %s")
                     :format(qs.storyQuestName, qs.storyObjText, qs.storyDoneCount, qs.storyTotalCount, qs.tutorialStep))
@@ -10713,7 +14940,7 @@ do
                     :format(tostring(qs.gatherStatus or "Idle"), tonumber(qs.nodesGathered) or 0, tonumber(qs.chestsLooted) or 0))
             end
 
-            local fs = EldforgeHub.FishState
+            local fs = ClientCtx.FishState
             if fs then
                 lblFishStats:SetText(("Status: %s | Catches: %d | Last: %s"):format(fs.status, fs.catches, fs.lastFishName))
             end
@@ -10726,10 +14953,10 @@ do
         task.wait(0.6)
     end)
 
-    notify("Fluffy Hub", ("Eldforge v%s loaded! RightShift to toggle UI."):format(S.version), 4)
+    notify("Fluffy", ("Eldforge v%s loaded! RightShift to toggle UI."):format(S.version), 4)
     end, debug.traceback)
     if not okUI then
-        _G.__EldforgeUIErr = tostring(errUI)
+        _G.__ClientUIErr = tostring(errUI)
         warn("[Eldforge UI Error] " .. tostring(errUI))
     end
 end
