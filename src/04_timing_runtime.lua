@@ -2193,17 +2193,25 @@ do
 			if ok and type(QteKit) == "table" and type(QteKit.Run) == "function" then
 				local origRun = QteKit.Run
 				QteKit.Run = function(opts)
-					if not isAliveEpoch() or not S.parry.autoQte then
+					local title = type(opts) == "table" and tostring(opts.Title or "") or ""
+					local isSpiderQte = (title == "BREAK FREE!")
+					local isFishQte = (title == "REEL IT IN!" or title == "IT'S A BIG ONE!")
+					local shouldSolve = isAliveEpoch() and (
+						S.parry.autoQte
+						or (isSpiderQte and S.farm.autoSpiderUnleash)
+						or (isFishQte and S.fish.enabled and S.fish.autoReel)
+					)
+					if not shouldSolve then
 						return origRun(opts)
 					end
 					local cnt = (type(opts) == "table" and tonumber(opts.Count)) or 3
 					PE.pushLog(
 						"QTE",
-						"QteKit",
-						type(opts) == "table" and tostring(opts.Title or "Prompt") or "Prompt",
+						isSpiderQte and "SpiderAmbush" or (isFishQte and "Fishing" or "QteKit"),
+						title ~= "" and title or "Prompt",
 						("Auto x%d"):format(cnt)
 					)
-					if S.parry.qteInstant then
+					if S.parry.qteInstant or isSpiderQte or isFishQte then
 						if type(opts) == "table" and type(opts.OnStep) == "function" then
 							for i = 1, cnt do
 								pcall(opts.OnStep, i, true)
@@ -2211,6 +2219,9 @@ do
 							end
 						else
 							task.wait(0.15)
+						end
+						if isFishQte and ClientCtx.FishState then
+							ClientCtx.FishState._qteHandledAt = os.clock()
 						end
 						return true
 					end
@@ -2223,6 +2234,50 @@ do
 					end)
 				end)
 			end
+		end
+	end
+
+	-- Direct SpiderAmbush unleash handler (ReplicatedStorage.EldforgeAddons.Remotes.SpiderAmbush)
+	do
+		local spiderRem = getAddonRemote("SpiderAmbush")
+		if spiderRem and spiderRem:IsA("RemoteEvent") then
+			local spiderGrabbed = false
+			local spiderSeq = 0
+			local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+			local rc = ps and ps:FindFirstChild("RojoClient")
+			local qteMod = rc and rc:FindFirstChild("QteKit")
+			local okQ, qteRef = pcall(function() return qteMod and require(qteMod) or nil end)
+			if not okQ then qteRef = nil end
+
+			regConn(spiderRem.OnClientEvent:Connect(function(action)
+				if not isAliveEpoch() then return end
+				if action == "Grabbed" then
+					spiderGrabbed = true
+					spiderSeq += 1
+					local mySeq = spiderSeq
+					if not S.farm.autoSpiderUnleash then return end
+					PE.pushLog("QTE", "SpiderAmbush", "Grabbed", "Auto Struggle")
+					task.spawn(function()
+						for _ = 1, 28 do
+							if not isAliveEpoch() or not spiderGrabbed or spiderSeq ~= mySeq or not S.farm.autoSpiderUnleash or not isLocalAlive() then
+								break
+							end
+							pcall(function() spiderRem:FireServer("Struggle", true) end)
+							if type(qteRef) == "table" and qteRef.Active and type(qteRef.Cancel) == "function" then
+								pcall(qteRef.Cancel)
+							end
+							task.wait(0.09)
+						end
+					end)
+				elseif action == "Released" then
+					spiderGrabbed = false
+					spiderSeq += 1
+				end
+			end))
+			regCleanup(function()
+				spiderGrabbed = false
+				spiderSeq += 1
+			end)
 		end
 	end
 

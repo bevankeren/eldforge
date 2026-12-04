@@ -454,6 +454,9 @@ do
             if ClientCtx.Library and type(ClientCtx.Library.Unload) == "function" then
                 ClientCtx.Library:Unload()
             end
+            if ClientCtx.Library and ClientCtx.Library.ScreenGui then
+                pcall(function() ClientCtx.Library.ScreenGui:Destroy() end)
+            end
         end)
 
         -- Phase 6: Verify baseline & write LastUnloadReport

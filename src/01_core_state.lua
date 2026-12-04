@@ -126,7 +126,7 @@ if not LocalPlayer then
     LocalPlayer = Players.LocalPlayer
 end
 
--- Clean orphaned ClientUI / Hub GUIs across CoreGui & PlayerGui
+-- Clean orphaned ClientUI / Hub GUIs across gethui(), CoreGui & PlayerGui
 do
     local names = {
         ClientTimingHud = true,
@@ -135,12 +135,28 @@ do
         ClientLockBanner = true,
         ClientBossAlert = true,
     }
-    for _, root in ipairs({ CoreGui, LocalPlayer:FindFirstChild("PlayerGui") }) do
+    local roots = {}
+    if type(gethui) == "function" then
+        local okH, hui = pcall(gethui)
+        if okH and hui then roots[#roots + 1] = hui end
+    end
+    roots[#roots + 1] = CoreGui
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then roots[#roots + 1] = pg end
+
+    for _, root in ipairs(roots) do
         if root then
             for _, ch in ipairs(root:GetChildren()) do
                 if names[ch.Name] then
                     pcall(function() ch:Destroy() end)
-                elseif ch:IsA("ScreenGui") and (ch:GetAttribute("FluffyOwner") == "Eldforge" or ch:GetAttribute("FluffyOwner") == "Eldforge" or ch.Name == "BeverlyLib" or ch.Name == "Obsidian") then
+                elseif ch:IsA("ScreenGui") and (
+                    ch:GetAttribute("FluffyOwner") == "Eldforge"
+                    or ch:GetAttribute("ClientSuiteOwner") == "Eldforge"
+                    or ch:GetAttribute("BeverlyHubOwner") == "Eldforge"
+                    or ch:GetAttribute("FluffyHubOwner") == "Eldforge"
+                    or ch.Name == "BeverlyLib"
+                    or ch.Name == "Obsidian"
+                ) then
                     pcall(function() ch:Destroy() end)
                 end
             end
@@ -334,6 +350,7 @@ local S = {
         instaKillVis   = false,
         bossRoute      = false,
         bossTargets    = {},
+        autoSpiderUnleash = true,
     },
     parry = {
         enabled        = false,
@@ -641,6 +658,7 @@ local ELD = {
         { name = "Bloodmother's Cave",   x = -2100, z = 172 },
         { name = "Bonegrave Tunnel",     x = -980,  z = -1590 },
         { name = "Varn Estate",          x = 2790,  z = 95 },
+        { name = "Cloud Sea",            x = 2940,  z = 180 },
     },
     SERVICES = {
         { name = "Adventurers' Guild",    x = 1650,  z = 345 },
@@ -1474,40 +1492,62 @@ local function getSurfaceTransitLeg(currentCF, targetCF, opts)
     local stepDir = unitFlat
     local isDetour = false
 
-    -- If straight ahead is open sea/void (no solid seabed/ground), fan-out reroute
-    -- along solid coastline instead of hovering over water via DIRECT_NO_SURFACE.
+    -- If straight ahead has no solid seabed/ground, either cross the gap when detouring
+    -- has stalled (e.g. peninsula/channel with no land bridge) or fan-out along the coast.
     if not hit then
-        local prefSign = (type(opts) == "table" and opts.detourSign) or 0
-        local angles = (prefSign < 0)
-            and { -25, 25, -50, 50, -75, 75, -100, 100, -125, 125 }
-            or  { 25, -25, 50, -50, 75, -75, 100, -100, 125, -125 }
-        local bestScore, bestHit, bestPt, bestDir, bestSign = math.huge, nil, nil, nil, 0
-        for _, deg in ipairs(angles) do
-            local rad = math.rad(deg)
-            local c, s = math.cos(rad), math.sin(rad)
-            local candDir = Vector3.new(unitFlat.X * c - unitFlat.Z * s, 0, unitFlat.X * s + unitFlat.Z * c)
-            local candPt = currentCF.Position + candDir * 32
-            local candHit = probeSolidGround(candPt.X, candPt.Z, 0.5)
-            if candHit then
-                local candPos = Vector3.new(candPt.X, candHit.Position.Y + clearance, candPt.Z)
-                local distGoal = (Vector3.new(targetCF.Position.X, candPos.Y, targetCF.Position.Z) - candPos).Magnitude
-                -- Prefer directions that also keep solid ground 64 studs ahead (avoid dead-end piers)
-                local farPt = currentCF.Position + candDir * 64
-                local farHit = probeSolidGround(farPt.X, farPt.Z, 0.45)
-                local penalty = math.abs(deg) * 0.35 + (farHit and 0 or 28)
-                local sign = deg >= 0 and 1 or -1
-                if prefSign ~= 0 and sign ~= prefSign then
-                    penalty = penalty + 18
-                end
-                local score = distGoal + penalty
-                if score < bestScore then
-                    bestScore, bestHit, bestPt, bestDir, bestSign = score, candHit, candPt, candDir, sign
+        local allowGapCross = (type(opts) == "table" and opts.allowGapCross == true)
+        if not allowGapCross then
+            local prefSign = (type(opts) == "table" and opts.detourSign) or 0
+            local angles = (prefSign < 0)
+                and { -25, -50, -75, -90, 25, 50, 75, 90 }
+                or  (prefSign > 0)
+                and { 25, 50, 75, 90, -25, -50, -75, -90 }
+                or  { 25, -25, 50, -50, 75, -75, 90, -90 }
+            local bestScore, bestHit, bestPt, bestDir, bestSign = math.huge, nil, nil, nil, 0
+            for _, deg in ipairs(angles) do
+                local rad = math.rad(deg)
+                local c, s = math.cos(rad), math.sin(rad)
+                local candDir = Vector3.new(unitFlat.X * c - unitFlat.Z * s, 0, unitFlat.X * s + unitFlat.Z * c)
+                local candPt = currentCF.Position + candDir * 32
+                local candHit = probeSolidGround(candPt.X, candPt.Z, 0.5)
+                if candHit then
+                    local candPos = Vector3.new(candPt.X, candHit.Position.Y + clearance, candPt.Z)
+                    local distGoal = (Vector3.new(targetCF.Position.X, candPos.Y, targetCF.Position.Z) - candPos).Magnitude
+                    local farPt = currentCF.Position + candDir * 64
+                    local farHit = probeSolidGround(farPt.X, farPt.Z, 0.45)
+                    local penalty = math.abs(deg) * 0.35 + (farHit and 0 or 28)
+                    local sign = deg >= 0 and 1 or -1
+                    if prefSign ~= 0 and sign ~= prefSign then
+                        penalty = penalty + 90
+                    end
+                    local score = distGoal + penalty
+                    if score < bestScore then
+                        bestScore, bestHit, bestPt, bestDir, bestSign = score, candHit, candPt, candDir, sign
+                    end
                 end
             end
+            if bestHit then
+                hit, point, stepDir, isDetour = bestHit, bestPt, bestDir, true
+                if type(opts) == "table" then opts.detourSign = bestSign end
+            end
         end
-        if not bestHit then return nil end
-        hit, point, stepDir, isDetour = bestHit, bestPt, bestDir, true
-        if type(opts) == "table" then opts.detourSign = bestSign end
+
+        if not hit then
+            -- No viable land detour (or detour stalled): step directly across the gap
+            -- toward the next solid landmass ahead so we never oscillate on a shoreline.
+            local farY = curY
+            for _, probeDist in ipairs({ 64, 96, 128, 192, 256, 320 }) do
+                local probePt = currentCF.Position + unitFlat * probeDist
+                local farHit = probeSolidGround(probePt.X, probePt.Z, 0.45)
+                if farHit then
+                    farY = farHit.Position.Y + clearance
+                    break
+                end
+            end
+            local stepY = curY + math.clamp(farY - curY, -12, 12)
+            local crossPt = Vector3.new(point.X, stepY, point.Z)
+            return { cf = CFrame.lookAt(crossPt, crossPt + unitFlat), surface = false, gapCross = true }
+        end
     end
 
     local y = hit.Position.Y + clearance
@@ -1754,8 +1794,10 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
     local lastCommandedCF, stableArrivalAt = nil, nil
     local surfaceTravel = S.farm and S.farm.movementGuard and (targetCF.Position - hrp.Position).Magnitude > 80
     local transitLeg, lastSurfacePause = nil, os.clock()
-    local transitOpts = { detourSign = 0, skipRise = false }
+    local transitOpts = { detourSign = 0, skipRise = false, allowGapCross = false }
     local consecutiveRises = 0
+    local detourNoProgress = 0
+    local bestFlatRem = Vector3.new(targetCF.Position.X - hrp.Position.X, 0, targetCF.Position.Z - hrp.Position.Z).Magnitude
     local profileKey = string.format("%.0f:%.0f:%.0f", targetCF.Position.X / 32, targetCF.Position.Y / 32, targetCF.Position.Z / 32)
     local profile = surfaceTravel and transitProfiles[profileKey] or nil
     if surfaceTravel and not profile then
@@ -1897,16 +1939,32 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
                     if not _airborneSince then _airborneSince = lastT end
                     dt = 0
                 end
+                local flatRemNow = Vector3.new(targetCF.Position.X - hrp.Position.X, 0, targetCF.Position.Z - hrp.Position.Z).Magnitude
+                if flatRemNow < bestFlatRem - 10 then
+                    bestFlatRem = flatRemNow
+                    detourNoProgress = 0
+                end
                 transitOpts.skipRise = (consecutiveRises >= 2)
+                transitOpts.allowGapCross = (detourNoProgress >= 3)
                 transitLeg = getSurfaceTransitLeg(hrp.CFrame, targetCF, transitOpts)
                 if transitLeg then
                     ClientCtx.MovementStatus.surfaceLegs = ClientCtx.MovementStatus.surfaceLegs + 1
                     if transitLeg.rise then
                         consecutiveRises = consecutiveRises + 1
                         ClientCtx.MovementStatus.route = "CLIFF_RISE"
+                    elseif transitLeg.gapCross then
+                        consecutiveRises = 0
+                        ClientCtx.MovementStatus.route = "GAP_CROSS"
+                    elseif transitLeg.detour then
+                        consecutiveRises = 0
+                        detourNoProgress = detourNoProgress + 1
+                        ClientCtx.MovementStatus.route = "COAST_REROUTE"
                     else
                         consecutiveRises = 0
-                        ClientCtx.MovementStatus.route = transitLeg.detour and "COAST_REROUTE" or "SURFACE"
+                        detourNoProgress = 0
+                        transitOpts.detourSign = 0
+                        transitOpts.allowGapCross = false
+                        ClientCtx.MovementStatus.route = "SURFACE"
                     end
                 else
                     consecutiveRises = 0

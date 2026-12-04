@@ -30,26 +30,61 @@ do
         return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
     end
 
+    -- Measured Eldforge stand spots + preferred cast points (Y verified against live Overworld / OceanBodyLayer)
     local WATER_SPOTS = {
-        ["Hearthvale Dock"] = Vector3.new(1948, 12, 34),
-        ["Jade Lake"]       = Vector3.new(-575, 42, 930),
+        ["Hearthvale Dock"] = { stand = Vector3.new(1938, -78, 35),  cast = Vector3.new(1958, -95, 58) },
+        ["Cloud Sea"]       = { stand = Vector3.new(2940, -79, 180), cast = Vector3.new(2972, -95, 180) },
+        ["Jade Lake"]       = { stand = Vector3.new(-614, 64, 1083), cast = nil },
     }
 
     local function findNearestWaterSurface(originPos, maxRadius)
         if not originPos then return nil end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Include
-        rp.FilterDescendantsInstances = { Workspace.Terrain }
-        rp.IgnoreWater = false
 
-        local step = 8
-        for r = 8, (maxRadius or 64), step do
-            for a = 0, 7 do
-                local ang = a * (math.pi / 4)
-                local testXZ = originPos + Vector3.new(math.cos(ang) * r, 35, math.sin(ang) * r)
-                local res = Workspace:Raycast(testXZ, Vector3.new(0, -120, 0), rp)
-                if res and res.Material == Enum.Material.Water then
-                    return res.Position
+        -- Eldforge water uses CollectionService tag "OceanBodyLayer" (Terrain.BodyLayer + Camera.Waveform1..4.Root)
+        local waterList = {}
+        if CollectionService and type(CollectionService.GetTagged) == "function" then
+            for _, inst in ipairs(CollectionService:GetTagged("OceanBodyLayer")) do
+                if inst and inst:IsA("BasePart") then
+                    waterList[#waterList + 1] = inst
+                end
+            end
+        end
+        if Workspace.Terrain then
+            waterList[#waterList + 1] = Workspace.Terrain
+        end
+
+        local rpWater = RaycastParams.new()
+        rpWater.FilterType = Enum.RaycastFilterType.Include
+        rpWater.FilterDescendantsInstances = waterList
+        rpWater.IgnoreWater = false
+        rpWater.RespectCanCollide = false
+
+        local rpSolid = RaycastParams.new()
+        rpSolid.FilterType = Enum.RaycastFilterType.Exclude
+        rpSolid.RespectCanCollide = true
+        rpSolid.IgnoreWater = true
+        local char = getChar()
+        rpSolid.FilterDescendantsInstances = char and { char } or {}
+
+        local limit = math.min(maxRadius or 42, 42)
+        for _, r in ipairs({ 16, 24, 32, 38, 12 }) do
+            if r <= limit then
+                for a = 0, 11 do
+                    local ang = a * (math.pi / 6)
+                    local testX = originPos.X + math.cos(ang) * r
+                    local testZ = originPos.Z + math.sin(ang) * r
+                    local topY = originPos.Y + 25
+                    local wHit = Workspace:Raycast(Vector3.new(testX, topY, testZ), Vector3.new(0, -180, 0), rpWater)
+                    if wHit then
+                        local isWater = (wHit.Instance ~= Workspace.Terrain) or (wHit.Material == Enum.Material.Water)
+                        if isWater then
+                            -- Reject points covered by dry solid land above the water surface
+                            local sHit = Workspace:Raycast(Vector3.new(testX, topY, testZ), Vector3.new(0, -180, 0), rpSolid)
+                            if (not sHit) or (sHit.Position.Y <= wHit.Position.Y + 0.5) then
+                                return wHit.Position
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -78,9 +113,15 @@ do
                     local fishFn = getAddonRemote("Fishing")
                     if fishFn and fishFn:IsA("RemoteFunction") then
                         local th = task.spawn(function()
-                            task.wait(0.18)
+                            -- Give RojoClient.Fishing + our QteKit.Run hook a moment to reel natively first
+                            task.wait(0.45)
                             if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then
                                 FS.status = isGuardPaused() and "Paused" or "Idle"
+                                return
+                            end
+                            if FS._qteHandledAt and (os.clock() - FS._qteHandledAt) < 1.2 then
+                                FS.catches = FS.catches + 1
+                                FS.status = "Caught!"
                                 return
                             end
                             local ok, res = pcall(function() return fishFn:InvokeServer("Reel", payload.Token, true) end)
@@ -138,17 +179,37 @@ do
         end
 
         if S.fish.autoCast and not FS.isWaitingBite then
-            local waterPos = findNearestWaterSurface(hrp.Position, 64)
-            if not waterPos then
-                local spotKey = S.fish.locationMode
-                local targetSpot = WATER_SPOTS[spotKey] or WATER_SPOTS["Hearthvale Dock"]
-                FS.status = "Traveling to water..."
-                moveToCFrame(CFrame.new(targetSpot + Vector3.new(0, 4, 0)), not S.ui.safeGlide, function()
+            local spotKey = S.fish.locationMode
+            local chosenSpot = WATER_SPOTS[spotKey]
+            local waterPos = nil
+
+            -- If user picked a specific spot (e.g. Cloud Sea / Hearthvale Dock / Jade Lake), travel there first
+            if chosenSpot and (hrp.Position - chosenSpot.stand).Magnitude > 35 then
+                FS.status = "Traveling to " .. tostring(spotKey) .. "..."
+                moveToCFrame(CFrame.new(chosenSpot.stand), not S.ui.safeGlide, function()
                     return S.fish.enabled and not isGuardPaused()
                 end)
                 if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then return end
                 task.wait(0.25)
-                waterPos = findNearestWaterSurface(getHRP() and getHRP().Position or targetSpot, 64)
+                hrp = getHRP()
+                if not hrp then return end
+            end
+
+            if chosenSpot and chosenSpot.cast and (hrp.Position - chosenSpot.stand).Magnitude <= 35 then
+                waterPos = chosenSpot.cast
+            else
+                waterPos = findNearestWaterSurface(hrp.Position, 42)
+                if not waterPos then
+                    local fallback = WATER_SPOTS["Hearthvale Dock"]
+                    FS.status = "Traveling to Hearthvale Dock..."
+                    moveToCFrame(CFrame.new(fallback.stand), not S.ui.safeGlide, function()
+                        return S.fish.enabled and not isGuardPaused()
+                    end)
+                    if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then return end
+                    task.wait(0.25)
+                    hrp = getHRP()
+                    waterPos = fallback.cast or (hrp and findNearestWaterSurface(hrp.Position, 42))
+                end
             end
 
             if waterPos then
@@ -168,7 +229,7 @@ do
                     FS.isWaitingBite = true
                     FS.status = "Waiting for bite..."
                     -- Safety timeout reset if bite packet missed (scoped & tokenized to this cast only)
-                    local delayHandle = task.delay(14, function()
+                    local delayHandle = task.delay(18, function()
                         local curTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
                         if isAliveEpoch() and curTok == castTok and castSeq == myCast and FS.isWaitingBite then
                             FS.isWaitingBite = false

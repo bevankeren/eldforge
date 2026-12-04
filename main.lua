@@ -126,7 +126,7 @@ if not LocalPlayer then
     LocalPlayer = Players.LocalPlayer
 end
 
--- Clean orphaned ClientUI / Hub GUIs across CoreGui & PlayerGui
+-- Clean orphaned ClientUI / Hub GUIs across gethui(), CoreGui & PlayerGui
 do
     local names = {
         ClientTimingHud = true,
@@ -135,12 +135,28 @@ do
         ClientLockBanner = true,
         ClientBossAlert = true,
     }
-    for _, root in ipairs({ CoreGui, LocalPlayer:FindFirstChild("PlayerGui") }) do
+    local roots = {}
+    if type(gethui) == "function" then
+        local okH, hui = pcall(gethui)
+        if okH and hui then roots[#roots + 1] = hui end
+    end
+    roots[#roots + 1] = CoreGui
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then roots[#roots + 1] = pg end
+
+    for _, root in ipairs(roots) do
         if root then
             for _, ch in ipairs(root:GetChildren()) do
                 if names[ch.Name] then
                     pcall(function() ch:Destroy() end)
-                elseif ch:IsA("ScreenGui") and (ch:GetAttribute("FluffyOwner") == "Eldforge" or ch:GetAttribute("FluffyOwner") == "Eldforge" or ch.Name == "BeverlyLib" or ch.Name == "Obsidian") then
+                elseif ch:IsA("ScreenGui") and (
+                    ch:GetAttribute("FluffyOwner") == "Eldforge"
+                    or ch:GetAttribute("ClientSuiteOwner") == "Eldforge"
+                    or ch:GetAttribute("BeverlyHubOwner") == "Eldforge"
+                    or ch:GetAttribute("FluffyHubOwner") == "Eldforge"
+                    or ch.Name == "BeverlyLib"
+                    or ch.Name == "Obsidian"
+                ) then
                     pcall(function() ch:Destroy() end)
                 end
             end
@@ -334,6 +350,7 @@ local S = {
         instaKillVis   = false,
         bossRoute      = false,
         bossTargets    = {},
+        autoSpiderUnleash = true,
     },
     parry = {
         enabled        = false,
@@ -641,6 +658,7 @@ local ELD = {
         { name = "Bloodmother's Cave",   x = -2100, z = 172 },
         { name = "Bonegrave Tunnel",     x = -980,  z = -1590 },
         { name = "Varn Estate",          x = 2790,  z = 95 },
+        { name = "Cloud Sea",            x = 2940,  z = 180 },
     },
     SERVICES = {
         { name = "Adventurers' Guild",    x = 1650,  z = 345 },
@@ -1474,40 +1492,62 @@ local function getSurfaceTransitLeg(currentCF, targetCF, opts)
     local stepDir = unitFlat
     local isDetour = false
 
-    -- If straight ahead is open sea/void (no solid seabed/ground), fan-out reroute
-    -- along solid coastline instead of hovering over water via DIRECT_NO_SURFACE.
+    -- If straight ahead has no solid seabed/ground, either cross the gap when detouring
+    -- has stalled (e.g. peninsula/channel with no land bridge) or fan-out along the coast.
     if not hit then
-        local prefSign = (type(opts) == "table" and opts.detourSign) or 0
-        local angles = (prefSign < 0)
-            and { -25, 25, -50, 50, -75, 75, -100, 100, -125, 125 }
-            or  { 25, -25, 50, -50, 75, -75, 100, -100, 125, -125 }
-        local bestScore, bestHit, bestPt, bestDir, bestSign = math.huge, nil, nil, nil, 0
-        for _, deg in ipairs(angles) do
-            local rad = math.rad(deg)
-            local c, s = math.cos(rad), math.sin(rad)
-            local candDir = Vector3.new(unitFlat.X * c - unitFlat.Z * s, 0, unitFlat.X * s + unitFlat.Z * c)
-            local candPt = currentCF.Position + candDir * 32
-            local candHit = probeSolidGround(candPt.X, candPt.Z, 0.5)
-            if candHit then
-                local candPos = Vector3.new(candPt.X, candHit.Position.Y + clearance, candPt.Z)
-                local distGoal = (Vector3.new(targetCF.Position.X, candPos.Y, targetCF.Position.Z) - candPos).Magnitude
-                -- Prefer directions that also keep solid ground 64 studs ahead (avoid dead-end piers)
-                local farPt = currentCF.Position + candDir * 64
-                local farHit = probeSolidGround(farPt.X, farPt.Z, 0.45)
-                local penalty = math.abs(deg) * 0.35 + (farHit and 0 or 28)
-                local sign = deg >= 0 and 1 or -1
-                if prefSign ~= 0 and sign ~= prefSign then
-                    penalty = penalty + 18
-                end
-                local score = distGoal + penalty
-                if score < bestScore then
-                    bestScore, bestHit, bestPt, bestDir, bestSign = score, candHit, candPt, candDir, sign
+        local allowGapCross = (type(opts) == "table" and opts.allowGapCross == true)
+        if not allowGapCross then
+            local prefSign = (type(opts) == "table" and opts.detourSign) or 0
+            local angles = (prefSign < 0)
+                and { -25, -50, -75, -90, 25, 50, 75, 90 }
+                or  (prefSign > 0)
+                and { 25, 50, 75, 90, -25, -50, -75, -90 }
+                or  { 25, -25, 50, -50, 75, -75, 90, -90 }
+            local bestScore, bestHit, bestPt, bestDir, bestSign = math.huge, nil, nil, nil, 0
+            for _, deg in ipairs(angles) do
+                local rad = math.rad(deg)
+                local c, s = math.cos(rad), math.sin(rad)
+                local candDir = Vector3.new(unitFlat.X * c - unitFlat.Z * s, 0, unitFlat.X * s + unitFlat.Z * c)
+                local candPt = currentCF.Position + candDir * 32
+                local candHit = probeSolidGround(candPt.X, candPt.Z, 0.5)
+                if candHit then
+                    local candPos = Vector3.new(candPt.X, candHit.Position.Y + clearance, candPt.Z)
+                    local distGoal = (Vector3.new(targetCF.Position.X, candPos.Y, targetCF.Position.Z) - candPos).Magnitude
+                    local farPt = currentCF.Position + candDir * 64
+                    local farHit = probeSolidGround(farPt.X, farPt.Z, 0.45)
+                    local penalty = math.abs(deg) * 0.35 + (farHit and 0 or 28)
+                    local sign = deg >= 0 and 1 or -1
+                    if prefSign ~= 0 and sign ~= prefSign then
+                        penalty = penalty + 90
+                    end
+                    local score = distGoal + penalty
+                    if score < bestScore then
+                        bestScore, bestHit, bestPt, bestDir, bestSign = score, candHit, candPt, candDir, sign
+                    end
                 end
             end
+            if bestHit then
+                hit, point, stepDir, isDetour = bestHit, bestPt, bestDir, true
+                if type(opts) == "table" then opts.detourSign = bestSign end
+            end
         end
-        if not bestHit then return nil end
-        hit, point, stepDir, isDetour = bestHit, bestPt, bestDir, true
-        if type(opts) == "table" then opts.detourSign = bestSign end
+
+        if not hit then
+            -- No viable land detour (or detour stalled): step directly across the gap
+            -- toward the next solid landmass ahead so we never oscillate on a shoreline.
+            local farY = curY
+            for _, probeDist in ipairs({ 64, 96, 128, 192, 256, 320 }) do
+                local probePt = currentCF.Position + unitFlat * probeDist
+                local farHit = probeSolidGround(probePt.X, probePt.Z, 0.45)
+                if farHit then
+                    farY = farHit.Position.Y + clearance
+                    break
+                end
+            end
+            local stepY = curY + math.clamp(farY - curY, -12, 12)
+            local crossPt = Vector3.new(point.X, stepY, point.Z)
+            return { cf = CFrame.lookAt(crossPt, crossPt + unitFlat), surface = false, gapCross = true }
+        end
     end
 
     local y = hit.Position.Y + clearance
@@ -1754,8 +1794,10 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
     local lastCommandedCF, stableArrivalAt = nil, nil
     local surfaceTravel = S.farm and S.farm.movementGuard and (targetCF.Position - hrp.Position).Magnitude > 80
     local transitLeg, lastSurfacePause = nil, os.clock()
-    local transitOpts = { detourSign = 0, skipRise = false }
+    local transitOpts = { detourSign = 0, skipRise = false, allowGapCross = false }
     local consecutiveRises = 0
+    local detourNoProgress = 0
+    local bestFlatRem = Vector3.new(targetCF.Position.X - hrp.Position.X, 0, targetCF.Position.Z - hrp.Position.Z).Magnitude
     local profileKey = string.format("%.0f:%.0f:%.0f", targetCF.Position.X / 32, targetCF.Position.Y / 32, targetCF.Position.Z / 32)
     local profile = surfaceTravel and transitProfiles[profileKey] or nil
     if surfaceTravel and not profile then
@@ -1897,16 +1939,32 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
                     if not _airborneSince then _airborneSince = lastT end
                     dt = 0
                 end
+                local flatRemNow = Vector3.new(targetCF.Position.X - hrp.Position.X, 0, targetCF.Position.Z - hrp.Position.Z).Magnitude
+                if flatRemNow < bestFlatRem - 10 then
+                    bestFlatRem = flatRemNow
+                    detourNoProgress = 0
+                end
                 transitOpts.skipRise = (consecutiveRises >= 2)
+                transitOpts.allowGapCross = (detourNoProgress >= 3)
                 transitLeg = getSurfaceTransitLeg(hrp.CFrame, targetCF, transitOpts)
                 if transitLeg then
                     ClientCtx.MovementStatus.surfaceLegs = ClientCtx.MovementStatus.surfaceLegs + 1
                     if transitLeg.rise then
                         consecutiveRises = consecutiveRises + 1
                         ClientCtx.MovementStatus.route = "CLIFF_RISE"
+                    elseif transitLeg.gapCross then
+                        consecutiveRises = 0
+                        ClientCtx.MovementStatus.route = "GAP_CROSS"
+                    elseif transitLeg.detour then
+                        consecutiveRises = 0
+                        detourNoProgress = detourNoProgress + 1
+                        ClientCtx.MovementStatus.route = "COAST_REROUTE"
                     else
                         consecutiveRises = 0
-                        ClientCtx.MovementStatus.route = transitLeg.detour and "COAST_REROUTE" or "SURFACE"
+                        detourNoProgress = 0
+                        transitOpts.detourSign = 0
+                        transitOpts.allowGapCross = false
+                        ClientCtx.MovementStatus.route = "SURFACE"
                     end
                 else
                     consecutiveRises = 0
@@ -2528,13 +2586,44 @@ do
     end
 
     -- Farm position geometry: keep the character upright at every offset.
+    -- For grounded/Behind modes, clamp against walls behind the mob and snap Y to real ground
+    -- so the character doesn't float over slopes or clip into cliffs/walls during combat.
+    local _farmRayParams = nil
+    local _smoothLookTarget, _smoothFlatLook, _smoothLookAt = nil, nil, 0
     local function computeFarmTargetCF(mob)
         local mPos = getModelPos(mob)
         if not mPos then return nil end
         local mHrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
         local look = (mHrp and mHrp:IsA("BasePart")) and mHrp.CFrame.LookVector or Vector3.new(0, 0, -1)
-        local flatLook = Vector3.new(look.X, 0, look.Z)
-        flatLook = (flatLook.Magnitude > 0.05) and flatLook.Unit or Vector3.new(0, 0, -1)
+        local rawFlatLook = Vector3.new(look.X, 0, look.Z)
+        rawFlatLook = (rawFlatLook.Magnitude > 0.05) and rawFlatLook.Unit or Vector3.new(0, 0, -1)
+
+        local nowT = os.clock()
+        local flatLook = rawFlatLook
+        if S.farm.movementGuard and (S.farm.posMode == "Behind" or S.farm.posMode == "Stand Front" or not S.farm.posMode) then
+            if _smoothLookTarget == mob and _smoothFlatLook then
+                local dtL = math.clamp(nowT - _smoothLookAt, 0, 0.15)
+                local dot = math.clamp(_smoothFlatLook:Dot(rawFlatLook), -1, 1)
+                local angle = math.acos(dot)
+                -- Track normal turns immediately; only curve around at 720 deg/s on sudden >125-deg flips
+                -- so the character sticks tightly behind the mob without cutting straight through its body.
+                if angle > math.rad(125) then
+                    local maxStep = math.rad(720) * dtL
+                    if angle > maxStep then
+                        local t = maxStep / angle
+                        local blended = _smoothFlatLook:Lerp(rawFlatLook, t)
+                        if blended.Magnitude > 0.05 then
+                            flatLook = blended.Unit
+                        else
+                            flatLook = Vector3.new(-_smoothFlatLook.Z, 0, _smoothFlatLook.X).Unit
+                        end
+                    end
+                elseif angle < math.rad(3) then
+                    flatLook = _smoothFlatLook
+                end
+            end
+            _smoothLookTarget, _smoothFlatLook, _smoothLookAt = mob, flatLook, nowT
+        end
 
         local dist = math.clamp(tonumber(S.farm.dist) or 7, 2, 45)
         if S.farm.bowLongShot then
@@ -2557,6 +2646,49 @@ do
         else -- "Behind"
             standPos = mPos - flatLook * dist
         end
+
+        -- For Behind / Stand Front, keep standPos out of walls and snapped to real ground
+        if (posMode ~= "Above" and posMode ~= "Below") and Workspace and type(Workspace.Raycast) == "function" and RaycastParams then
+            local rp = _farmRayParams
+            if not rp then
+                rp = RaycastParams.new()
+                rp.FilterType = Enum.RaycastFilterType.Exclude
+                rp.RespectCanCollide = true
+                rp.IgnoreWater = true
+                _farmRayParams = rp
+            end
+            rp.IgnoreWater = true
+            local excl = { mob }
+            local myChar = getChar()
+            if myChar then excl[#excl + 1] = myChar end
+            rp.FilterDescendantsInstances = excl
+
+            -- 1. Wall clearance check from mob center toward standPos
+            local horizOffset = Vector3.new(standPos.X - mPos.X, 0, standPos.Z - mPos.Z)
+            if horizOffset.Magnitude > 0.5 then
+                local rayStart = Vector3.new(mPos.X, mPos.Y + 1.5, mPos.Z)
+                local wallHit = Workspace:Raycast(rayStart, horizOffset, rp)
+                if wallHit then
+                    local safeDist = math.max(2.2, wallHit.Distance - 1.6)
+                    local dirH = horizOffset.Unit
+                    standPos = Vector3.new(mPos.X + dirH.X * safeDist, standPos.Y, mPos.Z + dirH.Z * safeDist)
+                end
+            end
+
+            -- 2. Ground snap so Behind doesn't float over slopes or clip into hills
+            local gHit = Workspace:Raycast(Vector3.new(standPos.X, standPos.Y + 14, standPos.Z), Vector3.new(0, -36, 0), rp)
+            if gHit and (not gHit.Normal or gHit.Normal.Y >= 0.45)
+                and (not Enum or not Enum.Material or gHit.Material ~= Enum.Material.Water) then
+                local hum = getHum()
+                local root = getHRP()
+                local clearance = (hum and root) and math.clamp((hum.HipHeight or 2) + root.Size.Y * 0.5, 2.5, 5) or 3
+                local groundY = gHit.Position.Y + clearance
+                if math.abs(groundY - mPos.Y) <= 8 then
+                    standPos = Vector3.new(standPos.X, groundY, standPos.Z)
+                end
+            end
+        end
+
         local aimHoriz = Vector3.new(mPos.X, standPos.Y, mPos.Z)
         if (aimHoriz - standPos).Magnitude < 0.05 then
             return CFrame.new(standPos)
@@ -2866,9 +2998,10 @@ do
 
         -- 1st bounded recovery: clear stale anchor, re-verify quarantine, apply soft speed cap & brief notice
         movement.blocked = false
+        movement.lastCorrectionAt = now
         local curSpeed = math.min(math.clamp(tonumber(S.ui and S.ui.glideSpeed) or 145, 5, 380),
             math.clamp(tonumber(S.player and S.player.flySpeed) or 80, 5, 350))
-        movement.speedCap = math.max(16, math.min(movement.speedCap or curSpeed, curSpeed * 0.5))
+        movement.speedCap = math.max(48, math.min(movement.speedCap or curSpeed, curSpeed * 0.75))
         movement.backoffUntil = now + 0.25
         movement.lastAction = "BACKOFF_REVERIFY"
         lastWrittenCF, lastWrittenRoot = nil, nil
@@ -3080,19 +3213,42 @@ do
         -- Combat always uses bounded steps, even if the general instant-travel option is enabled.
         local speed = math.min(math.clamp(tonumber(S.ui.glideSpeed) or 145, 5, 380),
             math.clamp(tonumber(S.player.flySpeed) or 80, 5, 350))
+        if S.farm.movementGuard and not hoverMode then
+            -- Keep Behind/Stand Front fast enough to stay tightly behind lunging mobs/bosses
+            -- while staying below extreme teleport-spike velocities.
+            speed = math.min(speed, 70)
+        end
         if CombatState.movement.speedCap then
-            speed = math.min(speed, CombatState.movement.speedCap)
+            local lastCorrAt = CombatState.movement.lastCorrectionAt or 0
+            if (nowRender - lastCorrAt) >= 10 then
+                CombatState.movement.speedCap = nil
+            else
+                speed = math.min(speed, CombatState.movement.speedCap)
+            end
         end
         local preWritePos = hrp.Position
-        local nextCF = ClientCtx.stepMovementCF(hrp.CFrame, destCF, dt, speed)
-        CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
-        if type(ClientCtx.recordHubCommand) == "function" then
-            pcall(ClientCtx.recordHubCommand, "combat", preWritePos, nextCF.Position)
-        end
-        if ClientCtx.applyMovementStep then
-            nextCF = ClientCtx.applyMovementStep(hrp, destCF, dt, speed)
-        else
+        local flatErr = Vector3.new(destCF.Position.X - preWritePos.X, 0, destCF.Position.Z - preWritePos.Z).Magnitude
+        local vertErr = math.abs(destCF.Position.Y - preWritePos.Y)
+        local inDeadband = (not hoverMode) and S.farm.movementGuard and flatErr <= 0.4 and vertErr <= 1.2
+        local nextCF
+        if inDeadband then
+            local lookFlat = Vector3.new(destCF.LookVector.X, 0, destCF.LookVector.Z)
+            lookFlat = (lookFlat.Magnitude > 0.05) and lookFlat.Unit or hrp.CFrame.LookVector
+            nextCF = CFrame.lookAt(preWritePos, preWritePos + lookFlat)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
             hrp.CFrame = nextCF
+        else
+            nextCF = ClientCtx.stepMovementCF(hrp.CFrame, destCF, dt, speed)
+            CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
+            if type(ClientCtx.recordHubCommand) == "function" then
+                pcall(ClientCtx.recordHubCommand, "combat", preWritePos, nextCF.Position)
+            end
+            if ClientCtx.applyMovementStep then
+                nextCF = ClientCtx.applyMovementStep(hrp, destCF, dt, speed)
+            else
+                hrp.CFrame = nextCF
+            end
         end
         local stepDt = math.clamp((tonumber(dt) == tonumber(dt) and tonumber(dt)) or 0, 0, 0.06)
         lastWriteInfo.mode = (S.ui and S.ui.physicsMovement) and "PHYSICS_VELOCITY" or "CFRAME"
@@ -7751,17 +7907,25 @@ do
 			if ok and type(QteKit) == "table" and type(QteKit.Run) == "function" then
 				local origRun = QteKit.Run
 				QteKit.Run = function(opts)
-					if not isAliveEpoch() or not S.parry.autoQte then
+					local title = type(opts) == "table" and tostring(opts.Title or "") or ""
+					local isSpiderQte = (title == "BREAK FREE!")
+					local isFishQte = (title == "REEL IT IN!" or title == "IT'S A BIG ONE!")
+					local shouldSolve = isAliveEpoch() and (
+						S.parry.autoQte
+						or (isSpiderQte and S.farm.autoSpiderUnleash)
+						or (isFishQte and S.fish.enabled and S.fish.autoReel)
+					)
+					if not shouldSolve then
 						return origRun(opts)
 					end
 					local cnt = (type(opts) == "table" and tonumber(opts.Count)) or 3
 					PE.pushLog(
 						"QTE",
-						"QteKit",
-						type(opts) == "table" and tostring(opts.Title or "Prompt") or "Prompt",
+						isSpiderQte and "SpiderAmbush" or (isFishQte and "Fishing" or "QteKit"),
+						title ~= "" and title or "Prompt",
 						("Auto x%d"):format(cnt)
 					)
-					if S.parry.qteInstant then
+					if S.parry.qteInstant or isSpiderQte or isFishQte then
 						if type(opts) == "table" and type(opts.OnStep) == "function" then
 							for i = 1, cnt do
 								pcall(opts.OnStep, i, true)
@@ -7769,6 +7933,9 @@ do
 							end
 						else
 							task.wait(0.15)
+						end
+						if isFishQte and ClientCtx.FishState then
+							ClientCtx.FishState._qteHandledAt = os.clock()
 						end
 						return true
 					end
@@ -7781,6 +7948,50 @@ do
 					end)
 				end)
 			end
+		end
+	end
+
+	-- Direct SpiderAmbush unleash handler (ReplicatedStorage.EldforgeAddons.Remotes.SpiderAmbush)
+	do
+		local spiderRem = getAddonRemote("SpiderAmbush")
+		if spiderRem and spiderRem:IsA("RemoteEvent") then
+			local spiderGrabbed = false
+			local spiderSeq = 0
+			local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+			local rc = ps and ps:FindFirstChild("RojoClient")
+			local qteMod = rc and rc:FindFirstChild("QteKit")
+			local okQ, qteRef = pcall(function() return qteMod and require(qteMod) or nil end)
+			if not okQ then qteRef = nil end
+
+			regConn(spiderRem.OnClientEvent:Connect(function(action)
+				if not isAliveEpoch() then return end
+				if action == "Grabbed" then
+					spiderGrabbed = true
+					spiderSeq += 1
+					local mySeq = spiderSeq
+					if not S.farm.autoSpiderUnleash then return end
+					PE.pushLog("QTE", "SpiderAmbush", "Grabbed", "Auto Struggle")
+					task.spawn(function()
+						for _ = 1, 28 do
+							if not isAliveEpoch() or not spiderGrabbed or spiderSeq ~= mySeq or not S.farm.autoSpiderUnleash or not isLocalAlive() then
+								break
+							end
+							pcall(function() spiderRem:FireServer("Struggle", true) end)
+							if type(qteRef) == "table" and qteRef.Active and type(qteRef.Cancel) == "function" then
+								pcall(qteRef.Cancel)
+							end
+							task.wait(0.09)
+						end
+					end)
+				elseif action == "Released" then
+					spiderGrabbed = false
+					spiderSeq += 1
+				end
+			end))
+			regCleanup(function()
+				spiderGrabbed = false
+				spiderSeq += 1
+			end)
 		end
 	end
 
@@ -11256,26 +11467,61 @@ do
         return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
     end
 
+    -- Measured Eldforge stand spots + preferred cast points (Y verified against live Overworld / OceanBodyLayer)
     local WATER_SPOTS = {
-        ["Hearthvale Dock"] = Vector3.new(1948, 12, 34),
-        ["Jade Lake"]       = Vector3.new(-575, 42, 930),
+        ["Hearthvale Dock"] = { stand = Vector3.new(1938, -78, 35),  cast = Vector3.new(1958, -95, 58) },
+        ["Cloud Sea"]       = { stand = Vector3.new(2940, -79, 180), cast = Vector3.new(2972, -95, 180) },
+        ["Jade Lake"]       = { stand = Vector3.new(-614, 64, 1083), cast = nil },
     }
 
     local function findNearestWaterSurface(originPos, maxRadius)
         if not originPos then return nil end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Include
-        rp.FilterDescendantsInstances = { Workspace.Terrain }
-        rp.IgnoreWater = false
 
-        local step = 8
-        for r = 8, (maxRadius or 64), step do
-            for a = 0, 7 do
-                local ang = a * (math.pi / 4)
-                local testXZ = originPos + Vector3.new(math.cos(ang) * r, 35, math.sin(ang) * r)
-                local res = Workspace:Raycast(testXZ, Vector3.new(0, -120, 0), rp)
-                if res and res.Material == Enum.Material.Water then
-                    return res.Position
+        -- Eldforge water uses CollectionService tag "OceanBodyLayer" (Terrain.BodyLayer + Camera.Waveform1..4.Root)
+        local waterList = {}
+        if CollectionService and type(CollectionService.GetTagged) == "function" then
+            for _, inst in ipairs(CollectionService:GetTagged("OceanBodyLayer")) do
+                if inst and inst:IsA("BasePart") then
+                    waterList[#waterList + 1] = inst
+                end
+            end
+        end
+        if Workspace.Terrain then
+            waterList[#waterList + 1] = Workspace.Terrain
+        end
+
+        local rpWater = RaycastParams.new()
+        rpWater.FilterType = Enum.RaycastFilterType.Include
+        rpWater.FilterDescendantsInstances = waterList
+        rpWater.IgnoreWater = false
+        rpWater.RespectCanCollide = false
+
+        local rpSolid = RaycastParams.new()
+        rpSolid.FilterType = Enum.RaycastFilterType.Exclude
+        rpSolid.RespectCanCollide = true
+        rpSolid.IgnoreWater = true
+        local char = getChar()
+        rpSolid.FilterDescendantsInstances = char and { char } or {}
+
+        local limit = math.min(maxRadius or 42, 42)
+        for _, r in ipairs({ 16, 24, 32, 38, 12 }) do
+            if r <= limit then
+                for a = 0, 11 do
+                    local ang = a * (math.pi / 6)
+                    local testX = originPos.X + math.cos(ang) * r
+                    local testZ = originPos.Z + math.sin(ang) * r
+                    local topY = originPos.Y + 25
+                    local wHit = Workspace:Raycast(Vector3.new(testX, topY, testZ), Vector3.new(0, -180, 0), rpWater)
+                    if wHit then
+                        local isWater = (wHit.Instance ~= Workspace.Terrain) or (wHit.Material == Enum.Material.Water)
+                        if isWater then
+                            -- Reject points covered by dry solid land above the water surface
+                            local sHit = Workspace:Raycast(Vector3.new(testX, topY, testZ), Vector3.new(0, -180, 0), rpSolid)
+                            if (not sHit) or (sHit.Position.Y <= wHit.Position.Y + 0.5) then
+                                return wHit.Position
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -11304,9 +11550,15 @@ do
                     local fishFn = getAddonRemote("Fishing")
                     if fishFn and fishFn:IsA("RemoteFunction") then
                         local th = task.spawn(function()
-                            task.wait(0.18)
+                            -- Give RojoClient.Fishing + our QteKit.Run hook a moment to reel natively first
+                            task.wait(0.45)
                             if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then
                                 FS.status = isGuardPaused() and "Paused" or "Idle"
+                                return
+                            end
+                            if FS._qteHandledAt and (os.clock() - FS._qteHandledAt) < 1.2 then
+                                FS.catches = FS.catches + 1
+                                FS.status = "Caught!"
                                 return
                             end
                             local ok, res = pcall(function() return fishFn:InvokeServer("Reel", payload.Token, true) end)
@@ -11364,17 +11616,37 @@ do
         end
 
         if S.fish.autoCast and not FS.isWaitingBite then
-            local waterPos = findNearestWaterSurface(hrp.Position, 64)
-            if not waterPos then
-                local spotKey = S.fish.locationMode
-                local targetSpot = WATER_SPOTS[spotKey] or WATER_SPOTS["Hearthvale Dock"]
-                FS.status = "Traveling to water..."
-                moveToCFrame(CFrame.new(targetSpot + Vector3.new(0, 4, 0)), not S.ui.safeGlide, function()
+            local spotKey = S.fish.locationMode
+            local chosenSpot = WATER_SPOTS[spotKey]
+            local waterPos = nil
+
+            -- If user picked a specific spot (e.g. Cloud Sea / Hearthvale Dock / Jade Lake), travel there first
+            if chosenSpot and (hrp.Position - chosenSpot.stand).Magnitude > 35 then
+                FS.status = "Traveling to " .. tostring(spotKey) .. "..."
+                moveToCFrame(CFrame.new(chosenSpot.stand), not S.ui.safeGlide, function()
                     return S.fish.enabled and not isGuardPaused()
                 end)
                 if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then return end
                 task.wait(0.25)
-                waterPos = findNearestWaterSurface(getHRP() and getHRP().Position or targetSpot, 64)
+                hrp = getHRP()
+                if not hrp then return end
+            end
+
+            if chosenSpot and chosenSpot.cast and (hrp.Position - chosenSpot.stand).Magnitude <= 35 then
+                waterPos = chosenSpot.cast
+            else
+                waterPos = findNearestWaterSurface(hrp.Position, 42)
+                if not waterPos then
+                    local fallback = WATER_SPOTS["Hearthvale Dock"]
+                    FS.status = "Traveling to Hearthvale Dock..."
+                    moveToCFrame(CFrame.new(fallback.stand), not S.ui.safeGlide, function()
+                        return S.fish.enabled and not isGuardPaused()
+                    end)
+                    if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then return end
+                    task.wait(0.25)
+                    hrp = getHRP()
+                    waterPos = fallback.cast or (hrp and findNearestWaterSurface(hrp.Position, 42))
+                end
             end
 
             if waterPos then
@@ -11394,7 +11666,7 @@ do
                     FS.isWaitingBite = true
                     FS.status = "Waiting for bite..."
                     -- Safety timeout reset if bite packet missed (scoped & tokenized to this cast only)
-                    local delayHandle = task.delay(14, function()
+                    local delayHandle = task.delay(18, function()
                         local curTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
                         if isAliveEpoch() and curTok == castTok and castSeq == myCast and FS.isWaitingBite then
                             FS.isWaitingBite = false
@@ -13920,6 +14192,9 @@ do
             if ClientCtx.Library and type(ClientCtx.Library.Unload) == "function" then
                 ClientCtx.Library:Unload()
             end
+            if ClientCtx.Library and ClientCtx.Library.ScreenGui then
+                pcall(function() ClientCtx.Library.ScreenGui:Destroy() end)
+            end
         end)
 
         -- Phase 6: Verify baseline & write LastUnloadReport
@@ -14169,7 +14444,7 @@ do
 end
 
 -- ============================================================================
--- FLUFFY — 10 UI BUILDER (SAVEMANAGER & STATUS)
+-- FLUFFY — 10 UI BUILDER (CLEAN LAYOUT, CUSTOMIZABLE CONTROLS & SAVEMANAGER)
 -- ============================================================================
 do
     _G.__ClientPreUIId = type(getthreadidentity) == "function" and getthreadidentity() or -1
@@ -14191,7 +14466,7 @@ do
     local getEquippedToolInfo = ClientCtx.getEquippedToolInfo
     local notify      = ClientCtx.notify
 
-    -- Track screen FPS smoothly for footer readout
+    -- Smooth FPS tracker for footer readout
     local curFps = 60
     if ClientCtx.UIFpsConnection then ClientCtx.UIFpsConnection:Disconnect() end
     ClientCtx.UIFpsConnection = ClientCtx.regConn(RunService.RenderStepped:Connect(function(dt)
@@ -14215,8 +14490,8 @@ do
         Badge                  = "v" .. S.version,
         FooterLeft             = "RightShift · Menu    Ctrl+K · Search",
         FooterRight            = "v" .. S.version,
-        Size                   = UDim2.fromOffset(735, 485),
-        SideTabsWidth          = 155,
+        Size                   = UDim2.fromOffset(760, 505),
+        SideTabsWidth          = 152,
         Center                 = true,
         AutoShow               = true,
         CornerRadius           = 10,
@@ -14229,9 +14504,6 @@ do
     applyTheme(S.ui.theme)
     if type(ClientCtx.styleBrandLogoImages) == "function" then
         ClientCtx.styleBrandLogoImages(brandLogo)
-    end
-    if not brandLogo and ClientCtx.Branding then
-        notify("Logo", "Logo failed to load: " .. tostring(ClientCtx.Branding.state), 5)
     end
 
     if Library.ScreenGui then
@@ -14282,26 +14554,26 @@ do
         end
     end
 
-    -- Translate old toggle profiles into compact dropdowns. New-format values win.
+    -- Legacy config migration so existing saved profiles stay compatible
     local legacyIds = {
-        FarmOptions = { "FarmBossRoute" },
-        FarmActions = { "AutoAttackM1", "AutoHeavy", "AutoSkills", "AutoWeaponArt", "AutoRaceSkill", "AutoSpirit" },
-        ParryAssists = { "ParryFaceAttacker", "ParryHitboxCheck", "AutoClash", "AutoQte" },
-        ParryTargets = { "ParryIgnoreMobs", "ParryIgnorePlrs" },
-        RecorderOptions = { "ParryLearnHits", "ParryLogHud", "ParryVerbose" },
-        LockAssists = { "LockCamLock", "LockFaceTarget", "LockSkillAim" },
-        LockFilters = { "LockLOS", "LockIgnFriends", "LockIgnGuild" },
-        LockOverlays = { "LockHighlight", "LockReticle", "LockTracer", "LockFovCircle", "LockBanner" },
-        GuildTasks = { "AutoGuildBoard", "AutoBossBounty" },
-        HarvestTargets = { "GatherHerbs", "GatherChests", "GatherRelics" },
-        GatherTravel = { "GatherGlide", "GatherStealth" },
-        EspTargets = { "EspPlayers", "EspFarPlrs", "EspMobs", "EspBosses", "EspChests", "EspResources", "EspNPCs" },
-        EspDetails = { "EspBoxes", "EspNames", "EspHP", "EspDist", "EspTracers", "EspChams" },
-        WorldOverlays = { "BossNotifier", "RadarHud" },
-        CameraOptions = { "FullBright", "NoShake", "FovEnabled", "InfZoom" },
+        FarmOptions       = { "FarmBossRoute" },
+        FarmActions       = { "AutoAttackM1", "AutoHeavy", "AutoSkills", "AutoWeaponArt", "AutoRaceSkill", "AutoSpirit" },
+        ParryAssists      = { "ParryFaceAttacker", "ParryHitboxCheck", "AutoClash", "AutoQte" },
+        ParryTargets      = { "ParryIgnoreMobs", "ParryIgnorePlrs" },
+        RecorderOptions   = { "ParryLearnHits", "ParryLogHud", "ParryVerbose" },
+        LockAssists       = { "LockCamLock", "LockFaceTarget", "LockSkillAim" },
+        LockFilters       = { "LockLOS", "LockIgnFriends", "LockIgnGuild" },
+        LockOverlays      = { "LockHighlight", "LockReticle", "LockTracer", "LockFovCircle", "LockBanner" },
+        GuildTasks        = { "AutoGuildBoard", "AutoBossBounty" },
+        HarvestTargets    = { "GatherHerbs", "GatherChests", "GatherRelics" },
+        GatherTravel      = { "GatherGlide", "GatherStealth" },
+        EspTargets        = { "EspPlayers", "EspFarPlrs", "EspMobs", "EspBosses", "EspChests", "EspResources", "EspNPCs" },
+        EspDetails        = { "EspBoxes", "EspNames", "EspHP", "EspDist", "EspTracers", "EspChams" },
+        WorldOverlays     = { "BossNotifier", "RadarHud" },
+        CameraOptions     = { "FullBright", "NoShake", "FovEnabled", "InfZoom" },
         MovementOverrides = { "WsEnabled", "JhEnabled" },
-        MovementExtras = { "Noclip", "InfStam", "NoDashCd", "InstPrompt", "ClickTp", "TpDeath" },
-        PlayerProtection = { "NoFallDmg", "AntiAfk" },
+        MovementExtras    = { "Noclip", "InfStam", "NoDashCd", "InstPrompt", "ClickTp", "TpDeath" },
+        PlayerProtection  = { "NoFallDmg", "AntiAfk" },
     }
     local legacyBindings = {}
     local function migrateCompactConfig(decoded)
@@ -14314,7 +14586,10 @@ do
                 local selected = merged[binding.id]
                 if not selected then
                     selected = {}
-                    for label, active in pairs(Library.Options[binding.id].Value) do selected[label] = active end
+                    local opt = Library.Options and Library.Options[binding.id]
+                    if opt and type(opt.Value) == "table" then
+                        for label, active in pairs(opt.Value) do selected[label] = active end
+                    end
                     merged[binding.id] = selected
                 end
                 local active = object.value == true
@@ -14330,9 +14605,8 @@ do
         end
         return decoded
     end
-    -- END COMPACT CONFIG MIGRATION
 
-    -- Compact multi-selects. ClientUI expects an array for Default, a map for Value.
+    -- Compact multi-select helper (ClientUI expects array Default, map Value)
     local function bindFlags(box, id, text, state, entries, tooltip)
         local values, defaults = {}, {}
         for _, entry in ipairs(entries) do
@@ -14369,23 +14643,28 @@ do
         return bindFlags(box, id, text, tbl[key], entries, tooltip)
     end
 
-    -- Categories matching Four Blues sleek organization
+    -- Shared option lists
+    local zoneNames = {}
+    for _, z in ipairs(ELD.ZONES) do table.insert(zoneNames, z.name) end
+    local bossNameList = {}
+    for _, b in ipairs(ELD.BOSSES) do table.insert(bossNameList, b.name) end
+
+    -- Categories
     local catCombat   = Window:AddCategory("Combat")
     local catWorld    = Window:AddCategory("World")
     local catPlayer   = Window:AddCategory("Player")
     local catSettings = Window:AddCategory("Settings")
 
     -- ========================================================================
-    -- TAB 1: ACTION LOOP
+    -- 1. COMBAT -> FARM
     -- ========================================================================
-    local tabFarm = catCombat:AddTab("Farm", "sword", "Targets & attacks")
-    local gbFarmMain   = tabFarm:AddLeftGroupbox("Farm")
-    local gbFarmAction = tabFarm:AddRightGroupbox("Attacks")
-    local gbBowBurst   = tabFarm:AddRightGroupbox("Bow & Burst")
+    local tabFarm      = catCombat:AddTab("Farm", "sword", "Targets & rotation")
+    local gbFarmMain   = tabFarm:AddLeftGroupbox("Targeting")
+    local gbFarmAction = tabFarm:AddRightGroupbox("Combat Rotation")
 
     local tgFarm = gbFarmMain:AddToggle("FarmEnabled", {
         Text = "Auto Farm", Default = S.farm.enabled,
-        Tooltip = "Farms mobs or bosses using selected mode & position",
+        Tooltip = "Farms selected targets with automated positioning and attacks",
         Callback = function(v)
             S.farm.enabled = v
             if v then ClientCtx.resetCombatMovement() end
@@ -14396,198 +14675,236 @@ do
         end,
     })
     ClientCtx.Toggles.FarmEnabled = tgFarm
+    tgFarm:AddKeyPicker("FarmKey", { Default = "None", Mode = "Toggle", Text = "Auto Farm", Callback = function(v) tgFarm:SetValue(v) end })
 
     local ddFarmMode = gbFarmMain:AddDropdown("FarmMode", {
-        Text = "Target",
-        Default = S.farm.mode,
+        Text = "Target Mode", Default = S.farm.mode,
         Values = { "Nearest Mob", "Specific Mob", "Selected Zone", "Bosses Only", "Guild Hunt / Bounty" },
-        Tooltip = "Choose which enemies Auto Farm targets and patrols for",
         Callback = function(v) S.farm.mode = v end,
     })
 
     local depSpecific = gbFarmMain:AddDependencyBox()
     depSpecific:SetupDependencies({ { ddFarmMode, "Specific Mob" } })
     depSpecific:AddDropdown("FarmSpecificMob", {
-        Text = "Specific Mob",
-        Default = S.farm.specificMob,
-        Values = ELD.MOB_NAMES,
-        Searchable = true,
+        Text = "Mob", Default = S.farm.specificMob, Values = ELD.MOB_NAMES, Searchable = true,
         Callback = function(v) S.farm.specificMob = v end,
     })
 
-    local zoneNames = {}
-    for _, z in ipairs(ELD.ZONES) do table.insert(zoneNames, z.name) end
     local depZone = gbFarmMain:AddDependencyBox()
     depZone:SetupDependencies({ { ddFarmMode, "Selected Zone" } })
     depZone:AddDropdown("FarmSelectedZone", {
-        Text = "Zone",
-        Default = S.farm.selectedZone,
-        Values = zoneNames,
+        Text = "Zone", Default = S.farm.selectedZone, Values = zoneNames,
         Callback = function(v) S.farm.selectedZone = v end,
     })
 
-    local bossNameList = {}
-    for _, b in ipairs(ELD.BOSSES) do table.insert(bossNameList, b.name) end
     local depBoss = gbFarmMain:AddDependencyBox()
     depBoss:SetupDependencies({ { ddFarmMode, "Bosses Only" } })
-    bindMulti(depBoss, "FarmBossTargets", "Bosses", S.farm, "bossTargets", bossNameList, "Select bosses for Bosses Only (empty = all) and Boss route")
+    bindMulti(depBoss, "FarmBossTargets", "Boss Filter", S.farm, "bossTargets", bossNameList, "Empty = all bosses")
 
     gbFarmMain:AddDropdown("FarmPosMode", {
-        Text = "Position",
-        Default = S.farm.posMode,
+        Text = "Position", Default = S.farm.posMode,
         Values = { "Behind", "Above", "Below", "Stand Front" },
-        Tooltip = "Stand position relative to target (Grounded mode projects Above/Below to Behind)",
+        Tooltip = "Attachment offset around target (Grounded mode projects Above/Below to Behind)",
         Callback = function(v) S.farm.posMode = v end,
     })
     gbFarmMain:AddSlider("FarmDist", {
-        Text = "Distance", Default = S.farm.dist, Min = 2, Max = 30, Rounding = 1, Suffix = " studs",
-        Tooltip = "Standoff distance from target (overridden to 42+ studs when Bow Long Shot is active)",
+        Text = "Distance", Default = S.farm.dist, Min = 2, Max = 45, Rounding = 1, Suffix = " st",
+        Tooltip = "Standoff distance (Bow Long Shot overrides to 42+ st when holding a bow)",
         Callback = function(v) S.farm.dist = v end,
     })
-
     bindFlags(gbFarmMain, "FarmOptions", "Options", S.farm, {
-        { "Boss route", "bossRoute" },
-        { "Auto equip", "autoEquip" },
-        { "Bow auto-aim", "bowAutoAim" },
-    }, "Boss route cycles spawns; Auto equip holds your weapon; Bow auto-aim leads Bow/Staff/Gun shots")
+        { "Boss route",          "bossRoute" },
+        { "Auto equip",          "autoEquip" },
+        { "Bow auto-aim",        "bowAutoAim" },
+        { "Auto unleash spider", "autoSpiderUnleash" },
+    }, "Cycle boss spawns, keep weapon equipped, lead ranged aim, auto break free from Spider web")
+    local lblFarmStatus = gbFarmMain:AddLabel("Target: Idle", true)
 
-    local lblFarmStatus = gbFarmMain:AddLabel("Idle", true)
+    bindFlags(gbFarmAction, "FarmActions", "Skills & Attacks", S.farm, {
+        { "Primary",    "autoAttack" },
+        { "Heavy",      "autoHeavy" },
+        { "Skills",     "autoSkills" },
+        { "Weapon art", "autoWeaponArt" },
+        { "Race skill", "autoRaceSkill" },
+        { "Spirit",     "autoSpirit" },
+    }, "Cooldown-aware rotation")
 
-    -- Combat Rotation Right Box
-    bindFlags(gbFarmAction, "FarmActions", "Attacks", S.farm, { { "Primary", "autoAttack" }, { "Heavy", "autoHeavy" }, { "Skills", "autoSkills" }, { "Weapon art", "autoWeaponArt" }, { "Race skill", "autoRaceSkill" }, { "Spirit", "autoSpirit" } }, "Cooldown-aware combat rotation (skips on-CD skills, gates Weapon Art by Fury, cycles Spirit moves)")
     local tgFastM1 = gbFarmAction:AddToggle("FastM1", {
         Text = "Fast M1", Default = S.farm.fastM1,
-        Tooltip = "Pulses melee/bow/staff attacks rapidly even manually",
+        Tooltip = "Rapid M1 pulse (works manually even when Auto Farm is off)",
         Callback = function(v)
             S.farm.fastM1 = v
             if v then ClientCtx.resetCombatMovement() end
         end,
     })
-    tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
+    tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", Callback = function(v) tgFastM1:SetValue(v) end })
+
+    gbFarmAction:AddDivider()
+    gbFarmAction:AddSlider("BowChargeSec", {
+        Text = "Bow Charge", Default = S.farm.bowChargeSec, Min = 0.45, Max = 1.50, Rounding = 2, Suffix = "s",
+        Tooltip = "1.40s recommended for max charge damage",
+        Callback = function(v) S.farm.bowChargeSec = v end,
+    })
+    gbFarmAction:AddToggle("BowLongShot", {
+        Text = "Bow Long Shot (42+ st)", Default = S.farm.bowLongShot,
+        Tooltip = "Maintains 42+ studs when using a bow for Long Shot passive",
+        Callback = function(v) S.farm.bowLongShot = v end,
+    })
+
+    gbFarmAction:AddDivider()
     local tgInstaKill = gbFarmAction:AddToggle("AutoInstaKill", {
         Text = "Auto Insta Kill", Default = S.farm.instaKill,
-        Tooltip = "Waits for an observed knock/stun then recovery. One selected target; early-rise timing. Already-zero HP is skipped; retries only if HP becomes positive again. No global NPC wipe; credit unverified.",
+        Tooltip = "Triggers on observed knock/stun recovery for current target",
         Callback = function(v)
             S.farm.instaKill = v
             if not v and type(ClientCtx.resetInstaKillRecovery) == "function" then ClientCtx.resetInstaKillRecovery() end
         end,
     })
     ClientCtx.Toggles.AutoInstaKill = tgInstaKill
-    gbFarmAction:AddSlider("InstaKillRange", {
-        Text = "Insta kill range", Default = S.farm.instaKillRange, Min = 20, Max = 500, Rounding = 0, Suffix = " studs",
+    local depIK = gbFarmAction:AddDependencyBox()
+    depIK:SetupDependencies({ { tgInstaKill, true } })
+    depIK:AddSlider("InstaKillRange", {
+        Text = "Range", Default = S.farm.instaKillRange, Min = 20, Max = 500, Rounding = 0, Suffix = " st",
         Callback = function(v) S.farm.instaKillRange = v end,
     })
-    local lblInstaKillStatus = gbFarmAction:AddLabel("IK: Off", true)
-    gbFarmAction:AddButton({ Text = "Copy insta-kill log", Func = function()
-        local report = ClientCtx.getInstaKillReport()
-        if type(setclipboard) == "function" then
-            setclipboard(HttpService:JSONEncode(report))
-            notify("Insta kill log", "Copied attempts/evidence; reward changes are not kill attribution", 5)
-        else
-            notify("Insta kill log", "Clipboard unavailable; report accessible through getInstaKillReport()", 5)
-        end
-    end })
-    -- Bow & Burst Box
-    gbBowBurst:AddSlider("BowChargeSec", {
-        Text = "Bow charge", Default = S.farm.bowChargeSec, Min = 0.45, Max = 1.50, Rounding = 2, Suffix = "s",
-        Tooltip = "Hold duration before firing (1.40s recommended for max charge damage)",
-        Callback = function(v) S.farm.bowChargeSec = v end,
-    })
-    gbBowBurst:AddToggle("BowLongShot", {
-        Text = "Long Shot (42m)", Default = S.farm.bowLongShot,
-        Tooltip = "Keeps 42+ studs when using a bow for +15% Archer Long Shot passive damage",
-        Callback = function(v) S.farm.bowLongShot = v end,
-    })
+    local lblInstaKillStatus = depIK:AddLabel("IK: Idle", true)
+
     -- ========================================================================
-    -- TAB 2: TIMING & LOGS
+    -- 2. COMBAT -> PARRY
     -- ========================================================================
-    local tabParry = catCombat:AddTab("Parry", "shield", "Defense & recording")
-    local gbParryCore   = tabParry:AddLeftGroupbox("Defense")
+    local tabParry     = catCombat:AddTab("Parry", "shield", "Defense & timing")
+    local gbParryCore  = tabParry:AddLeftGroupbox("Defense")
+    local gbParryTune  = tabParry:AddRightGroupbox("Timing & Diagnostics")
 
     local tgParry = gbParryCore:AddToggle("ParryEnabled", {
         Text = "Auto Parry", Default = S.parry.enabled,
-        Tooltip = "Automatically blocks, parries, or dodges incoming attacks",
+        Tooltip = "Automatically blocks, parries, or dodges incoming threats",
         Callback = function(v) S.parry.enabled = v end,
     })
     tgParry:AddKeyPicker("ParryKey", { Default = "None", Mode = "Toggle", Text = "Auto Parry", Callback = function(v) tgParry:SetValue(v) end })
 
-    gbParryCore:AddToggle("ParryVisualizer", {
-        Text = "View Hitbox", Default = S.parry.visualizer,
-        Tooltip = "Renders 3D attack hitboxes in real time (Red = inside, Green = safe)",
-        Callback = function(v)
-            S.parry.visualizer = v
-            if not v and PE and type(PE.clearHitboxViz) == "function" then
-                PE.clearHitboxViz()
-            end
-        end,
-    })
     gbParryCore:AddDropdown("ParryMode", {
         Text = "Style", Default = S.parry.mode,
         Values = { "Block & Perfect", "Block Then Dodge", "Smart (Cue+Evade)", "Dodge Only" },
-        Tooltip = "Block & Perfect blocks parriables; Block Then Dodge falls back to Dash if guard busy/unblockable; Smart (Cue+Evade) evades heavy/guard-break cues",
         Callback = function(v) S.parry.mode = v end,
     })
-    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, { { "Face attacker", "faceAttacker" }, { "Hitbox check", "hitboxCheck" }, { "Auto clash", "autoClash" }, { "Auto QTE", "autoQte" } }, "Combat defense assists: auto-face, 3D hitbox filter, Power Clash mash, QTE solve")
-    bindFlags(gbParryCore, "ParryTargets", "Targets", S.parry, { { "Mobs", "ignoreMobs", true }, { "Players", "ignorePlayers", true } }, "Select which attacker types trigger Auto Parry")
-    local gbRecorder = tabParry:AddRightGroupbox("Recorder")
-    gbRecorder:AddToggle("ParryRecording", {Text="Record", Default=S.parry.recording, Tooltip="Opt-in telemetry recorder for timing diagnostics (off by default for best FPS)", Callback=function(v) S.parry.recording=v end})
-    bindFlags(gbRecorder, "RecorderOptions", "Options", S.parry, { { "Learn from hits", "learnFromHits" }, { "Show HUD", "logHud" }, { "Verbose logs", "verboseLog" } })
-    gbRecorder:AddButton({Text="Clear recording",Func=function() table.clear(PE.records); PE.recordSeq=0 end})
-    local lblRecorder=gbRecorder:AddLabel("Recorder starting",true)
+    gbParryCore:AddToggle("ParryVisualizer", {
+        Text = "3D Hitbox Visualizer", Default = S.parry.visualizer,
+        Tooltip = "Draws live attack hitboxes (Red = inside, Green = safe)",
+        Callback = function(v)
+            S.parry.visualizer = v
+            if not v and PE and type(PE.clearHitboxViz) == "function" then PE.clearHitboxViz() end
+        end,
+    })
+    bindFlags(gbParryCore, "ParryAssists", "Assists", S.parry, {
+        { "Face attacker", "faceAttacker" },
+        { "Hitbox check",  "hitboxCheck" },
+        { "Auto clash",    "autoClash" },
+        { "Auto QTE",      "autoQte" },
+    })
+    bindFlags(gbParryCore, "ParryTargets", "Defend Against", S.parry, {
+        { "Mobs",    "ignoreMobs",    true },
+        { "Players", "ignorePlayers", true },
+    })
     local lblParryStats = gbParryCore:AddLabel("No defenses yet", true)
 
-    gbRecorder:AddButton({ Text = "Export recording", Func = function()
+    gbParryTune:AddSlider("ParryRange", {
+        Text = "Detect Range", Default = S.parry.range, Min = 12, Max = 65, Rounding = 0, Suffix = " st",
+        Callback = function(v) S.parry.range = v end,
+    })
+    gbParryTune:AddSlider("ParryLeadMs", {
+        Text = "Lead Time", Default = S.parry.leadMs, Min = 0, Max = 160, Rounding = 0, Suffix = " ms",
+        Tooltip = "How early before impact to raise guard",
+        Callback = function(v) S.parry.leadMs = v end,
+    })
+    gbParryTune:AddSlider("ParryHoldMs", {
+        Text = "Guard Hold", Default = S.parry.holdMs, Min = 80, Max = 420, Rounding = 0, Suffix = " ms",
+        Callback = function(v) S.parry.holdMs = v end,
+    })
+    gbParryTune:AddSlider("ParryHitboxPad", {
+        Text = "Hitbox Padding", Default = S.parry.hitboxPadding, Min = 0, Max = 4, Rounding = 1, Suffix = " st",
+        Callback = function(v) S.parry.hitboxPadding = v end,
+    })
+    gbParryTune:AddDivider()
+    local tgRec = gbParryTune:AddToggle("ParryRecording", {
+        Text = "Timing Recorder", Default = S.parry.recording,
+        Tooltip = "Opt-in combat telemetry recorder (keep off for max FPS)",
+        Callback = function(v) S.parry.recording = v end,
+    })
+    local depRec = gbParryTune:AddDependencyBox()
+    depRec:SetupDependencies({ { tgRec, true } })
+    bindFlags(depRec, "RecorderOptions", "Recorder", S.parry, {
+        { "Learn from hits", "learnFromHits" },
+        { "Show HUD",        "logHud" },
+        { "Verbose logs",    "verboseLog" },
+    })
+    local lblRecorder = depRec:AddLabel("Recorder idle", true)
+    depRec:AddButton({ Text = "Export JSON", Func = function()
         local ok = PE.saveLogsToFile()
         if type(setclipboard) == "function" then pcall(setclipboard, PE.exportLogsJSON()) end
-        notify("Recording", ok and "Saved; clipboard copy attempted." or "File save unavailable; clipboard copy attempted.", 3)
+        notify("Recording", ok and "Saved & copied to clipboard." or "Copied to clipboard.", 3)
     end })
-    gbRecorder:AddButton({ Text = "Reset samples", DoubleClick = true, Func = function() PE.resetCalibrations() end })
+    depRec:AddButton({ Text = "Clear / Reset", DoubleClick = true, Func = function()
+        table.clear(PE.records); PE.recordSeq = 0; PE.resetCalibrations()
+    end })
 
     -- ========================================================================
-    -- TAB 3: LOCK-ON (COMBAT -> LOCK-ON)
+    -- 3. COMBAT -> LOCK-ON
     -- ========================================================================
-    local tabLock = catCombat:AddTab("Lock-On", "crosshair", "Aim & tracking")
+    local tabLock    = catCombat:AddTab("Lock-On", "crosshair", "Aim & tracking")
     local gbLockCore = tabLock:AddLeftGroupbox("Targeting")
-    local gbLockVis  = tabLock:AddRightGroupbox("Display & filters")
+    local gbLockVis  = tabLock:AddRightGroupbox("Filters & Overlay")
 
     local tgLock = gbLockCore:AddToggle("LockEnabled", {
         Text = "Lock-On", Default = S.lockon.enabled,
-        Tooltip = "Locks camera, facing, and ranged/skill aim onto a selected enemy",
+        Tooltip = "Tracks selected enemy for camera, facing, and skill/bow aim",
         Callback = function(v)
             S.lockon.enabled = v
             if not v and ClientCtx.LockState then ClientCtx.LockState.target = nil end
         end,
     })
     ClientCtx.Toggles.LockEnabled = tgLock
-    tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On Toggle", Callback = function() ClientCtx.toggleLockOnTarget() end })
+    tgLock:AddKeyPicker("LockKey", { Default = "None", Mode = "Toggle", Text = "Lock-On", Callback = function() ClientCtx.toggleLockOnTarget() end })
 
     bindFlags(gbLockCore, "LockAssists", "Assists", S.lockon, {
-        { "Camera lock", "camLock" },
-        { "Face target", "faceTarget" },
-        { "Skill aim", "skillAim" },
+        { "Camera lock",      "camLock" },
+        { "Face target",      "faceTarget" },
+        { "Skill aim",        "skillAim" },
         { "Velocity predict", "predict" },
-    }, "Camera tracking (dt-smoothed), character facing, skill/bow aim redirect, and target velocity lead")
-    gbLockCore:AddDropdown("LockPool",     { Text = "Targets", Default = S.lockon.pool, Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Tooltip = "Filter which entities can be locked", Callback = function(v) S.lockon.pool = v end })
-    gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Tooltip = "Target acquisition priority when locking on", Callback = function(v) S.lockon.priority = v end })
-    gbLockCore:AddDropdown("LockAimPart",  { Text = "Aim part", Default = S.lockon.aimPart, Values = { "HumanoidRootPart", "Head", "Torso" }, Tooltip = "Body part aimed at by camera & projectiles", Callback = function(v) S.lockon.aimPart = v end })
-    gbLockCore:AddSlider("LockMaxDist",    { Text = "Range", Default = S.lockon.maxDist, Min = 40, Max = 800, Rounding = 0, Suffix = " studs", Tooltip = "Maximum lock acquisition and hold distance", Callback = function(v) S.lockon.maxDist = v end })
-    gbLockCore:AddSlider("LockFovRadius",  { Text = "FOV radius", Default = S.lockon.fovRadius, Min = 40, Max = 600, Rounding = 0, Suffix = " px", Tooltip = "Cursor cone radius in pixels (used when Priority = Cursor)", Callback = function(v) S.lockon.fovRadius = v end })
+    })
+    gbLockCore:AddDropdown("LockPool",     { Text = "Targets",  Default = S.lockon.pool,     Values = { "Mobs & Players", "Mobs Only", "Players Only", "Bosses Only" }, Callback = function(v) S.lockon.pool = v end })
+    gbLockCore:AddDropdown("LockPriority", { Text = "Priority", Default = S.lockon.priority, Values = { "Cursor", "Distance", "Lowest HP" }, Callback = function(v) S.lockon.priority = v end })
+    gbLockCore:AddDropdown("LockAimPart",  { Text = "Aim Part", Default = S.lockon.aimPart,  Values = { "HumanoidRootPart", "Head", "Torso" }, Callback = function(v) S.lockon.aimPart = v end })
     local lblLockStatus = gbLockCore:AddLabel("Lock-On: Idle", true)
 
-    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, { { "Line of sight", "losCheck" }, { "Ignore friends", "ignoreFriends" }, { "Ignore guild", "ignoreGuild" }, { "Ignore party", "ignoreParty" } }, "Skip obstructed targets, Roblox friends, guild, or party/war teammates")
-    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, { { "Highlight", "showHighlight" }, { "Reticle", "showReticle" }, { "Tracer", "showTracer" }, { "FOV circle", "showFov" }, { "HP banner", "showBanner" } }, "Visual indicators for the currently locked target")
+    gbLockVis:AddSlider("LockMaxDist",   { Text = "Max Range",  Default = S.lockon.maxDist,   Min = 40,   Max = 800, Rounding = 0, Suffix = " st", Callback = function(v) S.lockon.maxDist = v end })
+    gbLockVis:AddSlider("LockFovRadius", { Text = "FOV Radius", Default = S.lockon.fovRadius, Min = 40,   Max = 600, Rounding = 0, Suffix = " px", Callback = function(v) S.lockon.fovRadius = v end })
+    gbLockVis:AddSlider("LockSmooth",    { Text = "Smoothness", Default = S.lockon.smooth,    Min = 0.08, Max = 1.0, Rounding = 2, Tooltip = "Lower = smoother camera, 1.0 = instant snap", Callback = function(v) S.lockon.smooth = v end })
+    gbLockVis:AddDivider()
+    bindFlags(gbLockVis, "LockFilters", "Filters", S.lockon, {
+        { "Line of sight",  "losCheck" },
+        { "Ignore friends", "ignoreFriends" },
+        { "Ignore guild",   "ignoreGuild" },
+        { "Ignore party",   "ignoreParty" },
+    })
+    bindFlags(gbLockVis, "LockOverlays", "Overlay", S.lockon, {
+        { "Highlight",  "showHighlight" },
+        { "Reticle",    "showReticle" },
+        { "Tracer",     "showTracer" },
+        { "FOV circle", "showFov" },
+        { "HP banner",  "showBanner" },
+    })
 
     -- ========================================================================
-    -- TAB 4: QUESTS & STORY PROGRESSION (WORLD -> QUESTS)
+    -- 4. WORLD -> QUESTS
     -- ========================================================================
-    local tabQuests = catWorld:AddTab("Quests", "scroll", "Story & guild")
-    local gbStory = tabQuests:AddLeftGroupbox("Story")
-    local gbGuild = tabQuests:AddLeftGroupbox("Guild")
-    local gbProg  = tabQuests:AddRightGroupbox("Progression")
+    local tabQuests = catWorld:AddTab("Quests", "scroll", "Story, guild & stats")
+    local gbStory   = tabQuests:AddLeftGroupbox("Auto Quest")
+    local gbGuild   = tabQuests:AddRightGroupbox("Guild & Progression")
 
-    gbStory:AddToggle("AutoStoryQuest", {
+    local tgQuest = gbStory:AddToggle("AutoStoryQuest", {
         Text = "Auto Quest", Default = S.quests.autoStoryQuest,
-        Tooltip = "Runs quest objectives, combat and turn-in.",
+        Tooltip = "Runs quest objectives, combat, and turn-ins automatically",
         Callback = function(v)
             S.quests.autoStoryQuest = v
             if v then ClientCtx.resetCombatMovement() end
@@ -14597,34 +14914,45 @@ do
             end
         end,
     })
+    tgQuest:AddKeyPicker("QuestKey", { Default = "None", Mode = "Toggle", Text = "Auto Quest", Callback = function(v) tgQuest:SetValue(v) end })
+
     gbStory:AddDropdown("StoryMode", {
         Text = "Flow", Default = S.quests.storyMode,
         Values = { "Everything", "Story & Side Quests", "Tutorial Only", "Guild Hunts Only" },
         Callback = function(v) S.quests.storyMode = v end,
     })
-    gbStory:AddToggle("FallbackGuild", {
-        Text = "Guild Hunts While Level-Gated",
-        Default = S.quests.fallbackGuildLvl,
-        Callback = function(v) S.quests.fallbackGuildLvl = v end,
-    })
+    bindFlags(gbStory, "QuestSteps", "Automation", S.quests, {
+        { "Auto accept",   "autoAcceptQuests" },
+        { "Auto turn-in",  "autoTurnIn" },
+        { "Quest spots",   "autoInteractSpots" },
+        { "Mini events",   "autoMiniEvents" },
+        { "Guild fallback","fallbackGuildLvl" },
+    }, "Control which quest phases run automatically")
+    local lblStoryStatus = gbStory:AddLabel("Quest: Idle", true)
 
+    gbStory:AddDivider()
     local storyOpts = ClientCtx.getStoryQuestOptions()
     if #storyOpts == 0 then storyOpts = { "01. [Lv.1] SlimeI (SlimeI)" } end
     local selStoryOpt = storyOpts[1]
     gbStory:AddDropdown("SelectStoryQuest", {
-        Text = "Quest", Default = selStoryOpt, Values = storyOpts, Searchable = true,
+        Text = "Manual Quest", Default = selStoryOpt, Values = storyOpts, Searchable = true,
         Callback = function(v) selStoryOpt = v end,
     })
-    gbStory:AddButton({ Text = "Accept quest", Func = function() task.spawn(ClientCtx.acceptSpecificStoryQuest, selStoryOpt) end })
-    gbStory:AddButton({ Text = "Advance tutorial", Func = function() task.spawn(ClientCtx.completeTutorialStepNow) end })
-    local lblStoryStatus = gbStory:AddLabel("Story: Idle | Done: 0/27", true)
+    gbStory:AddButton({ Text = "Accept Selected", Func = function() task.spawn(ClientCtx.acceptSpecificStoryQuest, selStoryOpt) end })
 
-    bindFlags(gbGuild, "GuildTasks", "Tasks", S.quests, { { "Hunts", "autoGuildBoard" }, { "Bounties", "autoBossBounty" } })
-    gbGuild:AddDropdown("PreferHuntType",{ Text = "Hunts", Default = S.quests.preferHuntType, Values = { "All Available", "Non-Boss Only", "Boss Only" }, Callback = function(v) S.quests.preferHuntType = v end })
+    bindFlags(gbGuild, "GuildTasks", "Guild Board", S.quests, {
+        { "Hunts",    "autoGuildBoard" },
+        { "Bounties", "autoBossBounty" },
+    })
+    gbGuild:AddDropdown("PreferHuntType", {
+        Text = "Hunt Filter", Default = S.quests.preferHuntType,
+        Values = { "All Available", "Non-Boss Only", "Boss Only" },
+        Callback = function(v) S.quests.preferHuntType = v end,
+    })
     local huntOpts = type(ClientCtx.getGuildHuntOptions) == "function" and ClientCtx.getGuildHuntOptions() or { "Auto (Easiest)" }
     if #huntOpts == 0 then huntOpts = { "Auto (Easiest)" } end
     local ddHuntTarget = gbGuild:AddDropdown("PreferHuntTarget", {
-        Text = "Hunt quest", Default = S.quests.preferHuntTarget or "Auto (Easiest)", Values = huntOpts, Searchable = true,
+        Text = "Hunt Target", Default = S.quests.preferHuntTarget or "Auto (Easiest)", Values = huntOpts, Searchable = true,
         Callback = function(v) S.quests.preferHuntTarget = v or "Auto (Easiest)" end,
     })
     ClientCtx.onGuildHuntOptions = function(newOpts)
@@ -14632,19 +14960,26 @@ do
             ddHuntTarget:SetValues(newOpts)
         end
     end
-    gbGuild:AddButton({ Text = "Refresh hunts", Func = function()
+    gbGuild:AddButton({ Text = "Refresh Hunts", Func = function()
         local fresh = type(ClientCtx.getGuildHuntOptions) == "function" and ClientCtx.getGuildHuntOptions() or { "Auto (Easiest)" }
         if #fresh > 0 and ddHuntTarget then ddHuntTarget:SetValues(fresh) end
     end })
-    local lblQuestStatus = gbGuild:AddLabel("Guild: ? | Hunt: None | Bounty: None", true)
+    local lblQuestStatus = gbGuild:AddLabel("Guild: ? | Hunt: None", true)
 
-    gbProg:AddToggle("AutoStats", { Text = "Auto Stats", Default = S.prog.autoStats, Callback = function(v) S.prog.autoStats = v end })
-    gbProg:AddDropdown("StatPriority", { Text = "Build", Default = S.prog.statPriority, Values = { "Balanced", "Strength", "Stamina", "Intellect", "Agility", "Spirit" }, Callback = function(v) S.prog.statPriority = v end })
-    gbProg:AddDivider()
-    gbProg:AddToggle("AutoHealItem", { Text = "Auto Heal", Default = S.prog.autoHealItem, Callback = function(v) S.prog.autoHealItem = v end })
+    gbGuild:AddDivider()
+    local tgStats = gbGuild:AddToggle("AutoStats", { Text = "Auto Stats", Default = S.prog.autoStats, Callback = function(v) S.prog.autoStats = v end })
+    local depStats = gbGuild:AddDependencyBox()
+    depStats:SetupDependencies({ { tgStats, true } })
+    depStats:AddDropdown("StatPriority", { Text = "Build", Default = S.prog.statPriority, Values = { "Balanced", "Strength", "Stamina", "Intellect", "Agility", "Spirit" }, Callback = function(v) S.prog.statPriority = v end })
+    depStats:AddSlider("StatReserve",    { Text = "Keep Unspent", Default = S.prog.statReserve, Min = 0, Max = 50, Rounding = 0, Suffix = " SP", Callback = function(v) S.prog.statReserve = v end })
+
+    local tgHeal = gbGuild:AddToggle("AutoHealItem", { Text = "Auto Heal", Default = S.prog.autoHealItem, Callback = function(v) S.prog.autoHealItem = v end })
+    local depHeal = gbGuild:AddDependencyBox()
+    depHeal:SetupDependencies({ { tgHeal, true } })
+    depHeal:AddSlider("HealItemPct", { Text = "Heal Below", Default = S.prog.healItemPct, Min = 15, Max = 90, Rounding = 0, Suffix = "% HP", Callback = function(v) S.prog.healItemPct = v end })
 
     -- ========================================================================
-    -- TAB 5: GATHER & FISHING (WORLD -> GATHER)
+    -- 5. WORLD -> GATHER & FISH
     -- ========================================================================
     local function syncGatherToggle()
         S.gather.enabled = (S.gather.mineEnabled or S.gather.chopEnabled or S.gather.harvestEnabled) and true or false
@@ -14653,53 +14988,47 @@ do
         end
     end
 
-    local tabGather = catWorld:AddTab("Gather & Fish", "pickaxe", "Resources & fishing")
-    local gbMine    = tabGather:AddLeftGroupbox("Mining")
-    local gbChop    = tabGather:AddLeftGroupbox("Woodcutting")
-    local gbHarvest = tabGather:AddRightGroupbox("Harvest")
-    local gbFish    = tabGather:AddRightGroupbox("Fishing")
+    local tabGather  = catWorld:AddTab("Gather & Fish", "pickaxe", "Resources & fishing")
+    local gbGather   = tabGather:AddLeftGroupbox("Gathering")
+    local gbGathFilt = tabGather:AddRightGroupbox("Filters & Fishing")
 
-    gbMine:AddToggle("MineEnabled", {
-        Text = "Auto Mine", Default = S.gather.mineEnabled,
-        Callback = function(v)
-            S.gather.mineEnabled = v
-            syncGatherToggle()
-        end,
+    gbGather:AddToggle("MineEnabled",    { Text = "Auto Mine",    Default = S.gather.mineEnabled,    Callback = function(v) S.gather.mineEnabled = v; syncGatherToggle() end })
+    gbGather:AddToggle("ChopEnabled",    { Text = "Auto Chop",    Default = S.gather.chopEnabled,    Callback = function(v) S.gather.chopEnabled = v; syncGatherToggle() end })
+    gbGather:AddToggle("HarvestEnabled", { Text = "Auto Harvest", Default = S.gather.harvestEnabled, Callback = function(v) S.gather.harvestEnabled = v; syncGatherToggle() end })
+    bindFlags(gbGather, "HarvestTargets", "Harvest Items", S.gather, {
+        { "Herbs",          "herbs" },
+        { "Coin chests",    "coinChests" },
+        { "Relics & drops", "relicsDrops" },
     })
-    bindMulti(gbMine, "MineOres", "Ores", S.gather, "oreTargets", { "Rock", "Copper Ore", "Iron Ore", "Silver Ore", "Mithril Ore", "Eldrite Ore" }, "Leave empty to mine all ores")
-
-    gbChop:AddToggle("ChopEnabled", {
-        Text = "Auto Chop", Default = S.gather.chopEnabled,
-        Callback = function(v)
-            S.gather.chopEnabled = v
-            syncGatherToggle()
-        end,
+    bindFlags(gbGather, "GatherTravel", "Travel", S.gather, {
+        { "Smooth glide", "glideNodes" },
+        { "Underground",  "stealthUnder" },
     })
-    bindMulti(gbChop, "ChopTrees", "Trees", S.gather, "treeTargets", { "Oak", "Pine", "Elderwood", "Ancient" }, "Leave empty to chop all trees")
-
-    gbHarvest:AddToggle("HarvestEnabled", {
-        Text = "Auto Harvest", Default = S.gather.harvestEnabled,
-        Callback = function(v)
-            S.gather.harvestEnabled = v
-            syncGatherToggle()
-        end,
+    gbGather:AddSlider("GatherRange", {
+        Text = "Scan Range", Default = S.gather.scanRange, Min = 200, Max = 3000, Rounding = 0, Suffix = " st",
+        Callback = function(v) S.gather.scanRange = v end,
     })
-    bindFlags(gbHarvest, "HarvestTargets", "Collect", S.gather, { { "Herbs", "herbs" }, { "Coin chests", "coinChests" }, { "Relics & drops", "relicsDrops" } })
-    bindMulti(gbHarvest, "HarvestHerbs", "Herbs", S.gather, "herbTargets", { "Moss", "Cotton", "Vitalcap", "Honeycomb", "Pineroot", "Glowcap", "Emberthorn" }, "Leave empty to harvest all herbs")
-    bindFlags(gbHarvest, "GatherTravel", "Travel", S.gather, { { "Smooth glide", "glideNodes" }, { "Underground", "stealthUnder" } })
-    gbHarvest:AddButton({ Text = "Collect ready chests", Func = function() task.spawn(ClientCtx.collectAllReadyCoinChestsNow) end })
-    local lblGatherStatus = gbHarvest:AddLabel("Gather: Idle | Nodes: 0 | Chests: 0", true)
+    gbGather:AddButton({ Text = "Collect Ready Chests", Func = function() task.spawn(ClientCtx.collectAllReadyCoinChestsNow) end })
+    local lblGatherStatus = gbGather:AddLabel("Gather: Idle | Nodes: 0 | Chests: 0", true)
 
-    gbFish:AddToggle("AutoFish", { Text = "Auto Fish", Default = S.fish.enabled, Callback = function(v) S.fish.enabled = v end })
-    gbFish:AddDropdown("FishSpot", { Text = "Water spot", Default = S.fish.locationMode, Values = { "Nearest Water", "Hearthvale Dock", "Jade Lake" }, Callback = function(v) S.fish.locationMode = v end })
-    local lblFishStats = gbFish:AddLabel("Status: Idle | Catches: 0", true)
+    bindMulti(gbGathFilt, "MineOres",     "Ore Filter",  S.gather, "oreTargets",  { "Rock", "Copper Ore", "Iron Ore", "Silver Ore", "Mithril Ore", "Eldrite Ore" }, "Empty = all ores")
+    bindMulti(gbGathFilt, "ChopTrees",    "Tree Filter", S.gather, "treeTargets", { "Oak", "Pine", "Elderwood", "Ancient" }, "Empty = all trees")
+    bindMulti(gbGathFilt, "HarvestHerbs", "Herb Filter", S.gather, "herbTargets", { "Moss", "Cotton", "Vitalcap", "Honeycomb", "Pineroot", "Glowcap", "Emberthorn" }, "Empty = all herbs")
+    gbGathFilt:AddDivider()
+    gbGathFilt:AddToggle("AutoFish", { Text = "Auto Fish", Default = S.fish.enabled, Callback = function(v) S.fish.enabled = v end })
+    gbGathFilt:AddDropdown("FishSpot", {
+        Text = "Water Spot", Default = S.fish.locationMode,
+        Values = { "Nearest Water", "Hearthvale Dock", "Cloud Sea", "Jade Lake" },
+        Callback = function(v) S.fish.locationMode = v end,
+    })
+    local lblFishStats = gbGathFilt:AddLabel("Fish: Idle | Catches: 0", true)
 
     -- ========================================================================
-    -- TAB 6: TELEPORTS (WORLD -> TELEPORTS)
+    -- 6. WORLD -> TRAVEL & SERVER
     -- ========================================================================
-    local tabTP = catWorld:AddTab("Travel", "compass", "Destinations")
-    local gbTpLeft  = tabTP:AddLeftGroupbox("Destination")
-    local gbTpRight = tabTP:AddRightGroupbox("Movement")
+    local tabTP     = catWorld:AddTab("Travel", "compass", "Destinations & server")
+    local gbTpLeft  = tabTP:AddLeftGroupbox("Destinations")
+    local gbSrv     = tabTP:AddRightGroupbox("Server & Codes")
 
     local destinations = { Zone = zoneNames, Landmark = {}, Boss = bossNameList, Service = {}, NPC = ClientCtx.getNPCList() }
     for _, place in ipairs(ELD.PLACES) do table.insert(destinations.Landmark, place.name) end
@@ -14722,7 +15051,7 @@ do
         Text = "Destination", Default = travelDestination, Values = destinations.Zone, Searchable = true,
         Callback = function(value) travelDestination = value end,
     })
-    gbTpLeft:AddButton({ Text = "Travel", Func = function()
+    gbTpLeft:AddButton({ Text = "Travel Now", Func = function()
         if not travelDestination then return end
         task.spawn(travelKind == "NPC" and ClientCtx.teleportToNPC or ClientCtx.teleportToPlace, travelDestination)
     end })
@@ -14734,13 +15063,26 @@ do
         end
         notify("NPCs", ("%d nearby"):format(#destinations.NPC), 2.5)
     end })
-    gbTpRight:AddDropdown("TravelStyle", {
-        Text = "Travel style", Default = S.ui.safeGlide and "Glide" or "Direct", Values = { "Glide", "Direct" },
-        Callback = function(value) S.ui.safeGlide = value == "Glide" end,
-    })
-    gbTpRight:AddDropdown("MovementMode", {
-        Text = "Movement engine", Default = S.ui.groundedMovement and "Grounded" or "Fast Physics", Values = { "Fast Physics", "Grounded" },
-        Tooltip = "Fast Physics retains configured glide/fly speeds without position teleports. Grounded is optional walking, not a bypass.",
+
+    gbSrv:AddButton({ Text = "Server Hop", Func = function() ClientCtx.hopServer() end })
+    gbSrv:AddButton({ Text = "Rejoin",     Func = function() ClientCtx.rejoinServer() end })
+    gbSrv:AddDivider()
+    local customCode = "RELEASE"
+    gbSrv:AddInput("CodeInput", { Text = "Promo Code", Default = "RELEASE", Placeholder = "Enter code...", Finished = false, Callback = function(v) customCode = v end })
+    gbSrv:AddButton({ Text = "Redeem Code",       Func = function() ClientCtx.redeemCode(customCode) end })
+    gbSrv:AddButton({ Text = "Redeem All Known",  Func = function() task.spawn(ClientCtx.redeemAllKnownCodes) end })
+
+    -- ========================================================================
+    -- 7. PLAYER -> MOVEMENT & SAFETY
+    -- ========================================================================
+    local tabPlayer = catPlayer:AddTab("Movement", "user", "Travel, flight & safety")
+    local gbMove    = tabPlayer:AddLeftGroupbox("Movement & Transit")
+    local gbSafety  = tabPlayer:AddRightGroupbox("Safety & Guards")
+
+    gbMove:AddDropdown("MovementMode", {
+        Text = "Transit Engine", Default = S.ui.groundedMovement and "Grounded" or "Fast Physics",
+        Values = { "Fast Physics", "Grounded" },
+        Tooltip = "Fast Physics uses bounded velocity transit; Grounded uses native pathfinding",
         Callback = function(value)
             ClientCtx.cancelMove()
             S.ui.groundedMovement = value == "Grounded"
@@ -14749,85 +15091,111 @@ do
             if ClientCtx.updateMovementCallbackGuard then ClientCtx.updateMovementCallbackGuard() end
         end,
     })
-    gbTpRight:AddSlider("GlideSpeed", { Text = "Speed", Default = S.ui.glideSpeed, Min = 50, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
+    gbMove:AddDropdown("TravelStyle", {
+        Text = "Travel Style", Default = S.ui.safeGlide and "Glide" or "Direct",
+        Values = { "Glide", "Direct" },
+        Callback = function(value) S.ui.safeGlide = value == "Glide" end,
+    })
+    gbMove:AddSlider("GlideSpeed", { Text = "Transit Speed", Default = S.ui.glideSpeed, Min = 45, Max = 380, Rounding = 0, Suffix = " st/s", Callback = function(v) S.ui.glideSpeed = v end })
+
+    gbMove:AddDivider()
+    bindFlags(gbMove, "MovementOverrides", "Stat Overrides", S.player, {
+        { "Walk speed",  "wsEnabled" },
+        { "Jump height", "jhEnabled" },
+    })
+    gbMove:AddSlider("WsVal", { Text = "Walk Speed",  Default = S.player.walkSpeed,  Min = 16, Max = 140, Rounding = 0, Callback = function(v) S.player.walkSpeed = v end })
+    gbMove:AddSlider("JhVal", { Text = "Jump Height", Default = S.player.jumpHeight, Min = 7,  Max = 90,  Rounding = 0, Callback = function(v) S.player.jumpHeight = v end })
+
+    local tgFly = gbMove:AddToggle("FlyEnabled", { Text = "Fly", Default = S.player.flyEnabled, Callback = function(v) S.player.flyEnabled = v end })
+    tgFly:AddKeyPicker("FlyKey", { Default = "None", Mode = "Toggle", Text = "Fly", Callback = function(v) tgFly:SetValue(v) end })
+    local depFly = gbMove:AddDependencyBox()
+    depFly:SetupDependencies({ { tgFly, true } })
+    depFly:AddSlider("FlySpeed", { Text = "Fly Speed", Default = S.player.flySpeed, Min = 20, Max = 320, Rounding = 0, Suffix = " st/s", Callback = function(v) S.player.flySpeed = v end })
+
+    bindFlags(gbMove, "MovementExtras", "Extras", S.player, {
+        { "Noclip",           "noclip" },
+        { "Inf stamina",      "infStamina" },
+        { "No dash cooldown", "noDashCd" },
+        { "Instant prompts",  "instantPrompts" },
+        { "Ctrl + click TP",  "clickTp" },
+        { "Return on death",  "tpBackOnDeath" },
+    })
+
+    bindFlags(gbSafety, "PlayerProtection", "Protection", S.player, {
+        { "No fall damage", "noFallDmg" },
+        { "Anti-AFK",       "antiAfk" },
+    })
+    gbSafety:AddToggle("AcAlertGuard", {
+        Text = "Pause on Server Alert", Default = S.guard.acAlertGuard,
+        Tooltip = "Temporarily pauses automated loops if a server alert fires",
+        Callback = function(v) S.guard.acAlertGuard = v end,
+    })
+    gbSafety:AddDivider()
+
+    local tgPlrGuard = gbSafety:AddToggle("PlayerGuard", { Text = "Pause Near Players", Default = S.guard.playerGuard, Callback = function(v) S.guard.playerGuard = v end })
+    local depPlrGuard = gbSafety:AddDependencyBox()
+    depPlrGuard:SetupDependencies({ { tgPlrGuard, true } })
+    depPlrGuard:AddSlider("GuardRange", { Text = "Pause Radius", Default = S.guard.guardRange, Min = 30, Max = 250, Rounding = 0, Suffix = " st", Callback = function(v) S.guard.guardRange = v end })
+
+    local tgRetreat = gbSafety:AddToggle("NearbyRetreat", { Text = "Retreat Near Players", Default = S.guard.nearbyRetreat, Callback = function(v) S.guard.nearbyRetreat = v end })
+    local depRetreat = gbSafety:AddDependencyBox()
+    depRetreat:SetupDependencies({ { tgRetreat, true } })
+    depRetreat:AddSlider("RetreatRange",  { Text = "Retreat Radius", Default = S.guard.retreatRange, Min = 20, Max = 200, Rounding = 0, Suffix = " st", Callback = function(v) S.guard.retreatRange = v end })
+    depRetreat:AddDropdown("RetreatAct",  { Text = "Retreat To", Default = S.guard.retreatAction, Values = { "Sky Retreat", "Hearthvale Safe", "Server Hop" }, Callback = function(v) S.guard.retreatAction = v end })
+
+    local tgStaff = gbSafety:AddToggle("StaffDetect", { Text = "Staff Alerts", Default = S.guard.staffDetect, Callback = function(v) S.guard.staffDetect = v end })
+    local depStaff = gbSafety:AddDependencyBox()
+    depStaff:SetupDependencies({ { tgStaff, true } })
+    depStaff:AddDropdown("StaffAct", { Text = "On Staff Join", Default = S.guard.staffAction, Values = { "Notify", "Sky Hide", "Server Hop" }, Callback = function(v) S.guard.staffAction = v end })
 
     -- ========================================================================
-    -- TAB 7: OVERLAY & VISUALS
+    -- 8. PLAYER -> VISUALS
     -- ========================================================================
-    local tabESP = catPlayer:AddTab("Visuals", "eye", "ESP & camera")
-    local gbEspMain  = tabESP:AddLeftGroupbox("ESP")
-    local gbEspWorld = tabESP:AddRightGroupbox("World & camera")
+    local tabESP     = catPlayer:AddTab("Visuals", "eye", "Overlay & camera")
+    local gbEspMain  = tabESP:AddLeftGroupbox("Entity Overlay")
+    local gbEspWorld = tabESP:AddRightGroupbox("HUD & Camera")
 
-    gbEspMain:AddToggle("EspEnabled",   { Text = "ESP", Default = S.esp.enabled, Callback = function(v) S.esp.enabled = v end })
-    bindFlags(gbEspMain, "EspTargets", "Show", S.esp, { { "Players", "players" }, { "Distant players", "farPlayers" }, { "Mobs", "mobs" }, { "Bosses", "bosses" }, { "Chests", "chests" }, { "Resources", "resources" }, { "NPCs", "npcs" } })
-    bindFlags(gbEspMain, "EspDetails", "Details", S.esp, { { "Boxes", "boxes" }, { "Names", "names" }, { "Health", "healthBar" }, { "Distance", "distance" }, { "Tracers", "tracers" }, { "Chams", "chams" } })
-    gbEspMain:AddSlider("EspMaxDist",   { Text = "Range", Default = S.esp.maxDist, Min = 150, Max = 4000, Rounding = 0, Suffix = " studs", Callback = function(v) S.esp.maxDist = v end })
+    gbEspMain:AddToggle("EspEnabled", { Text = "Enable Overlay", Default = S.esp.enabled, Callback = function(v) S.esp.enabled = v end })
+    bindFlags(gbEspMain, "EspTargets", "Show", S.esp, {
+        { "Players",         "players" },
+        { "Distant players", "farPlayers" },
+        { "Mobs",            "mobs" },
+        { "Bosses",          "bosses" },
+        { "Chests",          "chests" },
+        { "Resources",       "resources" },
+        { "NPCs",            "npcs" },
+    })
+    bindFlags(gbEspMain, "EspDetails", "Details", S.esp, {
+        { "Boxes",    "boxes" },
+        { "Names",    "names" },
+        { "Health",   "healthBar" },
+        { "Distance", "distance" },
+        { "Tracers",  "tracers" },
+        { "Chams",    "chams" },
+    })
+    gbEspMain:AddSlider("EspMaxDist", { Text = "Max Range", Default = S.esp.maxDist, Min = 150, Max = 4000, Rounding = 0, Suffix = " st", Callback = function(v) S.esp.maxDist = v end })
 
-    bindFlags(gbEspWorld, "WorldOverlays", "HUD", S.esp, { { "Spawn alerts", "bossNotifier" }, { "Radar", "radarHud" } })
+    bindFlags(gbEspWorld, "WorldOverlays", "HUD", S.esp, {
+        { "Spawn alerts", "bossNotifier" },
+        { "Radar",        "radarHud" },
+    })
+    gbEspWorld:AddSlider("RadarRange", { Text = "Radar Range", Default = S.esp.radarRange, Min = 200, Max = 1500, Rounding = 0, Suffix = " st", Callback = function(v) S.esp.radarRange = v end })
     gbEspWorld:AddDivider()
     bindFlags(gbEspWorld, "CameraOptions", "Camera", S.vis, {
-        { "Full bright", "fullBright", false, function(v) ClientCtx.setFullBrightEnabled(v) end },
-        { "No shake", "noShake" }, { "Custom FOV", "fovEnabled" }, { "Infinite zoom", "infZoom" },
+        { "Full bright",   "fullBright", false, function(v) ClientCtx.setFullBrightEnabled(v) end },
+        { "No shake",      "noShake" },
+        { "Custom FOV",    "fovEnabled" },
+        { "Infinite zoom", "infZoom" },
     })
-    gbEspWorld:AddSlider("FovVal",     { Text = "FOV", Default = S.vis.fov, Min = 45, Max = 120, Rounding = 0, Callback = function(v) S.vis.fov = v end })
-    gbEspWorld:AddButton({ Text = "FPS boost", Func = function() ClientCtx.runFPSBoost() end })
+    gbEspWorld:AddSlider("FovVal", { Text = "Camera FOV", Default = S.vis.fov, Min = 45, Max = 120, Rounding = 0, Callback = function(v) S.vis.fov = v end })
+    gbEspWorld:AddButton({ Text = "FPS Boost", Func = function() ClientCtx.runFPSBoost() end })
 
     -- ========================================================================
-    -- TAB 8: PLAYER & SAFETY (CHARACTER -> PLAYER)
+    -- 9. SETTINGS -> SETTINGS
     -- ========================================================================
-    local tabPlayer = catPlayer:AddTab("Movement", "user", "Movement & safety")
-    local gbMove   = tabPlayer:AddLeftGroupbox("Movement")
-    local gbSafety = tabPlayer:AddRightGroupbox("Safety")
-
-    bindFlags(gbMove, "MovementOverrides", "Overrides", S.player, { { "Walk speed", "wsEnabled" }, { "Jump height", "jhEnabled" } })
-    gbMove:AddSlider("WsVal",     { Text = "Walk speed", Default = S.player.walkSpeed, Min = 16, Max = 140, Rounding = 0, Callback = function(v) S.player.walkSpeed = v end })
-    gbMove:AddSlider("JhVal",     { Text = "Jump height", Default = S.player.jumpHeight, Min = 7, Max = 90, Rounding = 0, Callback = function(v) S.player.jumpHeight = v end })
-
-    local tgFly = gbMove:AddToggle("FlyEnabled", { Text = "Fly", Default = S.player.flyEnabled,  Callback = function(v) S.player.flyEnabled = v end })
-    tgFly:AddKeyPicker("FlyKey", { Default = "None", Mode = "Toggle", Text = "Flight", Callback = function(v) tgFly:SetValue(v) end })
-    gbMove:AddSlider("FlySpeed",  { Text = "Fly speed", Default = S.player.flySpeed, Min = 20, Max = 320, Rounding = 0, Callback = function(v) S.player.flySpeed = v end })
-    bindFlags(gbMove, "MovementExtras", "Extras", S.player, { { "Noclip", "noclip" }, { "Stamina", "infStamina" }, { "No dash cooldown", "noDashCd" }, { "Instant prompts", "instantPrompts" }, { "Ctrl + click TP", "clickTp" }, { "Return on death", "tpBackOnDeath" } })
-
-    bindFlags(gbSafety, "PlayerProtection", "Protection", S.player, { { "No fall damage", "noFallDmg" }, { "Anti-AFK", "antiAfk" } })
-    gbSafety:AddDivider()
-    gbSafety:AddToggle("PlayerGuard",   { Text = "Pause near players", Default = S.guard.playerGuard, Callback = function(v) S.guard.playerGuard = v end })
-    gbSafety:AddToggle("NearbyRetreat", { Text = "Retreat near players", Default = S.guard.nearbyRetreat, Callback = function(v) S.guard.nearbyRetreat = v end })
-    gbSafety:AddDropdown("RetreatAct",  { Text = "Retreat to", Default = S.guard.retreatAction, Values = { "Sky Retreat", "Hearthvale Safe", "Server Hop" }, Callback = function(v) S.guard.retreatAction = v end })
-    gbSafety:AddToggle("StaffDetect",   { Text = "Staff alerts", Default = S.guard.staffDetect, Callback = function(v) S.guard.staffDetect = v end })
-    gbSafety:AddDropdown("StaffAct",    { Text = "Staff action", Default = S.guard.staffAction, Values = { "Notify", "Sky Hide", "Server Hop" }, Callback = function(v) S.guard.staffAction = v end })
-
-    -- ========================================================================
-    -- TAB 9: UTILITY (CHARACTER -> UTILITY)
-    -- ========================================================================
-    local tabCfg = catSettings:AddTab("Settings", "settings", "Profiles & tools")
-    local tabUtil = tabCfg
-    local gbSrv   = tabUtil:AddLeftGroupbox("Server")
-    local gbHook  = tabUtil:AddRightGroupbox("Webhook")
-
-    gbSrv:AddButton({ Text = "Server hop", Func = function() ClientCtx.hopServer() end })
-    gbSrv:AddButton({ Text = "Rejoin", Func = function() ClientCtx.rejoinServer() end })
-    gbSrv:AddDivider()
-    local customCode = "RELEASE"
-    gbSrv:AddInput("CodeInput", { Text = "Code", Default = "RELEASE", Placeholder = "Enter code...", Finished = false, Callback = function(v) customCode = v end })
-    gbSrv:AddButton({ Text = "Redeem code", Func = function() ClientCtx.redeemCode(customCode) end })
-    gbSrv:AddButton({ Text = "Redeem known codes", Func = function() task.spawn(ClientCtx.redeemAllKnownCodes) end })
-
-    gbHook:AddToggle("WebhookEnabled", { Text = "Webhook", Default = S.guard.webhookEnabled, Callback = function(v) S.guard.webhookEnabled = v end })
-    gbHook:AddInput("WebhookUrl", { Text = "Webhook URL", Default = S.guard.webhookUrl, Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v) S.guard.webhookUrl = v end })
-    bindMulti(gbHook, "WebhookEvents", "Events", S.guard, "webhookEvents", { "Staff", "Boss", "Death", "Drop" }, "Choose alerts sent to Discord")
-    gbHook:AddButton({ Text = "Test webhook", Func = function()
-        local prev = S.guard.webhookEnabled
-        S.guard.webhookEnabled = true
-        local ok = ClientCtx.sendWebhook("Fluffy · Test", "Eldforge webhook connection verified!", 65380)
-        S.guard.webhookEnabled = prev
-        notify("Webhook", ok and "Sent test embed!" or "Check Webhook URL & executor request()", 3)
-    end })
-
-    -- ========================================================================
-    -- TAB 10: SETTINGS (SETTINGS -> SETTINGS)
-    -- ========================================================================
-    local gbUiCfg  = tabCfg:AddLeftGroupbox("Interface")
-    local gbProf   = tabCfg:AddRightGroupbox("Account")
+    local tabCfg  = catSettings:AddTab("Settings", "settings", "Interface, webhook & profiles")
+    local gbUiCfg = tabCfg:AddLeftGroupbox("Interface & Account")
+    local gbHook  = tabCfg:AddRightGroupbox("Webhook")
 
     local themeNames = {}
     for k in pairs(THEMES) do table.insert(themeNames, k) end
@@ -14837,15 +15205,35 @@ do
         Text = "Theme", Default = S.ui.theme, Values = themeNames,
         Callback = function(v) applyTheme(v) end,
     })
+    gbUiCfg:AddDropdown("NotifySide", {
+        Text = "Notifications", Default = S.ui.notifySide or "Right", Values = { "Right", "Left" },
+        Callback = function(v)
+            S.ui.notifySide = v
+            if Library and type(Library.SetNotifySide) == "function" then pcall(Library.SetNotifySide, Library, v) end
+        end,
+    })
     gbUiCfg:AddToggle("HideName", {
         Text = "Hide Name", Default = S.ui.hideName,
-        Tooltip = "Masks your username and display name in the UI and webhooks",
+        Tooltip = "Masks username and display name in UI and webhooks",
         Callback = function(v) applyHideName(v) end,
     })
-    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to restore hooks, Lighting, GUIs & unload", Func = function() ClientCtx.Unload() end })
+    gbUiCfg:AddButton({ Text = "Unload", DoubleClick = true, Tooltip = "Double-click to cleanly restore hooks, GUIs & unload", Func = function() ClientCtx.Unload() end })
+    gbUiCfg:AddDivider()
+    local lblAccount = gbUiCfg:AddLabel("Level: ? | Class: ? | Weapon: None", true)
+    local lblStats   = gbUiCfg:AddLabel("Race: ? | SP: 0 | Ping: 0ms", true)
 
-    local lblAccount = gbProf:AddLabel("Level: ? | Class: ? | Weapon: None", true)
-    local lblStats   = gbProf:AddLabel("Race: ? | SkillPoints: 0 | Ping: 0ms", true)
+    local tgHook = gbHook:AddToggle("WebhookEnabled", { Text = "Discord Webhook", Default = S.guard.webhookEnabled, Callback = function(v) S.guard.webhookEnabled = v end })
+    local depHook = gbHook:AddDependencyBox()
+    depHook:SetupDependencies({ { tgHook, true } })
+    depHook:AddInput("WebhookUrl", { Text = "URL", Default = S.guard.webhookUrl, Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v) S.guard.webhookUrl = v end })
+    bindMulti(depHook, "WebhookEvents", "Events", S.guard, "webhookEvents", { "Staff", "Boss", "Death", "Drop" }, "Alerts sent to Discord")
+    depHook:AddButton({ Text = "Test Webhook", Func = function()
+        local prev = S.guard.webhookEnabled
+        S.guard.webhookEnabled = true
+        local ok = ClientCtx.sendWebhook("Fluffy · Test", "Eldforge webhook connection verified!", 65380)
+        S.guard.webhookEnabled = prev
+        notify("Webhook", ok and "Sent test embed!" or "Check Webhook URL & executor request()", 3)
+    end })
 
     -- SaveManager integration
     if SaveManager then
@@ -14873,12 +15261,11 @@ do
 
     -- Always-on client guard policy; do not globally hold PlatformStand/noclip.
     local function enableAlwaysOnGuard()
-        S.player.acReportGuard=true
-        local toggle=Library.Toggles and Library.Toggles.AcReportGuard
-        if toggle and type(toggle.SetValue)=="function" then toggle:SetValue(true) end
-        if type(ClientCtx.ensureNamecallHook)=="function" then ClientCtx.ensureNamecallHook() end
+        S.player.acReportGuard = true
+        local toggle = Library.Toggles and Library.Toggles.AcReportGuard
+        if toggle and type(toggle.SetValue) == "function" then toggle:SetValue(true) end
+        if type(ClientCtx.ensureNamecallHook) == "function" then ClientCtx.ensureNamecallHook() end
     end
-    -- END ALWAYS-ON GUARD POLICY
     enableAlwaysOnGuard()
 
     -- ========================================================================
@@ -14905,7 +15292,7 @@ do
             local targetTxt = cs and cs.currentTargetName or "Idle"
             local wCatTxt = (cs and cs.currentWeaponCat) and (" [" .. tostring(cs.currentWeaponCat) .. "]") or ""
             local guardTxt = (cs and cs.playerGuardPaused) and " [PAUSED: PLAYER]" or ""
-            local movementTxt = (cs and cs.movement and cs.movement.blocked) and " [PAUSED: POSITION CORRECTION]" or ""
+            local movementTxt = (cs and cs.movement and cs.movement.blocked) and " [PAUSED: CORRECTION]" or ""
             lblFarmStatus:SetText(("Target: %s%s%s%s"):format(targetTxt, wCatTxt, guardTxt, movementTxt))
             if ClientCtx.InstaKill then lblInstaKillStatus:SetText("IK: " .. ClientCtx.InstaKill.status) end
             if cs and cs.movement and cs.movement.blocked then
@@ -14915,8 +15302,8 @@ do
                 end
             end
 
-            lblRecorder:SetText(("%s | Events: %d | Timing sets: %d"):format(S.parry.recording and "Recording" or "Idle", #PE.records, PE.learnedCount))
-            lblParryStats:SetText(("DB: %d verified · Blk %d (%d perf) · Ddg %d (%d perf)")
+            lblRecorder:SetText(("%s | Events: %d | Sets: %d"):format(S.parry.recording and "Recording" or "Idle", #PE.records, PE.learnedCount))
+            lblParryStats:SetText(("DB: %d · Blk %d (%d perf) · Ddg %d (%d perf)")
                 :format(PE.verifiedDbCount or PE.catalogCount, PE.totalBlocks, PE.perfectBlocks, PE.totalDodges, PE.perfectDodges))
 
             local ls = ClientCtx.LockState
@@ -14932,22 +15319,19 @@ do
 
             local qs = ClientCtx.QuestsState
             if qs then
-                lblStoryStatus:SetText(("Quest: %s (%s) · %d/%d · Tutorial %s")
-                    :format(qs.storyQuestName, qs.storyObjText, qs.storyDoneCount, qs.storyTotalCount, qs.tutorialStep))
-                lblQuestStatus:SetText(("Rank %s (%d/%d) | Hunt: %s | Bounty: %s")
-                    :format(qs.guildRank, qs.guildDone, qs.guildTotal, qs.activeHuntText, qs.bountyText))
-                lblGatherStatus:SetText(("Gather: %s | Nodes: %d | Chests: %d")
-                    :format(tostring(qs.gatherStatus or "Idle"), tonumber(qs.nodesGathered) or 0, tonumber(qs.chestsLooted) or 0))
+                lblStoryStatus:SetText(("Quest: %s (%s) · %d/%d"):format(qs.storyQuestName, qs.storyObjText, qs.storyDoneCount, qs.storyTotalCount))
+                lblQuestStatus:SetText(("Rank %s (%d/%d) | Hunt: %s | Bounty: %s"):format(qs.guildRank, qs.guildDone, qs.guildTotal, qs.activeHuntText, qs.bountyText))
+                lblGatherStatus:SetText(("Gather: %s | Nodes: %d | Chests: %d"):format(tostring(qs.gatherStatus or "Idle"), tonumber(qs.nodesGathered) or 0, tonumber(qs.chestsLooted) or 0))
             end
 
             local fs = ClientCtx.FishState
             if fs then
-                lblFishStats:SetText(("Status: %s | Catches: %d | Last: %s"):format(fs.status, fs.catches, fs.lastFishName))
+                lblFishStats:SetText(("Fish: %s | Catches: %d | Last: %s"):format(fs.status, fs.catches, fs.lastFishName))
             end
 
             local acctPrefix = S.ui.hideName and "Hidden" or tostring(LocalPlayer.DisplayName or LocalPlayer.Name or "Player")
             lblAccount:SetText(("%s | Lv.%s | %s | %s"):format(acctPrefix, lv, cls, wUid))
-            lblStats:SetText(("Race: %s | Unspent SP: %s | Ping: %dms | FPS: %d"):format(rc, sp, pingMs, math.round(curFps)))
+            lblStats:SetText(("Race: %s | SP: %s | %dms | %d FPS"):format(rc, sp, pingMs, math.round(curFps)))
         end)
 
         task.wait(0.6)

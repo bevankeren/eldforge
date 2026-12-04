@@ -406,13 +406,44 @@ do
     end
 
     -- Farm position geometry: keep the character upright at every offset.
+    -- For grounded/Behind modes, clamp against walls behind the mob and snap Y to real ground
+    -- so the character doesn't float over slopes or clip into cliffs/walls during combat.
+    local _farmRayParams = nil
+    local _smoothLookTarget, _smoothFlatLook, _smoothLookAt = nil, nil, 0
     local function computeFarmTargetCF(mob)
         local mPos = getModelPos(mob)
         if not mPos then return nil end
         local mHrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
         local look = (mHrp and mHrp:IsA("BasePart")) and mHrp.CFrame.LookVector or Vector3.new(0, 0, -1)
-        local flatLook = Vector3.new(look.X, 0, look.Z)
-        flatLook = (flatLook.Magnitude > 0.05) and flatLook.Unit or Vector3.new(0, 0, -1)
+        local rawFlatLook = Vector3.new(look.X, 0, look.Z)
+        rawFlatLook = (rawFlatLook.Magnitude > 0.05) and rawFlatLook.Unit or Vector3.new(0, 0, -1)
+
+        local nowT = os.clock()
+        local flatLook = rawFlatLook
+        if S.farm.movementGuard and (S.farm.posMode == "Behind" or S.farm.posMode == "Stand Front" or not S.farm.posMode) then
+            if _smoothLookTarget == mob and _smoothFlatLook then
+                local dtL = math.clamp(nowT - _smoothLookAt, 0, 0.15)
+                local dot = math.clamp(_smoothFlatLook:Dot(rawFlatLook), -1, 1)
+                local angle = math.acos(dot)
+                -- Track normal turns immediately; only curve around at 720 deg/s on sudden >125-deg flips
+                -- so the character sticks tightly behind the mob without cutting straight through its body.
+                if angle > math.rad(125) then
+                    local maxStep = math.rad(720) * dtL
+                    if angle > maxStep then
+                        local t = maxStep / angle
+                        local blended = _smoothFlatLook:Lerp(rawFlatLook, t)
+                        if blended.Magnitude > 0.05 then
+                            flatLook = blended.Unit
+                        else
+                            flatLook = Vector3.new(-_smoothFlatLook.Z, 0, _smoothFlatLook.X).Unit
+                        end
+                    end
+                elseif angle < math.rad(3) then
+                    flatLook = _smoothFlatLook
+                end
+            end
+            _smoothLookTarget, _smoothFlatLook, _smoothLookAt = mob, flatLook, nowT
+        end
 
         local dist = math.clamp(tonumber(S.farm.dist) or 7, 2, 45)
         if S.farm.bowLongShot then
@@ -435,6 +466,49 @@ do
         else -- "Behind"
             standPos = mPos - flatLook * dist
         end
+
+        -- For Behind / Stand Front, keep standPos out of walls and snapped to real ground
+        if (posMode ~= "Above" and posMode ~= "Below") and Workspace and type(Workspace.Raycast) == "function" and RaycastParams then
+            local rp = _farmRayParams
+            if not rp then
+                rp = RaycastParams.new()
+                rp.FilterType = Enum.RaycastFilterType.Exclude
+                rp.RespectCanCollide = true
+                rp.IgnoreWater = true
+                _farmRayParams = rp
+            end
+            rp.IgnoreWater = true
+            local excl = { mob }
+            local myChar = getChar()
+            if myChar then excl[#excl + 1] = myChar end
+            rp.FilterDescendantsInstances = excl
+
+            -- 1. Wall clearance check from mob center toward standPos
+            local horizOffset = Vector3.new(standPos.X - mPos.X, 0, standPos.Z - mPos.Z)
+            if horizOffset.Magnitude > 0.5 then
+                local rayStart = Vector3.new(mPos.X, mPos.Y + 1.5, mPos.Z)
+                local wallHit = Workspace:Raycast(rayStart, horizOffset, rp)
+                if wallHit then
+                    local safeDist = math.max(2.2, wallHit.Distance - 1.6)
+                    local dirH = horizOffset.Unit
+                    standPos = Vector3.new(mPos.X + dirH.X * safeDist, standPos.Y, mPos.Z + dirH.Z * safeDist)
+                end
+            end
+
+            -- 2. Ground snap so Behind doesn't float over slopes or clip into hills
+            local gHit = Workspace:Raycast(Vector3.new(standPos.X, standPos.Y + 14, standPos.Z), Vector3.new(0, -36, 0), rp)
+            if gHit and (not gHit.Normal or gHit.Normal.Y >= 0.45)
+                and (not Enum or not Enum.Material or gHit.Material ~= Enum.Material.Water) then
+                local hum = getHum()
+                local root = getHRP()
+                local clearance = (hum and root) and math.clamp((hum.HipHeight or 2) + root.Size.Y * 0.5, 2.5, 5) or 3
+                local groundY = gHit.Position.Y + clearance
+                if math.abs(groundY - mPos.Y) <= 8 then
+                    standPos = Vector3.new(standPos.X, groundY, standPos.Z)
+                end
+            end
+        end
+
         local aimHoriz = Vector3.new(mPos.X, standPos.Y, mPos.Z)
         if (aimHoriz - standPos).Magnitude < 0.05 then
             return CFrame.new(standPos)
@@ -744,9 +818,10 @@ do
 
         -- 1st bounded recovery: clear stale anchor, re-verify quarantine, apply soft speed cap & brief notice
         movement.blocked = false
+        movement.lastCorrectionAt = now
         local curSpeed = math.min(math.clamp(tonumber(S.ui and S.ui.glideSpeed) or 145, 5, 380),
             math.clamp(tonumber(S.player and S.player.flySpeed) or 80, 5, 350))
-        movement.speedCap = math.max(16, math.min(movement.speedCap or curSpeed, curSpeed * 0.5))
+        movement.speedCap = math.max(48, math.min(movement.speedCap or curSpeed, curSpeed * 0.75))
         movement.backoffUntil = now + 0.25
         movement.lastAction = "BACKOFF_REVERIFY"
         lastWrittenCF, lastWrittenRoot = nil, nil
@@ -958,19 +1033,42 @@ do
         -- Combat always uses bounded steps, even if the general instant-travel option is enabled.
         local speed = math.min(math.clamp(tonumber(S.ui.glideSpeed) or 145, 5, 380),
             math.clamp(tonumber(S.player.flySpeed) or 80, 5, 350))
+        if S.farm.movementGuard and not hoverMode then
+            -- Keep Behind/Stand Front fast enough to stay tightly behind lunging mobs/bosses
+            -- while staying below extreme teleport-spike velocities.
+            speed = math.min(speed, 70)
+        end
         if CombatState.movement.speedCap then
-            speed = math.min(speed, CombatState.movement.speedCap)
+            local lastCorrAt = CombatState.movement.lastCorrectionAt or 0
+            if (nowRender - lastCorrAt) >= 10 then
+                CombatState.movement.speedCap = nil
+            else
+                speed = math.min(speed, CombatState.movement.speedCap)
+            end
         end
         local preWritePos = hrp.Position
-        local nextCF = ClientCtx.stepMovementCF(hrp.CFrame, destCF, dt, speed)
-        CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
-        if type(ClientCtx.recordHubCommand) == "function" then
-            pcall(ClientCtx.recordHubCommand, "combat", preWritePos, nextCF.Position)
-        end
-        if ClientCtx.applyMovementStep then
-            nextCF = ClientCtx.applyMovementStep(hrp, destCF, dt, speed)
-        else
+        local flatErr = Vector3.new(destCF.Position.X - preWritePos.X, 0, destCF.Position.Z - preWritePos.Z).Magnitude
+        local vertErr = math.abs(destCF.Position.Y - preWritePos.Y)
+        local inDeadband = (not hoverMode) and S.farm.movementGuard and flatErr <= 0.4 and vertErr <= 1.2
+        local nextCF
+        if inDeadband then
+            local lookFlat = Vector3.new(destCF.LookVector.X, 0, destCF.LookVector.Z)
+            lookFlat = (lookFlat.Magnitude > 0.05) and lookFlat.Unit or hrp.CFrame.LookVector
+            nextCF = CFrame.lookAt(preWritePos, preWritePos + lookFlat)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
             hrp.CFrame = nextCF
+        else
+            nextCF = ClientCtx.stepMovementCF(hrp.CFrame, destCF, dt, speed)
+            CombatState.movement.maxStepStuds = math.max(CombatState.movement.maxStepStuds, (nextCF.Position - hrp.Position).Magnitude)
+            if type(ClientCtx.recordHubCommand) == "function" then
+                pcall(ClientCtx.recordHubCommand, "combat", preWritePos, nextCF.Position)
+            end
+            if ClientCtx.applyMovementStep then
+                nextCF = ClientCtx.applyMovementStep(hrp, destCF, dt, speed)
+            else
+                hrp.CFrame = nextCF
+            end
         end
         local stepDt = math.clamp((tonumber(dt) == tonumber(dt) and tonumber(dt)) or 0, 0, 0.06)
         lastWriteInfo.mode = (S.ui and S.ui.physicsMovement) and "PHYSICS_VELOCITY" or "CFRAME"
