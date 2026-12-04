@@ -2073,11 +2073,126 @@ do
         return list, skipReason
     end
 
+    local function getTreeGatherParts(target)
+        if target._treeParts then return target._treeParts end
+        local parts = {}
+        if target.inst:IsA("BasePart") then parts[1] = target.inst end
+        for _, part in ipairs(target.inst:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide then parts[#parts + 1] = part end
+        end
+        target._treeParts = parts
+        return parts
+    end
+
+    local function treeBodyPadding()
+        local root = getHRP()
+        local size = root and root.Size
+        return size and math.max(2.25, math.max(size.X,size.Y,size.Z)*0.5+0.75) or 2.25
+    end
+
+    local function isTreeGatherPositionClear(target, position)
+        local pad = treeBodyPadding()
+        for _, part in ipairs(getTreeGatherParts(target)) do
+            if part.Parent and part.CanCollide then
+                local p = part.CFrame:PointToObjectSpace(position)
+                local half = part.Size * 0.5
+                if math.abs(p.X) <= half.X + pad and math.abs(p.Y) <= half.Y + pad and math.abs(p.Z) <= half.Z + pad then return false end
+            end
+        end
+        return true
+    end
+
+    local function treeStandDistance(target, promptPos, direction, y, preferred)
+        local intervals = {}
+        local pad = treeBodyPadding()
+        for _, part in ipairs(getTreeGatherParts(target)) do
+            if part.Parent and part.CanCollide then
+                local o = part.CFrame:PointToObjectSpace(Vector3.new(promptPos.X,y,promptPos.Z))
+                local d = part.CFrame:VectorToObjectSpace(direction)
+                local half = part.Size * 0.5
+                local enter, leave, intersects = -math.huge, math.huge, true
+                for _, axis in ipairs({"X","Y","Z"}) do
+                    local extent = half[axis] + pad
+                    if math.abs(d[axis]) < 1e-8 then
+                        if math.abs(o[axis]) > extent then intersects = false; break end
+                    else
+                        local a,b = (-extent-o[axis])/d[axis], (extent-o[axis])/d[axis]
+                        if a > b then a,b=b,a end
+                        enter,leave = math.max(enter,a),math.min(leave,b)
+                        if enter > leave then intersects = false; break end
+                    end
+                end
+                if intersects and leave >= 0 then intervals[#intervals+1] = {enter,leave} end
+            end
+        end
+        table.sort(intervals,function(a,b)return a[1]<b[1]end)
+        local distance = preferred
+        for _, interval in ipairs(intervals) do
+            if distance >= interval[1]-1e-5 and distance <= interval[2]+1e-5 then distance = interval[2]+0.2 end
+        end
+        return distance
+    end
+
+    local function computeTreeGatherStandCF(target, promptPos, maxAct, preferred)
+        local root = getHRP()
+        local toward = root and Vector3.new(root.Position.X-promptPos.X,0,root.Position.Z-promptPos.Z) or Vector3.new(0,0,1)
+        if toward.Magnitude < 0.05 then toward = Vector3.new(0,0,1) end
+        toward = toward.Unit
+        local cached = target._treeStandCF
+        if cached and (cached.Position-promptPos).Magnitude <= maxAct-0.6 and isTreeGatherPositionClear(target,cached.Position) then
+            local offset = cached.Position-promptPos
+            if offset.X*toward.X+offset.Z*toward.Z > 0 then return cached end
+        end
+        local hum = type(EldforgeHub.getHum)=="function" and EldforgeHub.getHum() or nil
+        local groundOffset = math.max(3,(hum and hum.HipHeight or 0)+(root and root.Size and root.Size.Y*0.5 or 1))
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = {getChar(),target.inst}
+        rp.RespectCanCollide = true
+        local function groundY(x,z)
+            -- Never stand on the tree's own roots, branches or canopy.
+            local hit = Workspace:Raycast(Vector3.new(x,promptPos.Y+12,z),Vector3.new(0,-1200,0),rp)
+            if hit and hit.Normal.Y >= 0.45 then return hit.Position.Y+groundOffset end
+            return nil
+        end
+        local best,bestScore
+        for i=0,7 do
+            local angle = i*math.pi/4
+            local c,s = math.cos(angle),math.sin(angle)
+            local dir = Vector3.new(toward.X*c-toward.Z*s,0,toward.X*s+toward.Z*c)
+            local distance,y = preferred,nil
+            for _=1,3 do
+                y = groundY(promptPos.X+dir.X*distance,promptPos.Z+dir.Z*distance)
+                if not y then break end
+                local nextDistance = treeStandDistance(target,promptPos,dir,y,preferred)
+                if math.abs(nextDistance-distance)<0.05 then distance=nextDistance;break end
+                distance = nextDistance
+            end
+            if y then
+                y = groundY(promptPos.X+dir.X*distance,promptPos.Z+dir.Z*distance)
+                if y then
+                    local position = Vector3.new(promptPos.X+dir.X*distance,y,promptPos.Z+dir.Z*distance)
+                    if (position-promptPos).Magnitude <= maxAct-0.8 and isTreeGatherPositionClear(target,position) then
+                        local score = root and (position-root.Position).Magnitude or distance
+                        if not bestScore or score<bestScore then
+                            best,bestScore = CFrame.lookAt(position,Vector3.new(promptPos.X,y,promptPos.Z)),score
+                        end
+                    end
+                end
+            end
+        end
+        target._treeStandCF = best
+        return best
+    end
+
     local function computeGatherStandCF(target)
         local pp = target.prompt
         local maxAct = (pp and pp.MaxActivationDistance) or 8
         local safeDist = math.clamp(maxAct * 0.55, 2.2, 4.8)
-        local p = target.pos
+        local p = getPromptWorldPos(pp,target.inst) or target.pos
+        if target.kind=="Tree" and not S.gather.stealthUnder then
+            return computeTreeGatherStandCF(target,p,maxAct,safeDist)
+        end
         if S.gather.stealthUnder then
             return CFrame.new(p.X, p.Y - math.min(4.2, safeDist), p.Z)
         end
@@ -2093,6 +2208,8 @@ do
         local standPos = Vector3.new(standXZ.X, gy, standXZ.Z)
         return CFrame.lookAt(standPos, Vector3.new(p.X, gy, p.Z))
     end
+    EldforgeHub.computeGatherStandCF = computeGatherStandCF
+    EldforgeHub.isTreeGatherPositionClear = isTreeGatherPositionClear
 
     spawnLoop("AutoGather", function()
         S.gather.enabled = (S.gather.mineEnabled == true) or (S.gather.chopEnabled == true) or (S.gather.harvestEnabled == true)
@@ -2181,6 +2298,13 @@ do
 
         QS.gatherStatus = ("Moving -> %s (%.0fm)"):format(tostring(target.inst.Name), target.dist)
         local destCF = computeGatherStandCF(target)
+        if not destCF then
+            gatherBlacklist[target.inst] = os.clock()+20
+            QS.gatherStatus = "No safe position outside tree"
+            setGatherStealth(false)
+            task.wait(0.2)
+            return
+        end
         local okMove = moveToCFrame(destCF, not S.gather.glideNodes)
         if not okMove or not S.gather.enabled or not target.inst.Parent then
             setGatherStealth(false)
@@ -2191,12 +2315,16 @@ do
         local livePos = getPromptWorldPos(target.prompt, target.inst)
         local maxAct = (target.prompt and target.prompt.MaxActivationDistance) or 8
         local hrpNow = getHRP()
-        if livePos and hrpNow and (hrpNow.Position - livePos).Magnitude > (maxAct - 0.3) then
+        local treeOutside = target.kind=="Tree" and not S.gather.stealthUnder
+        if livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > (maxAct - 0.3)
+            or (treeOutside and not isTreeGatherPositionClear(target,hrpNow.Position))) then
             -- Re-snap closer if target shifted slightly
-            moveToCFrame(computeGatherStandCF(target), not S.gather.glideNodes)
+            local retryCF = computeGatherStandCF(target)
+            if retryCF then moveToCFrame(retryCF, not S.gather.glideNodes) end
             hrpNow = getHRP()
             livePos = getPromptWorldPos(target.prompt, target.inst)
-            if livePos and hrpNow and (hrpNow.Position - livePos).Magnitude > maxAct then
+            if not retryCF or (livePos and hrpNow and ((hrpNow.Position - livePos).Magnitude > maxAct
+                or (treeOutside and not isTreeGatherPositionClear(target,hrpNow.Position)))) then
                 gatherBlacklist[target.inst] = os.clock() + 15
                 setGatherStealth(false)
                 task.wait(0.1)
@@ -2242,8 +2370,15 @@ do
                             hrp.AssemblyLinearVelocity = Vector3.zero
                             hrp.AssemblyAngularVelocity = Vector3.zero
                         end
-                        if (hrp.Position - curPos).Magnitude > (maxAct - 0.6) then
-                            hrp.CFrame = computeGatherStandCF(target)
+                        if (hrp.Position - curPos).Magnitude > (maxAct - 0.6)
+                            or (treeOutside and not isTreeGatherPositionClear(target,hrp.Position)) then
+                            local recoveryCF = computeGatherStandCF(target)
+                            if not recoveryCF then gatherBlacklist[target.inst]=now+20;break end
+                            if treeOutside then
+                                if not moveToCFrame(recoveryCF,not S.gather.glideNodes) then break end
+                            else
+                                hrp.CFrame = recoveryCF
+                            end
                         end
                     end
                     task.wait(0.18)
