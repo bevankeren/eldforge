@@ -193,6 +193,9 @@ local S = {
         instaKillMode  = "Hybrid",      -- Hybrid | HP Zero | Void Drop
         instaKillThreshold = 85,
         instaKillRange = 150,
+        instaKillRecoveryWindow = 0.65, -- bounded coverage, not a measured server window
+        instaKillRetryInterval = 0.06,
+        instaKillMaxAttempts = 10,
         instaKillVis   = false,
         bossRoute      = false,
         bossTargets    = {},
@@ -587,6 +590,21 @@ local function isMobAlive(mob)
     if mob.Name:sub(1, 8) == "Hurtbox_" then return false end
     if mob:GetAttribute("Died") == true or mob:GetAttribute("AddonBossDead") == true then return false end
     if isPetModel(mob) then return false end
+    -- A client HP-zero attempt is not a server-confirmed kill. Keep the same
+    -- farm target while its server death flags/AddonHP/removal are unresolved.
+    local ik = EldforgeHub.InstaKill
+    local pending = ik and ik.pendingHPZero and ik.pendingHPZero[mob]
+    if pending then
+        local attemptedHum = mob:FindFirstChildOfClass("Humanoid")
+        if attemptedHum == pending.hum and attemptedHum and attemptedHum.Health <= 0 then
+            local addonHP = mob:GetAttribute("AddonHP")
+            if type(addonHP) ~= "number" or addonHP > 0 then
+                return getModelPos(mob) ~= nil
+            end
+        else
+            ik.pendingHPZero[mob] = nil
+        end
+    end
     local hp, maxHp = getMobHP(mob)
     if maxHp > 0 and hp <= 0 then return false end
     local hum = mob:FindFirstChildOfClass("Humanoid")

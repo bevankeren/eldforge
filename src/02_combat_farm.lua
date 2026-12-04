@@ -50,69 +50,61 @@ do
     }
     local CombatState = EldforgeHub.Combat
 
-    -- Build skill catalog lookup once from RS.Modules.Client.Items & EldforgeAddons.SkillData
-    local skillCatalog = nil
-    local function getSkillCatalog()
-        if skillCatalog then return skillCatalog end
-        skillCatalog = {}
-        local itemsDir = ReplicatedStorage:FindFirstChild("Modules")
-            and ReplicatedStorage.Modules:FindFirstChild("Client")
-            and ReplicatedStorage.Modules.Client:FindFirstChild("Items")
-        if itemsDir then
-            for _, itemFolder in ipairs(itemsDir:GetChildren()) do
-                local skFolder = itemFolder:FindFirstChild("skills")
-                if skFolder then
-                    local list = {}
-                    for _, skMod in ipairs(skFolder:GetChildren()) do
-                        if skMod:IsA("ModuleScript") then
-                            table.insert(list, skMod.Name)
-                        end
-                    end
-                    skillCatalog[itemFolder.Name] = list
-                end
+    -- EQUIPPED SKILL LIST
+    -- Only cast skills that are actually equipped (EquippedClassSkills, or active skill Tools if PlayerData is absent).
+    local _skillGameData = nil
+    local function isEquippedSkillTool(tool)
+        if not tool or type(tool.IsA) ~= "function" or not tool:IsA("Tool") then return nil end
+        if type(tool.GetAttribute) ~= "function" or tool:GetAttribute("activateWithoutEquip") ~= true then
+            return nil
+        end
+        local skName = tool:GetAttribute("uid") or tool:GetAttribute("UID")
+        if type(skName) ~= "string" or skName == "" then return nil end
+        if not _skillGameData and ReplicatedStorage ~= nil then
+            local ok, data = pcall(function() return require(ReplicatedStorage.Modules.Shared.Data.GameData) end)
+            if ok and type(data) == "table" then _skillGameData = data end
+        end
+        local getSkillData = _skillGameData and type(_skillGameData.func) == "table" and _skillGameData.func.getSkillData
+        if type(getSkillData) == "function" then
+            local ok, skill = pcall(getSkillData, skName)
+            if ok then
+                return skill ~= nil and skName or nil
             end
         end
-        return skillCatalog
+        return type(tool:GetAttribute("keybind")) == "number" and skName or nil
     end
 
     local function getEquippedClassSkillList()
         local list, seen = {}, {}
-        local pd = getPlayerDataFolder()
+        local function addSkill(skName)
+            if type(skName) == "string" and skName ~= "" and not seen[skName] then
+                seen[skName] = true
+                table.insert(list, skName)
+            end
+        end
+        local pd = type(getPlayerDataFolder) == "function" and getPlayerDataFolder() or nil
         local eq = pd and pd:FindFirstChild("Equipment")
         local ecs = eq and eq:FindFirstChild("EquippedClassSkills")
         if ecs then
             for _, v in ipairs(ecs:GetChildren()) do
-                local skName = v:IsA("ValueBase") and tostring(v.Value) or v.Name
-                if skName ~= "" and not seen[skName] then
-                    seen[skName] = true
-                    table.insert(list, skName)
-                end
+                local skName = v:IsA("ValueBase") and (v.Value ~= nil and tostring(v.Value) or "") or v.Name
+                addSkill(skName)
             end
+            return list
         end
-        local ls = eq and eq:FindFirstChild("LearnedSkills")
-        if ls then
-            for _, v in ipairs(ls:GetChildren()) do
-                local skName = v:IsA("ValueBase") and tostring(v.Value) or v.Name
-                if skName ~= "" and not seen[skName] then
-                    seen[skName] = true
-                    table.insert(list, skName)
-                end
-            end
-        end
-        local uid = getEquippedToolInfo()
-        if uid then
-            local cat = getSkillCatalog()[uid]
-            if cat then
-                for _, skName in ipairs(cat) do
-                    if not seen[skName] then
-                        seen[skName] = true
-                        table.insert(list, skName)
-                    end
+        local bp = LocalPlayer and type(LocalPlayer.FindFirstChildOfClass) == "function"
+            and LocalPlayer:FindFirstChildOfClass("Backpack") or nil
+        local ch = type(getChar) == "function" and getChar() or nil
+        for _, loc in ipairs({ bp, ch }) do
+            if loc and type(loc.GetChildren) == "function" then
+                for _, tool in ipairs(loc:GetChildren()) do
+                    addSkill(isEquippedSkillTool(tool))
                 end
             end
         end
         return list
     end
+    -- END EQUIPPED SKILL LIST
 
     -- Equip the selected weapon slot (E here), never the first numeric skill Tool.
     local _lastEquipTry, _equipCharacter, _equipUID = -math.huge, nil, nil
@@ -335,22 +327,6 @@ do
         return okOw and resOw == true
     end
 
-    local function getOtherPlayerPositions()
-        local list = {}
-        local plrsSvc = game:GetService("Players")
-        if not plrsSvc or type(plrsSvc.GetPlayers) ~= "function" then return list end
-        for _, p in ipairs(plrsSvc:GetPlayers()) do
-            if p ~= LocalPlayer then
-                local ch = p.Character
-                local phrp = ch and ch:FindFirstChild("HumanoidRootPart")
-                if phrp then
-                    table.insert(list, phrp.Position)
-                end
-            end
-        end
-        return list
-    end
-
     -- Target Scorer
     local function pickFarmTarget()
         local hrp = getHRP()
@@ -358,8 +334,6 @@ do
         local myPos = hrp.Position
         local maxRange = tonumber(S.farm.scanRange) or 900
         local mode = S.farm.mode
-        local preferOwnership = (S.farm.instaKill == true)
-        local otherPositions = preferOwnership and getOtherPlayerPositions() or nil
 
         local desiredName = nil
         if mode == "Specific Mob" then
@@ -402,28 +376,15 @@ do
             end
 
             if allowed then
+                -- Keep a still-eligible target; ownership changes and local HP-zero
+                -- attempts must not cause the farm to bounce between live mobs.
+                if mob == CombatState.currentTarget then return mob end
                 local mPos = getModelPos(mob)
                 if mPos then
                     local dist = (mPos - myPos).Magnitude
                     local hp, maxHp = getMobHP(mob)
                     local hpBonus = (maxHp > 0) and ((hp / maxHp) * 15) or 0
                     local score = dist + hpBonus
-                    if preferOwnership then
-                        if isMobOwned(mob) then
-                            score = score - 180
-                        elseif otherPositions and #otherPositions > 0 then
-                            local minOther = math.huge
-                            for _, oPos in ipairs(otherPositions) do
-                                local od = (oPos - mPos).Magnitude
-                                if od < minOther then minOther = od end
-                            end
-                            if minOther <= 45 and minOther < dist then
-                                score = score + 140
-                            elseif dist < minOther then
-                                score = score - 45
-                            end
-                        end
-                    end
                     if score < bestScore then
                         bestScore = score
                         bestMob = mob
@@ -871,7 +832,6 @@ do
         local target = CombatState.currentTarget or pickFarmTarget()
         if target then
             fireCombatRotation(target)
-            if S.farm.instaKill and EldforgeHub.tryInstaKill then EldforgeHub.tryInstaKill(target) end
         end
         task.wait(math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.5))
     end)
@@ -912,7 +872,6 @@ do
         CombatState.holdTarget = target
         if hrp and destCF and (destCF.Position - hrp.Position).Magnitude <= 8 then
             fireCombatRotation(target)
-            if S.farm.instaKill and EldforgeHub.tryInstaKill then EldforgeHub.tryInstaKill(target) end
         end
         return true
     end
@@ -943,8 +902,29 @@ do
             clearCombatHold(true)
             CombatState.currentTarget = nil
             CombatState.currentTargetName = "Scanning..."
+            -- A specific species may be outside the scan radius or not streamed.
+            -- Reuse the verified spawner/zone patrol instead of waiting forever.
+            if S.farm.mode == "Specific Mob" then
+                local wanted = tostring(S.farm.specificMob or "")
+                if wanted == "" then
+                    CombatState.currentTargetName = "Select a specific mob"
+                    task.wait(0.25)
+                elseif type(EldforgeHub.patrolMissingMob) ~= "function" then
+                    CombatState.currentTargetName = "Waiting patrol service: " .. wanted
+                    task.wait(0.25)
+                else
+                    CombatState.currentTargetName = "Seeking -> " .. wanted
+                    CombatState.approachActive = true
+                    local ok, foundRoute = pcall(EldforgeHub.patrolMissingMob, wanted, nil, nil, false)
+                    CombatState.approachActive = false
+                    if not ok then error(foundRoute) end
+                    if not foundRoute then
+                        CombatState.currentTargetName = "No spawn route: " .. wanted
+                        task.wait(0.5)
+                    end
+                end
             -- If Boss Route active and selected boss coords known, cycle through them!
-            if S.farm.bossRoute and type(S.farm.bossTargets) == "table" then
+            elseif S.farm.bossRoute and type(S.farm.bossTargets) == "table" then
                 local routeBosses = {}
                 for _, b in ipairs(ELD.BOSSES or {}) do
                     if S.farm.bossTargets[b.id] == true or S.farm.bossTargets[b.name] == true then
@@ -996,15 +976,370 @@ do
         return c
     end
 
-    local ikLastKillAt = setmetatable({}, { __mode = "k" })
     local IKState = {
         kills = 0,
         ownedNearby = 0,
         totalNearby = 0,
         status = "Off",
         lastSimPulseAt = 0,
+        autoTicks = 0,
+        attempts = 0,
+        recoveryWindows = 0,
+        events = {},
+        zeroWarnings = setmetatable({}, { __mode = "k" }),
+        outcomes = setmetatable({}, { __mode = "k" }),
+        skippedLocalZero = 0,
+        deathSignals = 0,
+        rewardSignals = 0,
+        unverified = 0,
+        recovery = setmetatable({}, { __mode = "k" }),
+        pendingHPZero = setmetatable({}, { __mode = "k" }),
     }
     EldforgeHub.InstaKill = IKState
+
+    -- RECOVERY-GATED HP ZERO: the payload is exactly the source's Health = 0.
+    -- Source users choose recovery timing manually; this observer automates it.
+    -- Initial GettingUp alone is NOT evidence: a prior knock/stun must be seen.
+    local function logInstaKill(kind, mob, detail)
+        local event = { at = os.clock(), kind = kind, target = mob and mob.Name or nil, detail = detail }
+        table.insert(IKState.events, event)
+        if #IKState.events > 128 then table.remove(IKState.events, 1) end
+    end
+
+    local function snapshotInstaKillRewards()
+        local out = {}
+        if type(EldforgeHub.getStatVal) == "function" then
+            for _, key in ipairs({ "XP", "Level" }) do
+                local ok, value = pcall(EldforgeHub.getStatVal, key)
+                if ok and type(value) == "number" and value == value then out[key] = value end
+            end
+        end
+        local qs = EldforgeHub.QuestsState
+        if qs then
+            out.story = tonumber(qs.storyDoneCount)
+            out.guild = tonumber(qs.guildDone)
+        end
+        return out
+    end
+
+    local function pollInstaKillOutcomes()
+        local now = os.clock()
+        local rewards = snapshotInstaKillRewards()
+        for mob, outcome in pairs(IKState.outcomes) do
+            local addonHP = mob:GetAttribute("AddonHP")
+            local death = mob:GetAttribute("Died") == true or mob:GetAttribute("AddonBossDead") == true
+                or (type(addonHP) == "number" and addonHP <= 0 and (tonumber(mob:GetAttribute("AddonMaxHP")) or 0) > 0)
+            if death and not outcome.deathObserved then
+                outcome.deathObserved = true
+                IKState.deathSignals = IKState.deathSignals + 1
+                logInstaKill("DEATH_SIGNAL", mob, "Death flag/AddonHP observed; not proof of attack attribution")
+            end
+            if not outcome.rewardObserved and now <= outcome.deadline then
+                local changes = {}
+                for _, key in ipairs({ "XP", "Level", "story", "guild" }) do
+                    if type(outcome.before[key]) == "number" and type(rewards[key]) == "number"
+                        and rewards[key] > outcome.before[key] then changes[key] = rewards[key] - outcome.before[key] end
+                end
+                if next(changes) then
+                    outcome.rewardObserved = true
+                    IKState.rewardSignals = IKState.rewardSignals + 1
+                    logInstaKill("REWARD_CHANGE_UNATTRIBUTED", mob, changes)
+                end
+            end
+            if not mob.Parent and not outcome.removalObserved then
+                outcome.removalObserved = true
+                logInstaKill("REMOVED_UNVERIFIED", mob, "Removal may be streaming/despawn, not kill confirmation")
+            end
+            if now > outcome.deadline then
+                if not outcome.deathObserved then
+                    IKState.unverified = IKState.unverified + 1
+                    logInstaKill("UNVERIFIED", mob, "No death evidence in observation window; local HP is not restored")
+                end
+                IKState.outcomes[mob] = nil
+            end
+        end
+    end
+
+    function EldforgeHub.getInstaKillReport()
+        return {
+            version = "single-target-v1", status = IKState.status,
+            activeTarget = IKState.activeTarget and IKState.activeTarget.Name or nil,
+            attempts = IKState.attempts, skippedLocalZero = IKState.skippedLocalZero,
+            deathSignals = IKState.deathSignals, rewardSignals = IKState.rewardSignals,
+            unverified = IKState.unverified, killCreditVerified = false, events = IKState.events,
+        }
+    end
+
+    local function matchesInstaKillSelection(mob)
+        local mode = S.farm.mode
+        if mode == "Specific Mob" then
+            return matchesMobType(mob, tostring(S.farm.specificMob or ""))
+        elseif mode == "Selected Zone" then
+            return getMobZoneName(mob):lower() == tostring(S.farm.selectedZone or ""):lower()
+        elseif mode == "Guild Hunt / Bounty" then
+            local wanted = CombatState.activeBountyMob or CombatState.activeHuntMob
+            return type(wanted) == "string" and wanted ~= "" and matchesMobType(mob, wanted)
+        elseif mode == "Bosses Only" then
+            if not isBossModel(mob) then return false end
+            local selected = false
+            for key, enabled in pairs(S.farm.bossTargets or {}) do
+                if enabled then
+                    selected = true
+                    if matchesMobType(mob, key) then return true end
+                end
+            end
+            return not selected
+        end
+        return true
+    end
+
+    local function checkInstaKillCandidate(mob, folder, origin, range)
+        if not mob or mob.Parent ~= folder or not mob:IsA("Model") or Players:GetPlayerFromCharacter(mob)
+            or mob:GetAttribute("Died") == true or mob:GetAttribute("AddonBossDead") == true
+            or mob:GetAttribute("PetOwner") ~= nil or mob:GetAttribute("TameBy") ~= nil
+            or mob:GetAttribute("AddonHPFriendly") == true or not matchesInstaKillSelection(mob) then return nil end
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local pos = getModelPos(mob)
+        if not hum or not pos or (pos - origin).Magnitude > range then return nil end
+        local addonHP = mob:GetAttribute("AddonHP")
+        if type(addonHP) == "number" and addonHP <= 0 then return nil end
+        return hum, (pos - origin).Magnitude
+    end
+
+    local function warnInstaKillLocalZero(mob)
+        if not IKState.zeroWarnings[mob] then
+            IKState.zeroWarnings[mob] = true
+            IKState.skippedLocalZero = IKState.skippedLocalZero + 1
+            local own = IKState.pendingHPZero[mob] ~= nil
+            logInstaKill("LOCAL_ZERO_SKIPPED", mob, own and "Our previous local write: no duplicate zero or HP restoration"
+                or "HP already 0; source unknown; no write or HP restoration")
+        end
+    end
+
+    local function resetInstaKillRecovery()
+        for mob, record in pairs(IKState.recovery) do
+            for _, connection in ipairs(record.connections) do connection:Disconnect() end
+            IKState.recovery[mob] = nil
+        end
+        IKState.activeTarget = nil
+    end
+    EldforgeHub.resetInstaKillRecovery = resetInstaKillRecovery
+    regCleanup(resetInstaKillRecovery)
+
+    -- Early-pose cue: only after a knock has been observed and the down pose
+    -- has settled. Rising/straightening can precede SE_Stun clearing (video).
+    local function sampleInstaKillRise(mob, record, now, down)
+        local part = getMobOwnerPart(mob)
+        if not part then return false end
+        local y, up = part.Position.Y, part.CFrame.UpVector.Y
+        if type(y) ~= "number" or type(up) ~= "number" then return false end
+        if not record.poseAt then
+            record.poseAt, record.poseY, record.poseUp = now, y, up
+            record.lowY, record.lowUp = y, up
+            record.settledSamples, record.riseSamples = 0, 0
+            return false
+        end
+        local dt = now - record.poseAt
+        if dt < 0.01 then return false end -- callbacks within one frame are not extra samples
+        local dy = y - record.poseY
+        local du = up - record.poseUp
+        if down and not record.recovering then
+            if math.abs(dy) <= 0.04 and math.abs(du) <= 0.04 then
+                record.settledSamples = record.settledSamples + 1
+            end
+            record.lowY = math.min(record.lowY, y)
+            record.lowUp = math.min(record.lowUp, up)
+        end
+        local lift = y - record.lowY
+        local straighten = up - record.lowUp
+        local lifting = lift >= 0.12 and dy > 0.005 and dy / dt <= 18
+        local straightening = straighten >= 0.20 and du > 0.01 and up >= 0.35
+        if record.settledSamples >= 2 and (lifting or straightening) then
+            record.riseSamples = record.riseSamples + 1
+        else
+            record.riseSamples = 0
+        end
+        record.poseAt, record.poseY, record.poseUp = now, y, up
+        return record.riseSamples >= 2
+    end
+
+    local function observeInstaKillRecovery(mob, hum, record)
+        local now = os.clock()
+        local state = hum:GetState().Name
+        local stun = tonumber(mob:GetAttribute("SE_Stun")) or 0
+        local stunUntil = tonumber(mob:GetAttribute("QA_StunUntil")) or 0
+        local stagger = mob:GetAttribute("Stagger")
+        local staggered = mob:GetAttribute("Staggered")
+        local staggerUntil = tonumber(mob:GetAttribute("StaggerUntil")) or 0
+        local ragdoll = mob:GetAttribute("Ragdoll") == true
+        local srvNow = Workspace:GetServerTimeNow()
+        local isStaggered = stagger == true or (type(stagger) == "number" and stagger > 0)
+            or staggered == true or (type(staggered) == "number" and staggered > 0)
+            or staggerUntil > srvNow
+        local down = ragdoll or stun > 0 or stunUntil > srvNow or isStaggered
+            or state == "Ragdoll" or state == "FallingDown" or state == "Physics"
+        local gettingUpEdge = record.lastState ~= nil and record.lastState ~= "GettingUp" and state == "GettingUp"
+        local ragdollRelease = record.lastRagdoll == true and not ragdoll
+        local newKnock = down and record.lastDown == false
+        local earlyRise = false
+        if record.armed and not record.waitForClear then
+            earlyRise = sampleInstaKillRise(mob, record, now, down)
+        end
+        record.lastDown, record.lastState, record.lastRagdoll = down, state, ragdoll
+        if record.recovering and newKnock then
+            record.recovering, record.remaining, record.armed = false, 0, true
+            record.waitForClear, record.poseAt = false, nil
+        elseif record.armed and not record.waitForClear and (gettingUpEdge or ragdollRelease or earlyRise or not down) then
+            local window = tonumber(S.farm.instaKillRecoveryWindow) or 0.65
+            if window ~= window then window = 0.65 end
+            local limit = tonumber(S.farm.instaKillMaxAttempts) or 10
+            if limit ~= limit then limit = 10 end
+            record.armed = false
+            record.windowUntil = now + math.clamp(window, 0.1, 1.0)
+            record.remaining = math.floor(math.clamp(limit, 1, 16))
+            record.nextAttemptAt = now
+            record.recovering = true
+            record.trigger = gettingUpEdge and "GettingUp edge"
+                or ragdollRelease and "Ragdoll release"
+                or earlyRise and "Early pose rise (stun still active)" or "Stun release"
+            IKState.lastTrigger, IKState.lastTriggerAt = record.trigger, now
+            IKState.recoveryWindows = IKState.recoveryWindows + 1
+        elseif down and not record.recovering and not record.waitForClear then
+            if not record.armed then record.poseAt = nil end
+            record.armed = true
+            sampleInstaKillRise(mob, record, now, down)
+        end
+        if record.recovering and now > record.windowUntil then
+            record.recovering, record.remaining = false, 0
+            record.waitForClear = down
+        end
+        if record.waitForClear then
+            record.armed = false
+            if not down then record.waitForClear, record.poseAt = false, nil end
+        end
+        return record.recovering and record.remaining > 0 and now >= record.nextAttemptAt
+    end
+
+    local function killNearbyNPCs(onlyMob)
+        pollInstaKillOutcomes()
+        local result = { attempted = 0, written = 0, errors = 0, skippedLocalZero = 0, killCreditVerified = false }
+        if not isAliveEpoch() or not S.farm.instaKill then
+            result.status = "Off"
+        elseif CombatState.playerGuardPaused or (CombatState.movement and CombatState.movement.blocked) then
+            result.status = "Paused with farm guard"
+        elseif not isLocalAlive() or not getHRP() then
+            result.status = "Waiting character"
+        else
+            local origin = getHRP().Position
+            local range = tonumber(S.farm.instaKillRange) or 150
+            if range ~= range then range = 150 end
+            range = math.clamp(range, 20, 500)
+            local folder = Workspace:FindFirstChild("Mobs")
+            local farming = S.farm.enabled or S.quests.autoStoryQuest
+            local target
+            if farming then target = CombatState.currentTarget else target = IKState.activeTarget end
+            local hum = checkInstaKillCandidate(target, folder, origin, range)
+            if hum and hum.Health <= 0 then
+                warnInstaKillLocalZero(target)
+                if not IKState.outcomes[target] then hum, target = nil, nil end
+            end
+            if not hum and not farming then
+                local bestDistance = math.huge
+                target = nil
+                for _, mob in ipairs(folder and folder:GetChildren() or {}) do
+                    local candidate, distance = checkInstaKillCandidate(mob, folder, origin, range)
+                    if candidate then
+                        if candidate.Health <= 0 then
+                            warnInstaKillLocalZero(mob)
+                        elseif distance < bestDistance then
+                            target, hum, bestDistance = mob, candidate, distance
+                        end
+                    end
+                end
+            end
+            if hum and target then
+                -- Public/old watcher calls cannot force another target into the lease.
+                if onlyMob and onlyMob ~= target then
+                    result.status = "Ignored stale/non-selected target callback"
+                    return result
+                end
+                if IKState.activeTarget ~= target then
+                    for mob, old in pairs(IKState.recovery) do
+                        for _, connection in ipairs(old.connections) do connection:Disconnect() end
+                        IKState.recovery[mob] = nil
+                    end
+                    IKState.activeTarget = target
+                    logInstaKill("TARGET_SELECTED", target, "One target only; recovery required")
+                end
+                local record = IKState.recovery[target]
+                if not record or record.hum ~= hum then
+                    if record then
+                        for _, connection in ipairs(record.connections) do connection:Disconnect() end
+                    end
+                    record = { hum = hum, connections = {}, remaining = 0 }
+                    IKState.recovery[target] = record
+                    local function changed()
+                        if isAliveEpoch() and S.farm.instaKill then killNearbyNPCs(target) end
+                    end
+                    table.insert(record.connections, hum.StateChanged:Connect(changed))
+                    for _, attribute in ipairs({ "Ragdoll", "SE_Stun", "QA_StunUntil", "Stagger", "Staggered", "StaggerUntil" }) do
+                        table.insert(record.connections, target:GetAttributeChangedSignal(attribute):Connect(changed))
+                    end
+                end
+                local shouldWrite = observeInstaKillRecovery(target, hum, record)
+                if shouldWrite and hum.Health > 0 then
+                    record.remaining = record.remaining - 1
+                    local interval = tonumber(S.farm.instaKillRetryInterval) or 0.06
+                    if interval ~= interval then interval = 0.06 end
+                    record.nextAttemptAt = os.clock() + math.clamp(interval, 0.03, 0.2)
+                    -- An actual positive->zero transition only. A repeated zero is
+                    -- not counted as another attempt and never restored to fake HP.
+                    local previousPending = IKState.pendingHPZero[target]
+                    local newOutcome = IKState.outcomes[target] == nil
+                    if newOutcome then
+                        IKState.outcomes[target] = { before = snapshotInstaKillRewards(), deadline = os.clock() + 2.0 }
+                    end
+                    IKState.pendingHPZero[target] = { hum = hum }
+                    result.attempted = 1
+                    local beforeHP = hum.Health
+                    local ok, err = pcall(function() hum.Health = 0 end)
+                    if ok then
+                        result.written = 1
+                        IKState.lastWriteMob, IKState.lastWriteAt = target.Name, os.clock()
+                        IKState.lastWriteTrigger = record.trigger
+                        logInstaKill("HP_ZERO_ATTEMPT", target, { beforeHP = beforeHP, trigger = record.trigger, state = hum:GetState().Name })
+                    else
+                        IKState.pendingHPZero[target] = previousPending
+                        if newOutcome then IKState.outcomes[target] = nil end
+                        result.errors, result.lastError = 1, tostring(err)
+                        logInstaKill("WRITE_ERROR", target, result.lastError)
+                    end
+                elseif hum.Health <= 0 then
+                    warnInstaKillLocalZero(target)
+                    result.skippedLocalZero = 1
+                end
+                result.status = result.attempted > 0 and "HP-zero attempted; outcome unverified"
+                    or hum.Health <= 0 and "Local HP 0: no duplicate write; outcome unverified"
+                    or "One target: waiting knock/stun -> recovery"
+            else
+                IKState.activeTarget = nil
+                result.status = farming and "Waiting eligible farm target"
+                    or "No eligible positive-HP target (zero-HP NPCs skipped)"
+            end
+        end
+        IKState.lastAttemptResult = result
+        IKState.attempts = IKState.attempts + result.attempted
+        IKState.status = result.status
+        return result
+    end
+    EldforgeHub.killNearbyNPCs = killNearbyNPCs
+    EldforgeHub.regConn(RunService.Heartbeat:Connect(function()
+        if not isAliveEpoch() or not S.farm.instaKill then return end
+        local mob = IKState.activeTarget
+        local record = mob and IKState.recovery[mob]
+        if mob and mob.Parent and record and (record.armed or record.recovering) then killNearbyNPCs(mob) end
+    end))
+    -- END RECOVERY-GATED HP ZERO
 
     local function claimSimulationRadius()
         if not (S.farm.instaKill or S.farm.instaKillVis) then return end
@@ -1030,78 +1365,10 @@ do
         end
     end
 
-    local function getSafeVoidY()
-        local fh = tonumber(Workspace.FallenPartsDestroyHeight)
-        -- Guard against NaN (Eldforge sets FallenPartsDestroyHeight to NaN)
-        if not fh or fh ~= fh or fh < -50000 then
-            fh = -5000
-        end
-        return math.min(-2500, fh - 200)
-    end
-
-    local function executeInstaKill(mob, mHrp, hum)
-        local mode = tostring(S.farm.instaKillMode or "Hybrid")
-        local voidY = getSafeVoidY()
-
-        if mode == "Void Drop" then
-            if mHrp and mHrp.Parent then
-                pcall(function()
-                    mHrp.AssemblyLinearVelocity = Vector3.new(0, -1000, 0)
-                    mHrp.AssemblyAngularVelocity = Vector3.zero
-                    mHrp.CFrame = CFrame.new(mHrp.Position.X, voidY, mHrp.Position.Z)
-                end)
-            end
-        elseif mode == "Hybrid" then
-            pcall(function()
-                hum.Health = 0
-                hum:ChangeState(Enum.HumanoidStateType.Dead)
-            end)
-            task.delay(0.25, function()
-                if not isAliveEpoch() or not S.farm.instaKill then return end
-                if mob and mob.Parent and mHrp and mHrp.Parent and isMobAlive(mob) and isMobOwned(mob) then
-                    pcall(function()
-                        mHrp.AssemblyLinearVelocity = Vector3.new(0, -1000, 0)
-                        mHrp.AssemblyAngularVelocity = Vector3.zero
-                        mHrp.CFrame = CFrame.new(mHrp.Position.X, voidY, mHrp.Position.Z)
-                    end)
-                end
-            end)
-        else
-            pcall(function()
-                hum.Health = 0
-                hum:ChangeState(Enum.HumanoidStateType.Dead)
-            end)
-        end
-    end
-
     local function tryInstaKill(mob)
         if not S.farm.instaKill or not mob or not mob.Parent then return false end
-        if not isMobAlive(mob) then return false end
-
-        local hum = mob:FindFirstChildOfClass("Humanoid")
-        local mHrp = getMobOwnerPart(mob)
-        if not (hum and mHrp and hum.MaxHealth > 0 and hum.Health > 0) then return false end
-
-        local thresh = math.clamp(tonumber(S.farm.instaKillThreshold) or 85, 10, 100)
-        local hpPct = (hum.Health / hum.MaxHealth) * 100
-        if thresh < 100 then
-            if hpPct > thresh or hum.Health >= hum.MaxHealth then
-                return false
-            end
-        end
-
-        if not isMobOwned(mob) then return false end
-
-        local now = os.clock()
-        if (now - (ikLastKillAt[mob] or 0)) < 0.45 then
-            return false
-        end
-        ikLastKillAt[mob] = now
-
-        executeInstaKill(mob, mHrp, hum)
-        IKState.kills = IKState.kills + 1
-        IKState.status = "Killed " .. getMobDisplayName(mob)
-        return true
+        local result = killNearbyNPCs(mob)
+        return result.written > 0 -- local write only, never a confirmed kill
     end
 
     local function syncIKHighlights(entries)
@@ -1171,82 +1438,48 @@ do
     end))
 
     spawnLoop("InstaKill", function()
+        pollInstaKillOutcomes() -- collect pending evidence even after the toggle is off
         if not S.farm.instaKill and not S.farm.instaKillVis then
-            if next(ikHighlights) ~= nil then
-                clearIKHighlights()
-            end
+            if next(ikHighlights) ~= nil then clearIKHighlights() end
             IKState.status = "Off"
             IKState.ownedNearby = 0
             IKState.totalNearby = 0
-            task.wait(0.35)
+            if next(IKState.recovery) ~= nil then resetInstaKillRecovery() end
+            task.wait(0.05)
             return
         end
-        if not isLocalAlive() then
-            IKState.status = "Waiting character"
-            task.wait(0.3)
-            return
+        if S.farm.instaKill then
+            IKState.autoTicks = (IKState.autoTicks or 0) + 1
+            IKState.autoLastResult = killNearbyNPCs()
         end
-        if not hasNetOwner then
-            clearIKHighlights()
-            IKState.status = "No isnetworkowner API"
-            task.wait(1.0)
-            return
-        end
-
-        claimSimulationRadius()
-        local hrp = getHRP()
-        local myPos = hrp and hrp.Position
-        if not myPos then
-            task.wait(0.25)
-            return
-        end
-
-        local range = math.max(20, tonumber(S.farm.instaKillRange) or 150)
-        local ownedCount = 0
-        local totalCount = 0
-        local killedAny = false
-        local viewEntries = S.farm.instaKillVis and {} or nil
-
-        for _, mob in ipairs(getAllMobs(range)) do
-            local mHrp = getMobOwnerPart(mob)
-            if mHrp then
-                local dist = (mHrp.Position - myPos).Magnitude
-                if dist <= range then
-                    totalCount = totalCount + 1
-                    local owned = isMobOwned(mob)
-                    if owned then
-                        ownedCount = ownedCount + 1
-                        if S.farm.instaKill and tryInstaKill(mob) then
-                            killedAny = true
-                        end
-                    end
-                    if viewEntries then
-                        table.insert(viewEntries, { mob = mob, dist = dist, owned = owned })
+        -- Ownership is optional visualization only; never an HP-zero prerequisite.
+        if S.farm.instaKillVis and isLocalAlive() then
+            local hrp = getHRP()
+            local entries, ownedCount = {}, 0
+            if hrp then
+                for _, mob in ipairs(getAllMobs(150)) do
+                    local part = getMobOwnerPart(mob)
+                    if part then
+                        local owned = isMobOwned(mob)
+                        if owned then ownedCount = ownedCount + 1 end
+                        table.insert(entries, { mob = mob, dist = (part.Position - hrp.Position).Magnitude, owned = owned })
                     end
                 end
             end
-        end
-
-        if viewEntries then
-            syncIKHighlights(viewEntries)
+            syncIKHighlights(entries)
+            IKState.ownedNearby = ownedCount
+            IKState.totalNearby = #entries
         elseif next(ikHighlights) ~= nil then
             clearIKHighlights()
         end
-
-        IKState.ownedNearby = ownedCount
-        IKState.totalNearby = totalCount
-        if not killedAny then
-            if not S.farm.instaKill then
-                IKState.status = ownedCount > 0 and "Viewing (Owned!)" or "Viewing"
-            elseif ownedCount > 0 then
-                IKState.status = ("Ready (<=%d%%)"):format(math.floor(tonumber(S.farm.instaKillThreshold) or 85))
-            elseif totalCount > 0 then
-                IKState.status = "Server-Owned (0 owned)"
-            else
-                IKState.status = "Scanning..."
+        for mob, record in pairs(IKState.recovery) do
+            if not mob.Parent then
+                for _, connection in ipairs(record.connections) do connection:Disconnect() end
+                IKState.recovery[mob] = nil
+                IKState.pendingHPZero[mob] = nil
             end
         end
-        task.wait(0.12)
+        task.wait(0.05)
     end)
 
     local FAST_BURST_SKILL_PRIORITY = {

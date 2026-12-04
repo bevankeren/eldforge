@@ -287,6 +287,29 @@ do
         end,
     })
     tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", NoUI = false, Callback = function(v) tgFastM1:SetValue(v) end })
+    local tgInstaKill = gbFarmAction:AddToggle("AutoInstaKill", {
+        Text = "Auto Insta Kill", Default = S.farm.instaKill,
+        Tooltip = "Waits for an observed knock/stun then recovery. One selected target; early-rise timing. Already-zero HP is skipped; retries only if HP becomes positive again. No global NPC wipe; credit unverified.",
+        Callback = function(v)
+            S.farm.instaKill = v
+            if not v and type(EldforgeHub.resetInstaKillRecovery) == "function" then EldforgeHub.resetInstaKillRecovery() end
+        end,
+    })
+    EldforgeHub.Toggles.AutoInstaKill = tgInstaKill
+    gbFarmAction:AddSlider("InstaKillRange", {
+        Text = "Insta kill range", Default = S.farm.instaKillRange, Min = 20, Max = 500, Rounding = 0, Suffix = " studs",
+        Callback = function(v) S.farm.instaKillRange = v end,
+    })
+    local lblInstaKillStatus = gbFarmAction:AddLabel("IK: Off", true)
+    gbFarmAction:AddButton({ Text = "Copy insta-kill log", Func = function()
+        local report = EldforgeHub.getInstaKillReport()
+        if type(setclipboard) == "function" then
+            setclipboard(HttpService:JSONEncode(report))
+            notify("Insta kill log", "Copied attempts/evidence; reward changes are not kill attribution", 5)
+        else
+            notify("Insta kill log", "Clipboard unavailable; report accessible through getInstaKillReport()", 5)
+        end
+    end })
     -- Bow & Burst Box
     gbBowBurst:AddSlider("BowChargeSec", {
         Text = "Bow charge", Default = S.farm.bowChargeSec, Min = 0.45, Max = 1.50, Rounding = 2, Suffix = "s",
@@ -695,6 +718,7 @@ do
             local guardTxt = (cs and cs.playerGuardPaused) and " [PAUSED: PLAYER]" or ""
             local movementTxt = (cs and cs.movement and cs.movement.blocked) and " [PAUSED: POSITION CORRECTION]" or ""
             lblFarmStatus:SetText(("Target: %s%s%s"):format(targetTxt, guardTxt, movementTxt))
+            if EldforgeHub.InstaKill then lblInstaKillStatus:SetText("IK: " .. EldforgeHub.InstaKill.status) end
             if cs and cs.movement and cs.movement.blocked then
                 for _, id in ipairs({ "FarmEnabled", "AutoStoryQuest", "FastM1" }) do
                     local toggle = Library.Toggles and Library.Toggles[id]

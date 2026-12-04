@@ -97,8 +97,8 @@ class CompactUITests(unittest.TestCase):
         return self.lua.execute(code)
 
     def test_compact_budget_and_engine_values_unchanged(self):
-        self.assertEqual(UI.count(':AddToggle('), 22)
-        self.assertEqual(UI.count(':AddSlider('), 15)
+        self.assertEqual(UI.count(':AddToggle('), 23)
+        self.assertEqual(UI.count(':AddSlider('), 16)
         self.assertNotIn('Beverly Hub', UI)
         self.assertNotIn('compact-1', UI)
         self.assertNotIn('Movement guard', UI)
@@ -110,6 +110,18 @@ class CompactUITests(unittest.TestCase):
         for state, entries in re.findall(r'bindFlags\([^\n]*?S\.(\w+),\s*\{(.*?)\}\s*(?:,|\))', UI, re.S):
             for field in re.findall(r'\{\s*"[^"]+",\s*"([^"]+)"', entries):
                 self.run_lua(f'assert(type(S.{state}.{field})=="boolean", "{state}.{field}")')
+
+    def test_auto_kill_toggle_and_range_are_wired_without_enabling_farm(self):
+        self.run_lua('''
+assert(not S.farm.instaKill)
+controls.AutoInstaKill:SetValue(true)
+assert(S.farm.instaKill and not S.farm.enabled)
+controls.InstaKillRange:SetValue(75)
+assert(S.farm.instaKillRange==75)
+controls.AutoInstaKill:SetValue(false)
+assert(not S.farm.instaKill)
+assert(buttons['Kill Nearby NPCs (Manual)']==nil)
+''')
 
     def test_every_multi_default_matches_current_state(self):
         self.run_lua('''

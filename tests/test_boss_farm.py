@@ -92,6 +92,18 @@ class BossFarmTests(unittest.TestCase):
             """
         )
 
+    def test_live_eligible_target_stays_selected_even_if_another_is_closer(self):
+        self.lua.execute('''
+S.farm.instaKill=true
+local current=mob('Werebear',{MobType='Werebear',MobBoss=true},100)
+local closer=mob('Dragon',{MobType='Dragon',MobBoss=true},1)
+CombatState.currentTarget=current;candidates={closer,current}
+assert(TEST.pick()==current)
+S.farm.bossTargets={['Magma Dragon']=true}
+assert(TEST.pick()==closer)
+candidates={};assert(TEST.pick()==nil)
+''')
+
     def test_boss_route_cycles_through_selected_bosses(self):
         self.lua.execute(
             """
@@ -107,6 +119,49 @@ class BossFarmTests(unittest.TestCase):
             assert(travels[3].x == 1050 and travels[3].z == 120)
             """
         )
+
+    def test_missing_specific_mob_patrols_without_changing_selection(self):
+        self.lua.execute('''
+S.farm.mode='Specific Mob';S.farm.specificMob='Mosquito';candidates={}
+local calls=0
+EldforgeHub.patrolMissingMob=function(name,fallback,zone,instant)
+ calls=calls+1;assert(name=='Mosquito' and fallback==nil and zone==nil and instant==false)
+ assert(CombatState.approachActive);return true
+end
+TEST.step();assert(calls==1 and S.farm.specificMob=='Mosquito' and not CombatState.approachActive)
+''')
+
+    def test_present_specific_mob_is_attacked_without_patrol(self):
+        self.lua.execute('''
+S.farm.mode='Specific Mob';S.farm.specificMob='Bear'
+local bear=mob('Bear',{MobType='Bear'},10);candidates={bear}
+EldforgeHub.patrolMissingMob=function()error('must not patrol with target present')end
+TEST.step();assert(CombatState.currentTarget==bear)
+''')
+
+    def test_missing_route_and_empty_selection_do_not_fake_travel(self):
+        self.lua.execute('''
+S.farm.mode='Specific Mob';S.farm.specificMob='Unknown';candidates={}
+EldforgeHub.patrolMissingMob=function()return false end
+TEST.step();assert(CombatState.currentTargetName=='No spawn route: Unknown')
+S.farm.specificMob='';TEST.step();assert(CombatState.currentTargetName=='Select a specific mob')
+''')
+
+    def test_paused_or_disabled_farm_does_not_start_specific_patrol(self):
+        self.lua.execute('''
+S.farm.mode='Specific Mob';S.farm.specificMob='Bear';candidates={}
+EldforgeHub.patrolMissingMob=function()error('unexpected patrol')end
+CombatState.playerGuardPaused=true;TEST.step()
+CombatState.playerGuardPaused=false;S.farm.enabled=false;TEST.step()
+''')
+
+    def test_patrol_error_releases_approach_flag_and_propagates(self):
+        self.lua.execute('''
+S.farm.mode='Specific Mob';S.farm.specificMob='Bear';candidates={}
+EldforgeHub.patrolMissingMob=function()error('fixture route failed')end
+local ok,err=pcall(TEST.step);assert(not ok and tostring(err):find('fixture route failed'))
+assert(not CombatState.approachActive)
+''')
 
 
 if __name__ == "__main__":
