@@ -332,6 +332,7 @@ local S = {
         bowAutoAim     = true,
         bowChargeSec   = 1.40,
         bowLongShot    = false,
+        bowHeadshot    = true,
         movementGuard  = true,
         autoHeavy      = true,
         autoSkills     = true,

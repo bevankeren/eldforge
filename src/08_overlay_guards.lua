@@ -1661,34 +1661,100 @@ do
     end)
 
     -- ========================================================================
-    -- 5. STREAMING-SAFE DRAWING OVERLAY + VISUALS
+    -- 5. STREAMING-SAFE NATIVE SCREENGUI OVERLAY + PLAYER CHAMS
     -- ========================================================================
-    local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "function")
-    local espPool = {} -- [key] = { box, name, hpBg, hpFill, tracer }
+    local espGui = nil
+    local espPool = {} -- [key] = { box, boxStroke, name, hpBg, hpFill, tracer, active, lastSeen }
     local chamPool = {} -- [model] = Highlight
 
-    local function newDrawingObj(kind, props)
-        if not hasDrawing then return nil end
-        local ok, obj = pcall(Drawing.new, kind)
-        if not ok or not obj then return nil end
-        for k, v in pairs(props) do
-            pcall(function() obj[k] = v end)
+    local function getEspGui()
+        if espGui and espGui.Parent then return espGui end
+        local parent = nil
+        if type(gethui) == "function" then
+            local okH, hui = pcall(gethui)
+            if okH and hui then parent = hui end
         end
-        return obj
+        if not parent then
+            parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:FindFirstChild("PlayerGui")
+        end
+        if not parent then return nil end
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "ClientEspGui"
+        sg.ResetOnSpawn = false
+        sg.IgnoreGuiInset = true
+        sg.DisplayOrder = 100
+        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        pcall(function() sg:SetAttribute("FluffyOwner", "Eldforge") end)
+        sg.Parent = parent
+        espGui = sg
+        return sg
     end
 
     local function getOrAllocSlot(key)
         if espPool[key] then return espPool[key] end
+        local parent = getEspGui()
+        if not parent then return nil end
+
+        local box = Instance.new("Frame")
+        box.BackgroundTransparency = 1
+        box.BorderSizePixel = 0
+        box.Visible = false
+        box.Parent = parent
+        local stroke = Instance.new("UIStroke")
+        stroke.Thickness = 1.4
+        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        stroke.Parent = box
+
+        local name = Instance.new("TextLabel")
+        name.BackgroundTransparency = 1
+        name.BorderSizePixel = 0
+        name.Font = Enum.Font.GothamSemibold
+        name.TextSize = 13
+        name.TextStrokeTransparency = 0.25
+        name.TextStrokeColor3 = Color3.new(0, 0, 0)
+        name.AnchorPoint = Vector2.new(0.5, 1)
+        name.Size = UDim2.fromOffset(220, 18)
+        name.Visible = false
+        name.Parent = parent
+
+        local hpBg = Instance.new("Frame")
+        hpBg.BackgroundColor3 = Color3.new(0, 0, 0)
+        hpBg.BorderSizePixel = 0
+        hpBg.Visible = false
+        hpBg.Parent = parent
+
+        local hpFill = Instance.new("Frame")
+        hpFill.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+        hpFill.BorderSizePixel = 0
+        hpFill.AnchorPoint = Vector2.new(0, 1)
+        hpFill.Position = UDim2.fromScale(0, 1)
+        hpFill.Size = UDim2.fromScale(1, 1)
+        hpFill.Parent = hpBg
+
+        local tracer = Instance.new("Frame")
+        tracer.BorderSizePixel = 0
+        tracer.AnchorPoint = Vector2.new(0.5, 0.5)
+        tracer.Visible = false
+        tracer.Parent = parent
+
         local slot = {
-            box    = newDrawingObj("Square", { Visible = false, Thickness = 1.4, Filled = false }),
-            name   = newDrawingObj("Text",   { Visible = false, Center = true, Outline = true, Size = 13, Font = 2 }),
-            hpBg   = newDrawingObj("Line",   { Visible = false, Thickness = 3, Color = Color3.new(0, 0, 0) }),
-            hpFill = newDrawingObj("Line",   { Visible = false, Thickness = 2, Color = Color3.fromRGB(74, 222, 128) }),
-            tracer = newDrawingObj("Line",   { Visible = false, Thickness = 1.2 }),
-            active = false,
+            box       = box,
+            boxStroke = stroke,
+            name      = name,
+            hpBg      = hpBg,
+            hpFill    = hpFill,
+            tracer    = tracer,
+            active    = false,
         }
         espPool[key] = slot
         return slot
+    end
+
+    local function destroySlot(slot)
+        if not slot then return end
+        for _, obj in ipairs({ slot.box, slot.name, slot.hpBg, slot.tracer }) do
+            if obj then pcall(function() obj:Destroy() end) end
+        end
     end
 
     local function hideAllESP()
@@ -1696,7 +1762,6 @@ do
             if slot.box then slot.box.Visible = false end
             if slot.name then slot.name.Visible = false end
             if slot.hpBg then slot.hpBg.Visible = false end
-            if slot.hpFill then slot.hpFill.Visible = false end
             if slot.tracer then slot.tracer.Visible = false end
         end
         for m, hl in pairs(chamPool) do
@@ -1706,13 +1771,10 @@ do
     end
 
     regCleanup(function()
-        for _, slot in pairs(espPool) do
-            for _, obj in ipairs({ slot.box, slot.name, slot.hpBg, slot.hpFill, slot.tracer }) do
-                if obj then pcall(function() obj:Remove() end) end
-            end
-        end
+        for _, slot in pairs(espPool) do destroySlot(slot) end
         table.clear(espPool)
         hideAllESP()
+        if espGui then pcall(function() espGui:Destroy() end); espGui = nil end
     end)
 
     local activeChams = {}
@@ -1746,16 +1808,19 @@ do
         local sp, onScr = cam:WorldToViewportPoint(worldPos + Vector3.new(0, 2, 0))
         if not onScr or sp.Z <= 0 then return end
         local slot = getOrAllocSlot(key)
+        if not slot then return end
         slot.active = true
         slot.lastSeen = frameNow or os.clock()
         local scaleH = math.clamp(1600 / math.max(sp.Z, 4), 16, 110)
         local boxW = scaleH * 0.65
+        local leftX = sp.X - boxW * 0.5
+        local topY = sp.Y - scaleH * 0.4
 
         if slot.box then
             if S.esp.boxes then
-                slot.box.Size = Vector2.new(boxW, scaleH)
-                slot.box.Position = Vector2.new(sp.X - boxW * 0.5, sp.Y - scaleH * 0.4)
-                slot.box.Color = col
+                slot.box.Size = UDim2.fromOffset(boxW, scaleH)
+                slot.box.Position = UDim2.fromOffset(leftX, topY)
+                if slot.boxStroke then slot.boxStroke.Color = col end
                 slot.box.Visible = true
             else
                 slot.box.Visible = false
@@ -1766,8 +1831,8 @@ do
             if S.esp.names then
                 local dTxt = S.esp.distance and (" [" .. math.floor(dist) .. "m]") or ""
                 slot.name.Text = labelText .. dTxt
-                slot.name.Color = col
-                slot.name.Position = Vector2.new(sp.X, sp.Y - scaleH * 0.4 - 16)
+                slot.name.TextColor3 = col
+                slot.name.Position = UDim2.fromOffset(sp.X, topY - 2)
                 slot.name.Visible = true
             else
                 slot.name.Visible = false
@@ -1776,29 +1841,26 @@ do
 
         if slot.hpBg and slot.hpFill then
             if hpFrac and S.esp.healthBar then
-                local bx = sp.X - boxW * 0.5 - 5
-                local topY = sp.Y - scaleH * 0.4
-                local botY = topY + scaleH
-                slot.hpBg.From = Vector2.new(bx, topY)
-                slot.hpBg.To   = Vector2.new(bx, botY)
-                slot.hpBg.Visible = true
-
                 local f = math.clamp(hpFrac, 0, 1)
-                slot.hpFill.From = Vector2.new(bx, botY)
-                slot.hpFill.To   = Vector2.new(bx, botY - scaleH * f)
-                slot.hpFill.Color = Color3.fromRGB(math.floor(255 * (1 - f)), math.floor(220 * f), 80)
-                slot.hpFill.Visible = true
+                slot.hpBg.Position = UDim2.fromOffset(leftX - 6, topY)
+                slot.hpBg.Size = UDim2.fromOffset(3, scaleH)
+                slot.hpFill.Size = UDim2.fromScale(1, f)
+                slot.hpFill.BackgroundColor3 = Color3.fromRGB(math.floor(255 * (1 - f)), math.floor(220 * f), 80)
+                slot.hpBg.Visible = true
             else
                 slot.hpBg.Visible = false
-                slot.hpFill.Visible = false
             end
         end
 
         if slot.tracer then
             if S.esp.tracers then
-                slot.tracer.From = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y - 12)
-                slot.tracer.To   = Vector2.new(sp.X, sp.Y)
-                slot.tracer.Color = col
+                local fx, fy = cam.ViewportSize.X * 0.5, cam.ViewportSize.Y - 12
+                local dx, dy = sp.X - fx, sp.Y - fy
+                local len = math.sqrt(dx * dx + dy * dy)
+                slot.tracer.Position = UDim2.fromOffset((fx + sp.X) * 0.5, (fy + sp.Y) * 0.5)
+                slot.tracer.Size = UDim2.fromOffset(len, 1.5)
+                slot.tracer.Rotation = math.deg(math.atan2(dy, dx))
+                slot.tracer.BackgroundColor3 = col
                 slot.tracer.Visible = true
             else
                 slot.tracer.Visible = false
@@ -1811,7 +1873,7 @@ do
     local BIND_ESP = "ClientOverlay_" .. tostring(ClientCtx.Epoch)
     RunService:BindToRenderStep(BIND_ESP, Enum.RenderPriority.Last.Value, function()
         if not isAliveEpoch() then return end
-        if not S.esp.enabled or not hasDrawing then
+        if not S.esp.enabled then
             if not espHidden then
                 hideAllESP()
                 espHidden = true
@@ -1861,7 +1923,7 @@ do
                         local lv = mob:GetAttribute("MobLevel")
                         local lbl = (lv and ("Lv." .. tostring(lv) .. " ") or "") .. getMobDisplayName(mob)
                         local col = boss and Color3.fromRGB(251, 146, 60) or Color3.fromRGB(248, 113, 113)
-                        drawEntitySlot("M_" .. mob:GetDebugId(), pos, lbl, col, frac, nil, dist, frameNow)
+                        drawEntitySlot(mob, pos, lbl, col, frac, nil, dist, frameNow)
                     end
                 end
             end
@@ -1879,7 +1941,7 @@ do
                         local rem = readyAt - srvNow
                         local txt = (rem <= 0) and "Coin Chest [READY]" or ("Coin Chest (" .. math.ceil(rem) .. "s)")
                         local col = (rem <= 0) and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(161, 161, 170)
-                        drawEntitySlot("C_" .. ch:GetDebugId(), pos, txt, col, nil, nil, (pos - refPos).Magnitude, frameNow)
+                        drawEntitySlot(ch, pos, txt, col, nil, nil, (pos - refPos).Magnitude, frameNow)
                     end
                 end
             end
@@ -1892,7 +1954,7 @@ do
                 for _, h in ipairs(hf:GetChildren()) do
                     local pos = getModelPos(h)
                     if pos then
-                        drawEntitySlot("H_" .. h:GetDebugId(), pos, h.Name, Color3.fromRGB(52, 211, 153), nil, nil, (pos - refPos).Magnitude, frameNow)
+                        drawEntitySlot(h, pos, h.Name, Color3.fromRGB(52, 211, 153), nil, nil, (pos - refPos).Magnitude, frameNow)
                     end
                 end
             end
@@ -1905,7 +1967,7 @@ do
                     if (not hp or hp > 0) then
                         local pos = getModelPos(o)
                         if pos then
-                            drawEntitySlot("O_" .. o:GetDebugId(), pos, o.Name, Color3.fromRGB(167, 139, 250), nil, nil, (pos - refPos).Magnitude, frameNow)
+                            drawEntitySlot(o, pos, o.Name, Color3.fromRGB(167, 139, 250), nil, nil, (pos - refPos).Magnitude, frameNow)
                         end
                     end
                 end
@@ -1917,7 +1979,7 @@ do
                     if (not hp or hp > 0) then
                         local pos = getModelPos(t)
                         if pos then
-                            drawEntitySlot("T_" .. t:GetDebugId(), pos, t.Name, Color3.fromRGB(163, 230, 53), nil, nil, (pos - refPos).Magnitude, frameNow)
+                            drawEntitySlot(t, pos, t.Name, Color3.fromRGB(163, 230, 53), nil, nil, (pos - refPos).Magnitude, frameNow)
                         end
                     end
                 end
@@ -1932,7 +1994,7 @@ do
                 for _, n in ipairs(npcs:GetChildren()) do
                     local pos = getModelPos(n)
                     if pos then
-                        drawEntitySlot("N_" .. n:GetDebugId(), pos, n.Name, Color3.fromRGB(250, 204, 21), nil, nil, (pos - refPos).Magnitude, frameNow)
+                        drawEntitySlot(n, pos, n.Name, Color3.fromRGB(250, 204, 21), nil, nil, (pos - refPos).Magnitude, frameNow)
                     end
                 end
             end
@@ -1946,21 +2008,18 @@ do
             end
         end
 
-        -- Hide unused slots and periodically prune stale Drawing instances
+        -- Hide unused slots and periodically prune stale ScreenGui elements
         local doPrune = (frameNow - lastEspPrune) >= 5
         if doPrune then lastEspPrune = frameNow end
         for key, slot in pairs(espPool) do
             if not slot.active then
                 if doPrune and (frameNow - (slot.lastSeen or 0)) > 15 then
-                    for _, obj in ipairs({ slot.box, slot.name, slot.hpBg, slot.hpFill, slot.tracer }) do
-                        if obj then pcall(function() obj:Remove() end) end
-                    end
+                    destroySlot(slot)
                     espPool[key] = nil
                 else
                     if slot.box then slot.box.Visible = false end
                     if slot.name then slot.name.Visible = false end
                     if slot.hpBg then slot.hpBg.Visible = false end
-                    if slot.hpFill then slot.hpFill.Visible = false end
                     if slot.tracer then slot.tracer.Visible = false end
                 end
             end

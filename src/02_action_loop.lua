@@ -446,17 +446,26 @@ do
         end
 
         local dist = math.clamp(tonumber(S.farm.dist) or 7, 2, 45)
+        local isBowLong = false
         if S.farm.bowLongShot then
             local eqUid = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
             if ClientCtx.getWeaponCategory(eqUid) == "Bow" then
-                dist = math.max(dist, 42)
+                dist = math.max(dist, 44)
+                isBowLong = true
             end
         end
         local posMode = S.farm.posMode
         if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()
             and (posMode == "Above" or posMode == "Below") then posMode = "Behind" end
         local standPos
-        if posMode == "Above" then
+        if isBowLong and posMode ~= "Above" and posMode ~= "Below" then
+            -- For Bow Long Shot (44+ st), kite along player's current bearing from the mob
+            -- instead of swinging 88+ studs behind the mob every time it turns.
+            local myHrp = getHRP()
+            local away = myHrp and Vector3.new(myHrp.Position.X - mPos.X, 0, myHrp.Position.Z - mPos.Z) or nil
+            local kiteDir = (away and away.Magnitude > 1) and away.Unit or (-flatLook)
+            standPos = mPos + kiteDir * dist
+        elseif posMode == "Above" then
             -- Tiny horizontal offset keeps lookAt upright & prevents straight-down singularity
             standPos = mPos - flatLook * 2.5 + Vector3.new(0, dist, 0)
         elseif posMode == "Below" then
@@ -651,7 +660,7 @@ do
             local idx = (instr.head % sz) + 1
             instr.head = idx
             instr.count = math.min((instr.count or 0) + 1, sz)
-            local vel = hrp and rawget(hrp, "AssemblyLinearVelocity") or nil
+            local vel = (type(hrp) == "table") and rawget(hrp, "AssemblyLinearVelocity") or nil
             if not vel and hrp then
                 local okV, v = pcall(function() return hrp.AssemblyLinearVelocity end)
                 if okV then vel = v end
@@ -911,16 +920,31 @@ do
         return true
     end
 
-    -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) compensation
+    -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) + Headshot targeting
     local function getBallisticAimPos(target, chargeSec, weaponCat)
         local tPos = getModelPos(target)
         if not tPos then return nil end
-        local aimBase = tPos + Vector3.new(0, 0.85, 0)
+        local isBow = (weaponCat == "Bow")
+        if weaponCat == nil then
+            local uid = getEquippedToolInfo()
+            isBow = ClientCtx.getWeaponCategory(uid or LocalPlayer:GetAttribute("EqWeapon")) == "Bow"
+        end
+        local aimBase
+        if isBow and S.farm.bowHeadshot ~= false then
+            local head = target:FindFirstChild("Head")
+            if head and head:IsA("BasePart") then
+                aimBase = head.Position
+            else
+                aimBase = tPos + Vector3.new(0, 1.85, 0)
+            end
+        else
+            aimBase = tPos + Vector3.new(0, 0.85, 0)
+        end
         local tPart = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
         local hrp = getHRP()
         if tPart and tPart:IsA("BasePart") and hrp then
             local dist = (aimBase - hrp.Position).Magnitude
-            local cFrac = math.clamp((tonumber(chargeSec) or 1.35) / 1.4, 0, 1)
+            local cFrac = math.clamp((tonumber(chargeSec) or 1.40) / 1.4, 0, 1)
             local arrowSpd = 80 + (400 - 80) * cFrac
             local flightT = math.clamp(dist / arrowSpd, 0.01, 0.45)
             local vel = tPart.AssemblyLinearVelocity
@@ -928,11 +952,6 @@ do
                 aimBase = aimBase + Vector3.new(vel.X * flightT, vel.Y * flightT * 0.4, vel.Z * flightT)
             end
             -- Gravity compensation: Eldforge arrows have Acceleration = Vector3.new(0, -35, 0)
-            local isBow = (weaponCat == "Bow")
-            if weaponCat == nil then
-                local uid = getEquippedToolInfo()
-                isBow = ClientCtx.getWeaponCategory(uid or LocalPlayer:GetAttribute("EqWeapon")) == "Bow"
-            end
             if isBow then
                 aimBase = aimBase + Vector3.new(0, 0.5 * 35 * (flightT * flightT), 0)
             end
@@ -1504,9 +1523,18 @@ do
             if not hrp or not destCF then return false end
             if (destCF.Position - hrp.Position).Magnitude > 80 then return true end
         end
-        -- Close-range target geometry, offsets and attack scheduling stay unchanged.
+        -- Close-range target geometry, offsets and attack scheduling.
+        -- For ranged weapons (Bow/Staff/Gun), allow firing while kiting up to 115 studs away.
         CombatState.holdTarget = target
-        if hrp and destCF and (destCF.Position - hrp.Position).Magnitude <= 8 then
+        local eqUidNow = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+        local wCatNow = ClientCtx.getWeaponCategory(eqUidNow)
+        local isRanged = (wCatNow == "Bow" or wCatNow == "Staff" or wCatNow == "Gun")
+        local mobPosNow = getModelPos(target)
+        local inRange = hrp and destCF and (
+            (destCF.Position - hrp.Position).Magnitude <= 8
+            or (isRanged and mobPosNow and (mobPosNow - hrp.Position).Magnitude <= 115)
+        )
+        if inRange then
             fireCombatRotation(target)
         end
         return true
@@ -1930,22 +1958,40 @@ do
         return record.riseSamples >= 2
     end
 
+    local hasIsNetOwner = (type(isnetworkowner) == "function")
+    local function hasMobOwnership(mob)
+        if not hasIsNetOwner then return nil end
+        local part = getMobOwnerPart(mob)
+        if not part then return false end
+        local ok, res = pcall(isnetworkowner, part)
+        return ok and res == true
+    end
+
     local function observeInstaKillRecovery(mob, hum, record)
         local now = os.clock()
         local state = hum:GetState().Name
+        local part = getMobOwnerPart(mob)
+        local vel = part and part.AssemblyLinearVelocity or Vector3.zero
+        local netOwner = hasMobOwnership(mob)
+        local netOwnerEdge = (netOwner == true and record.lastNetOwner ~= true)
+        record.lastNetOwner = netOwner
+
         local stun = tonumber(mob:GetAttribute("SE_Stun")) or 0
         local stunUntil = tonumber(mob:GetAttribute("QA_StunUntil")) or 0
         local stagger = mob:GetAttribute("Stagger")
         local staggered = mob:GetAttribute("Staggered")
         local staggerUntil = tonumber(mob:GetAttribute("StaggerUntil")) or 0
         local ragdoll = mob:GetAttribute("Ragdoll") == true
+        local launched = mob:GetAttribute("Launched") == true or mob:GetAttribute("Airborne") == true or mob:GetAttribute("Knockback") == true
         local srvNow = Workspace:GetServerTimeNow()
         local isStaggered = stagger == true or (type(stagger) == "number" and stagger > 0)
             or staggered == true or (type(staggered) == "number" and staggered > 0)
             or staggerUntil > srvNow
-        local down = ragdoll or stun > 0 or stunUntil > srvNow or isStaggered
-            or state == "Ragdoll" or state == "FallingDown" or state == "Physics"
+        local isAirOrKnock = launched or state == "Freefall" or state == "FallingDown" or vel.Y > 10
+        local down = ragdoll or stun > 0 or stunUntil > srvNow or isStaggered or isAirOrKnock
+            or state == "Ragdoll" or state == "Physics"
         local gettingUpEdge = record.lastState ~= nil and record.lastState ~= "GettingUp" and state == "GettingUp"
+        local landedEdge = record.lastState == "Freefall" and state == "Landed"
         local ragdollRelease = record.lastRagdoll == true and not ragdoll
         local newKnock = down and record.lastDown == false
         local earlyRise = false
@@ -1953,10 +1999,32 @@ do
             earlyRise = sampleInstaKillRise(mob, record, now, down)
         end
         record.lastDown, record.lastState, record.lastRagdoll = down, state, ragdoll
-        if record.recovering and newKnock then
+
+        -- Fast trigger: when we actually hold network ownership of the mob (from launch, knockback,
+        -- parry, SimulationRadius, or stagger) and it has been hit or disturbed, fire immediately.
+        local damaged = hum.MaxHealth > 0 and hum.Health < hum.MaxHealth
+        local directOwnerTrigger = (netOwner == true) and (netOwnerEdge or isAirOrKnock or down or damaged)
+
+        if record.recovering and newKnock and netOwner ~= true then
             record.recovering, record.remaining, record.armed = false, 0, true
             record.waitForClear, record.poseAt = false, nil
-        elseif record.armed and not record.waitForClear and (gettingUpEdge or ragdollRelease or earlyRise or not down) then
+        elseif directOwnerTrigger and not record.recovering and not record.waitForClear then
+            local window = tonumber(S.farm.instaKillRecoveryWindow) or 0.65
+            if window ~= window then window = 0.65 end
+            local limit = tonumber(S.farm.instaKillMaxAttempts) or 10
+            if limit ~= limit then limit = 10 end
+            record.armed = false
+            record.windowUntil = now + math.clamp(window, 0.1, 1.0)
+            record.remaining = math.floor(math.clamp(limit, 1, 16))
+            record.nextAttemptAt = now
+            record.recovering = true
+            record.trigger = netOwnerEdge and "NetOwner edge"
+                or isAirOrKnock and "Launch/Knockback (owned)"
+                or down and "Stun/Stagger (owned)"
+                or "Damaged (owned)"
+            IKState.lastTrigger, IKState.lastTriggerAt = record.trigger, now
+            IKState.recoveryWindows = IKState.recoveryWindows + 1
+        elseif record.armed and not record.waitForClear and (gettingUpEdge or landedEdge or ragdollRelease or earlyRise or not down) then
             local window = tonumber(S.farm.instaKillRecoveryWindow) or 0.65
             if window ~= window then window = 0.65 end
             local limit = tonumber(S.farm.instaKillMaxAttempts) or 10
@@ -1967,8 +2035,9 @@ do
             record.nextAttemptAt = now
             record.recovering = true
             record.trigger = gettingUpEdge and "GettingUp edge"
+                or landedEdge and "Air/Launch landing"
                 or ragdollRelease and "Ragdoll release"
-                or earlyRise and "Early pose rise (stun still active)" or "Stun release"
+                or earlyRise and "Early pose rise" or "Stun release"
             IKState.lastTrigger, IKState.lastTriggerAt = record.trigger, now
             IKState.recoveryWindows = IKState.recoveryWindows + 1
         elseif down and not record.recovering and not record.waitForClear then
@@ -1978,11 +2047,15 @@ do
         end
         if record.recovering and now > record.windowUntil then
             record.recovering, record.remaining = false, 0
-            record.waitForClear = down
+            record.waitForClear = down and (netOwner ~= true)
         end
         if record.waitForClear then
             record.armed = false
-            if not down then record.waitForClear, record.poseAt = false, nil end
+            if not down or netOwner == true then record.waitForClear, record.poseAt = false, nil end
+        end
+        -- Stability gate: if executor supports isnetworkowner, never poison local HP when unowned.
+        if hasIsNetOwner and netOwner ~= true then
+            return false
         end
         return record.recovering and record.remaining > 0 and now >= record.nextAttemptAt
     end
@@ -2049,7 +2122,7 @@ do
                         if isAliveEpoch() and S.farm.instaKill then killNearbyNPCs(target) end
                     end
                     table.insert(record.connections, hum.StateChanged:Connect(changed))
-                    for _, attribute in ipairs({ "Ragdoll", "SE_Stun", "QA_StunUntil", "Stagger", "Staggered", "StaggerUntil" }) do
+                    for _, attribute in ipairs({ "Ragdoll", "SE_Stun", "QA_StunUntil", "Stagger", "Staggered", "StaggerUntil", "Launched", "Airborne", "Knockback" }) do
                         table.insert(record.connections, target:GetAttributeChangedSignal(attribute):Connect(changed))
                     end
                 end
@@ -2105,7 +2178,7 @@ do
         if CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked) then return end
         local mob = IKState.activeTarget
         local record = mob and IKState.recovery[mob]
-        if mob and mob.Parent and record and (record.armed or record.recovering) then killNearbyNPCs(mob) end
+        if mob and mob.Parent and record then killNearbyNPCs(mob) end
     end))
     -- END RECOVERY-GATED HP ZERO
 

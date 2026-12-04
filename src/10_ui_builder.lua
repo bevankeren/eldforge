@@ -301,9 +301,14 @@ do
         Callback = function(v) S.farm.bowChargeSec = v end,
     })
     gbFarmAction:AddToggle("BowLongShot", {
-        Text = "Bow Long Shot (42+ st)", Default = S.farm.bowLongShot,
-        Tooltip = "Maintains 42+ studs when using a bow for Long Shot passive",
+        Text = "Bow Long Shot (44+ st)", Default = S.farm.bowLongShot,
+        Tooltip = "Kites at 44+ studs when using a bow for +15% Long Shot passive",
         Callback = function(v) S.farm.bowLongShot = v end,
+    })
+    gbFarmAction:AddToggle("BowHeadshot", {
+        Text = "Bow Headshot (2.6x)", Default = S.farm.bowHeadshot,
+        Tooltip = "Aims bow shots & Deadeye Shot at target Head for crit/headshot multiplier",
+        Callback = function(v) S.farm.bowHeadshot = v end,
     })
 
     gbFarmAction:AddDivider()
