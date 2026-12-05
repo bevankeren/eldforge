@@ -42,7 +42,7 @@ do (function()
     local QS = ClientCtx.QuestsState
     local function isGuardPaused()
         local c = ClientCtx.Combat
-        return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true)
+        return c ~= nil and (c.playerGuardPaused == true or c.acAlertPaused == true or (c.movement and c.movement.blocked == true))
     end
 
     -- Known item drop / resource / craft sources for HaveItem quest objectives
@@ -1504,7 +1504,7 @@ do (function()
         local sqd = getSideQuestData()
         local q = sqd and sqd.Quests and sqd.Quests[qid]
         if not q then
-            notify("Story Quest", "Select a valid Story Quest first", 3)
+            notify("Story Quest", "Select a story quest first.", 3)
             return
         end
         local ok, msg = talkAndAcceptSideQuest(q.Giver, q.Id or qid, true, true)
@@ -1516,7 +1516,7 @@ do (function()
     function ClientCtx.completeTutorialStepNow()
         local adv = getAddonRemote("AdventurerFn")
         if not adv then
-            notify("Tutorial", "AdventurerFn remote not found", 3)
+            notify("Tutorial", "Guild registration service is unavailable.", 3)
             return
         end
         local okS, st = pcall(function() return adv:InvokeServer("State") end)
@@ -1526,12 +1526,12 @@ do (function()
             if not st.registered or st.tutorial == "toBram" then
                 travelToNPC("Bram the Guildmaster")
                 pcall(function() adv:InvokeServer("Register") end)
-                notify("Tutorial", "Registered with Bram the Guildmaster!", 3)
+                notify("Tutorial", "Registered with Bram the Guildmaster.", 3)
             elseif st.tutorial == "toBoard" then
                 pollGuildBoard(true)
             else
                 pcall(function() adv:InvokeServer("Done") end)
-                notify("Tutorial", "Triggered AdventurerFn Done!", 3)
+                notify("Tutorial", "Completed Adventurer tutorial step.", 3)
             end
         end
     end
@@ -2547,7 +2547,7 @@ do (function()
         local decor = Workspace:FindFirstChild("EldforgeAddonsDecor")
         local chests = decor and decor:FindFirstChild("GoblinCoinChests")
         if not chests then
-            notify("Coin Chests", "GoblinCoinChests folder not found", 3)
+            notify("Coin Chests", "No coin chests found in this area.", 3)
             return
         end
         local srvNow = Workspace:GetServerTimeNow()
@@ -2571,6 +2571,6 @@ do (function()
             end
         end
         moveToCFrame(origCF, not S.ui.safeGlide)
-        notify("Coin Chests", ("Sweep finished: looted %d ready chests!"):format(count), 4)
+        notify("Coin Chests", count > 0 and ("Collected %d ready coin %s."):format(count, count == 1 and "chest" or "chests") or "No ready coin chests to collect.", 3.5)
     end
 end)() end

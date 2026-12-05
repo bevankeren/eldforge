@@ -64,7 +64,7 @@ do
     end
 
     function ClientCtx.hopServer()
-        notify("Server Hop", "Searching for a public Eldforge server...", 3.5)
+        notify("Server Hop", "Searching for an open public server...", 3.5)
         local th = task.spawn(function()
             if not isAliveEpoch() then return end
             local ok, raw = pcall(function()
@@ -84,7 +84,7 @@ do
                     end
                     if #candidates > 0 then
                         local pick = candidates[math.random(1, #candidates)]
-                        notify("Server Hop", ("Joining server (%d options found)..."):format(#candidates), 3)
+                        notify("Server Hop", ("Joining a new server (%d available)..."):format(#candidates), 3)
                         pcall(function()
                             TeleportService:TeleportToPlaceInstance(game.PlaceId, pick, LocalPlayer)
                         end)
@@ -92,7 +92,7 @@ do
                     end
                 end
             end
-            notify("Server Hop", "Fallback Teleporting to place...", 3)
+            notify("Server Hop", "No public server list found — joining a random server...", 3)
             pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
         end)
         if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
@@ -108,12 +108,12 @@ do
         if c == "" then return false end
         local rem = getAddonRemote("RedeemCode")
         if not rem or not rem:IsA("RemoteFunction") then
-            notify("Redeem Code", "RedeemCode remote unavailable", 3)
+            notify("Redeem Code", "Code redemption is unavailable right now.", 3)
             return false
         end
         local ok, res = pcall(function() return rem:InvokeServer(c) end)
         local msg = (type(res) == "table" and (res.Message or res.Error or res.Msg)) or tostring(res)
-        notify("Code: " .. c, ok and msg or "Invoke failed", 4)
+        notify("Redeem Code", ("%s: %s"):format(c, ok and msg or "request failed."), 4)
         return ok
     end
 
@@ -137,7 +137,7 @@ do
                     if isBossModel(m) and isMobAlive(m) then
                         local nm = getMobDisplayName(m)
                         local lv = m:GetAttribute("MobLevel") or "?"
-                        notify("Boss Spawned", ("%s (Lv.%s) has appeared!"):format(nm, tostring(lv)), 5)
+                        notify("Boss Spawned", ("%s (Lv.%s) spawned."):format(nm, tostring(lv)), 5)
                         if S.guard.webhookEvents.Boss then
                             ClientCtx.sendWebhook("Boss Spawned", ("%s (Lv.%s) spawned in world!"):format(nm, tostring(lv)), 16492075)
                         end
@@ -152,7 +152,7 @@ do
             if f then
                 regConn(f.ChildAdded:Connect(function(ch)
                     if not isAliveEpoch() or not S.esp.bossNotifier then return end
-                    notify("World Drop", ("%s spawned: %s"):format(dropFolderName, ch.Name), 4)
+                    notify("World Drop", ("%s dropped: %s."):format(dropFolderName == "RelicSpawns" and "Relic" or "Raid Satchel", ch.Name), 4)
                     if S.guard.webhookEvents.Drop then
                         ClientCtx.sendWebhook("Rare Drop Spawned", ("%s: %s"):format(dropFolderName, ch.Name), 5763719)
                     end
@@ -354,12 +354,16 @@ do
     -- ========================================================================
     -- 6. STRICT 6-PHASE CLEAN UNLOAD & BASELINE VERIFICATION
     -- ========================================================================
-    function ClientCtx.Unload()
+    function ClientCtx.Unload(opts)
         if ClientCtx.Unloaded or ClientCtx.Unloading then return end
 
-        -- Phase 1: Stop all work producers
+        -- Phase 1: Stop all work producers & immediately pass-through global hook dispatchers
+        ClientCtx.UnloadMode = (type(opts) == "table" and opts.isReexec == true) and "reexec" or "full"
         ClientCtx.Unloading = true
         ClientCtx.Unloaded = true
+        _G.__ClientMoveReportState = nil
+        _G.__ClientExtLinksGuardState = nil
+        _G.__ClientMouseHitRedirect = nil
         if S.farm then
             S.farm.enabled = false
             S.farm.fastM1 = false
@@ -395,13 +399,7 @@ do
             S.esp.enabled = false
             S.esp.radarHud = false
         end
-        for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoStoryQuest", "AutoGather", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "FlyEnabled" }) do
-            local t = (ClientCtx.Toggles and ClientCtx.Toggles[id])
-                or (ClientCtx.Library and ClientCtx.Library.Toggles and ClientCtx.Library.Toggles[id])
-            if t and type(t.SetValue) == "function" then
-                pcall(function() t:SetValue(false) end)
-            end
-        end
+        -- Avoid calling UI toggle:SetValue(false) during teardown; their callbacks can spawn tasks or GC scans mid-unload.
         if type(cancelMove) == "function" then pcall(cancelMove) end
         if type(ClientCtx.clearCombatHold) == "function" then pcall(ClientCtx.clearCombatHold) end
         if type(ClientCtx.stopFlightCleanly) == "function" then pcall(ClientCtx.stopFlightCleanly) end
@@ -451,11 +449,20 @@ do
             end
         end
         pcall(function()
-            if ClientCtx.Library and type(ClientCtx.Library.Unload) == "function" then
-                ClientCtx.Library:Unload()
-            end
-            if ClientCtx.Library and ClientCtx.Library.ScreenGui then
-                pcall(function() ClientCtx.Library.ScreenGui:Destroy() end)
+            local lib = ClientCtx.Library
+            if type(lib) == "table" then
+                -- Destroy ScreenGui first so UI is never left orphaned if Library:Unload() yields or errors
+                if lib.ScreenGui then
+                    pcall(function() lib.ScreenGui:Destroy() end)
+                end
+                if type(lib.Unload) == "function" then
+                    if ClientCtx.UnloadMode == "reexec" then
+                        -- Detach asynchronously on re-exec so a yielding Library:Unload() cannot stall boot
+                        task.spawn(function() pcall(function() lib:Unload() end) end)
+                    else
+                        pcall(function() lib:Unload() end)
+                    end
+                end
             end
         end)
 

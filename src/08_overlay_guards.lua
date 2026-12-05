@@ -122,7 +122,10 @@ do
             return false
         end
         local now = os.clock()
-        if forceScan or now-callbackLastScan>=2 then
+        local scanInterval = (callbackStats.scanComplete and #callbackEntries > 0) and 8 or 4
+        local shouldScan = (forceScan and (now - callbackLastScan) >= 1.5)
+            or ((active or #callbackEntries == 0) and (now - callbackLastScan) >= scanInterval)
+        if shouldScan then
             callbackLastScan = now
             callbackStats.scanComplete=true
             setQuarantineState(callbackStats, "DISCOVERING")
@@ -308,9 +311,9 @@ do
     regCleanup(restoreMovementCallbacks)
     -- END MOVEMENT CALLBACK GUARD
 
-    local function ensureNamecallHook()
+    local function ensureNamecallHook(forceScan)
         if ClientCtx.InstallLocked or not isAliveEpoch() then return false end
-        _G.__ClientMoveReportState = function()
+        local function computeGuardState()
             if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() then
                 local nativeStats = _G.__ClientMoveReportStats
                 if nativeStats then nativeStats.scope = "grounded-native" end
@@ -327,74 +330,88 @@ do
             end
             return isAliveEpoch() and (S.player.acReportGuard or automatic)
         end
-        if type(filtergc) ~= "function" or type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then return false end
+        _G.__ClientMoveReportState = computeGuardState
+        _G.__ClientExtLinksGuardState = computeGuardState
+        if type(filtergc) ~= "function" or type(hookfunction) ~= "function" then return false end
         if _G.__ClientMoveReportHookVer ~= 4 then
-            for fn in pairs(_G.__ClientMoveReportHooks or {}) do pcall(restorefunction, fn) end
-            _G.__ClientMoveReportHooks = {}
-            if _G.__ClientMoveReportStats then _G.__ClientMoveReportStats.installed = {} end
+            _G.__ClientMoveReportHooks = _G.__ClientMoveReportHooks or {}
+            if _G.__ClientMoveReportStats then _G.__ClientMoveReportStats.installed = _G.__ClientMoveReportStats.installed or {} end
             _G.__ClientMoveReportHookVer = 4
         end
         _G.__ClientMoveReportHooks = _G.__ClientMoveReportHooks or {}
         _G.__ClientMoveReportStats = _G.__ClientMoveReportStats or { blocked = 0, byScript = {}, installed = {} }
         local hooks, stats = _G.__ClientMoveReportHooks, _G.__ClientMoveReportStats
+        local nowScan = os.clock()
+        local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+        local rojoClient = ps and ps:FindFirstChild("RojoClient")
         local prefix = "Players." .. LocalPlayer.Name .. ".PlayerScripts.RojoClient."
-        for _, entry in ipairs({
-            { "send", "MoveWatchK2611h", "report" },
-            { "report", "StandStillK2511p", "report" },
-            { "skipChar", "StandStillK2511p", "skip" },
-            { "report", "WeaponFloatGuardK2511j", "weapon" },
-            -- Verified DriftGuard paths: skip prevents the local velocity latch; reports are local-character scoped.
-            { "skipChar", "DriftGuardK2511j", "character-skip" },
-            { "report", "DriftGuardK2511j", "character-report" },
-            { "reportStuck", "DriftGuardK2511j", "character-report" },
-            { "reportGhost", "DriftGuardK2511j", "character-report" },
-        }) do
-            local name, guardName, mode = entry[1], entry[2], entry[3]
-            local ok, err = pcall(function()
-                for _, fn in ipairs(filtergc("function", { Name = name }, false)) do
-                    if debug.info(fn, "s") == prefix .. guardName and not hooks[fn] then
-                        local original
-                        original = hookfunction(fn, function(...)
-                            local state = _G.__ClientMoveReportState
-                            local owner = mode == "weapon" and select(1, ...) or nil
-                            local characterScoped = mode == "character-skip" or mode == "character-report"
-                            local currentChar = LocalPlayer.Character
-                            local ownCharacter = not characterScoped or (currentChar ~= nil and select(1, ...) == currentChar)
-                            if type(state) == "function" and state() and ownCharacter and (mode ~= "weapon" or owner == LocalPlayer) then
-                                stats.blocked = stats.blocked + 1
-                                local key = guardName .. "/" .. name
-                                stats.byScript[key] = (stats.byScript[key] or 0) + 1
-                                if mode == "skip" or mode == "character-skip" then
-                                    stats.pullChecksBypassed = (stats.pullChecksBypassed or 0) + 1
-                                    return true
+        local canScan = (forceScan == true) or (stats.lastScan == nil) or ((nowScan - stats.lastScan) >= 8)
+        if canScan then
+            local ranAnyScan = false
+            for _, entry in ipairs({
+                { "send", "MoveWatchK2611h", "report" },
+                { "report", "StandStillK2511p", "report" },
+                { "skipChar", "StandStillK2511p", "skip" },
+                { "report", "WeaponFloatGuardK2511j", "weapon" },
+                -- Verified DriftGuard paths: skip prevents the local velocity latch; reports are local-character scoped.
+                { "skipChar", "DriftGuardK2511j", "character-skip" },
+                { "report", "DriftGuardK2511j", "character-report" },
+                { "reportStuck", "DriftGuardK2511j", "character-report" },
+                { "reportGhost", "DriftGuardK2511j", "character-report" },
+            }) do
+                local name, guardName, mode = entry[1], entry[2], entry[3]
+                local fullKey = guardName .. "/" .. name
+                local scriptPresent = (rojoClient == nil) or (rojoClient:FindFirstChild(guardName) ~= nil)
+                if not stats.installed[fullKey] and scriptPresent then
+                    ranAnyScan = true
+                    local ok, err = pcall(function()
+                        for _, fn in ipairs(filtergc("function", { Name = name }, false)) do
+                            if debug.info(fn, "s") == prefix .. guardName and not hooks[fn] then
+                                local original
+                                original = hookfunction(fn, function(...)
+                                    local state = _G.__ClientMoveReportState
+                                    local owner = mode == "weapon" and select(1, ...) or nil
+                                    local characterScoped = mode == "character-skip" or mode == "character-report"
+                                    local currentChar = LocalPlayer.Character
+                                    local ownCharacter = not characterScoped or (currentChar ~= nil and select(1, ...) == currentChar)
+                                    if type(state) == "function" and state() and ownCharacter and (mode ~= "weapon" or owner == LocalPlayer) then
+                                        stats.blocked = stats.blocked + 1
+                                        local key = guardName .. "/" .. name
+                                        stats.byScript[key] = (stats.byScript[key] or 0) + 1
+                                        if mode == "skip" or mode == "character-skip" then
+                                            stats.pullChecksBypassed = (stats.pullChecksBypassed or 0) + 1
+                                            return true
+                                        end
+                                        stats.reportsSuppressed = (stats.reportsSuppressed or 0) + 1
+                                        return nil
+                                    end
+                                    if type(original) == "function" then return original(...) end
+                                end)
+                                if type(original) ~= "function" then
+                                    error("report hook did not return its original function")
                                 end
-                                stats.reportsSuppressed = (stats.reportsSuppressed or 0) + 1
-                                return nil
+                                hooks[fn] = guardName
+                                hooks[original] = guardName .. "/original"
+                                local ledger = rawget(_G, "__ClientOwnership")
+                                if type(ledger) == "table" and type(ledger.closureHooks) == "table" then
+                                    ledger.closureHooks[fn] = { guard = guardName, name = name, state = "disabledByThisEpoch", ownerEpoch = ClientCtx.Epoch }
+                                end
+                                stats.installed[guardName] = true
+                                stats.installed[fullKey] = true
                             end
-                            if type(original) == "function" then return original(...) end
-                        end)
-                        if type(original) ~= "function" then
-                            if type(restorefunction) == "function" then pcall(restorefunction, fn) end
-                            error("report hook did not return its original function")
                         end
-                        hooks[fn] = guardName
-                        hooks[original] = guardName .. "/original"
-                        local ledger = rawget(_G, "__ClientOwnership")
-                        if type(ledger) == "table" and type(ledger.closureHooks) == "table" then
-                            ledger.closureHooks[fn] = { guard = guardName, name = name, state = "disabledByThisEpoch", ownerEpoch = ClientCtx.Epoch }
-                        end
-                        stats.installed[guardName] = true
-                        stats.installed[guardName .. "/" .. name] = true
-                    end
+                    end)
+                    if not ok then stats.lastError = tostring(err) end
                 end
-            end)
-            if not ok then stats.lastError = tostring(err) end
+            end
+            if ranAnyScan or stats.lastScan == nil then
+                stats.lastScan = nowScan
+            end
         end
         stats.advancedReady = stats.installed["DriftGuardK2511j/skipChar"] == true
             and stats.installed["DriftGuardK2511j/report"] == true
             and stats.installed["DriftGuardK2511j/reportStuck"] == true
             and stats.installed["DriftGuardK2511j/reportGhost"] == true
-        stats.lastScan = os.clock()
         stats.ready = stats.installed["MoveWatchK2611h/send"] == true and stats.installed["StandStillK2511p/skipChar"] == true and stats.installed["DriftGuardK2511j/skipChar"] == true
         stats.closureReady = stats.ready
         if ClientCtx.updateMovementCallbackGuard then stats.ready=ClientCtx.updateMovementCallbackGuard() end
@@ -476,16 +493,25 @@ do
             callbacks=ClientCtx.MovementCallbackStats,closureReady=stats.closureReady,
             flight=ClientCtx.FlightMovementStatus,physicsPhase="PreSimulation"}
     end
+    local lastLazyStealthAt = 0
+    local lastGuardRefreshAt = 0
+    local guardBackoffSec = 4
+    local function resetGuardBackoff()
+        guardBackoffSec = 4
+        lastGuardRefreshAt = 0
+    end
     regConn(LocalPlayer.CharacterAdded:Connect(function()
-        task.defer(function() if isAliveEpoch() then ensureNamecallHook() end end)
+        resetGuardBackoff()
+        task.defer(function() if isAliveEpoch() then ensureNamecallHook(true) end end)
     end))
     local function attachRojoChildListener(rojoFolder)
         if not rojoFolder or ClientCtx.InstallLocked then return false end
         regConn(rojoFolder.ChildAdded:Connect(function(child)
             if child.Name=="MoveWatchK2611h" or child.Name=="StandStillK2511p" or child.Name=="WeaponFloatGuardK2511j" or child.Name=="DriftGuardK2511j" then
+                resetGuardBackoff()
                 task.defer(function()
                     if isAliveEpoch() and not ClientCtx.InstallLocked then
-                        ensureNamecallHook()
+                        ensureNamecallHook(true)
                         if type(ClientCtx.installStealthGuard) == "function" then
                             ClientCtx.installStealthGuard(true)
                         end
@@ -498,38 +524,59 @@ do
     local guardScripts = LocalPlayer:FindFirstChild("PlayerScripts")
     guardScripts = guardScripts and guardScripts:FindFirstChild("RojoClient")
     local rojoListenerAttached = attachRojoChildListener(guardScripts)
-    local lastLazyStealthAt = 0
     spawnLoop("SnapbackGuardRefresh",function()
-        if ClientCtx.InstallLocked then task.wait(2); return end
-        if not rojoListenerAttached then
-            local ps = LocalPlayer:FindFirstChild("PlayerScripts")
-            local rc = ps and ps:FindFirstChild("RojoClient")
-            if rc then rojoListenerAttached = attachRojoChildListener(rc) end
+        if ClientCtx.InstallLocked then task.wait(3); return end
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        local rc = ps and ps:FindFirstChild("RojoClient")
+        if not rojoListenerAttached and rc then
+            rojoListenerAttached = attachRojoChildListener(rc)
         end
         updateMovementCallbackGuard()
-        -- No repeated GC scans once all known closures are installed.
-        local stats=ClientCtx.MovementReportStats
-        local installed=stats and stats.installed or {}
-        if not installed["MoveWatchK2611h/send"] or not installed["StandStillK2511p/skipChar"]
-            or not installed["StandStillK2511p/report"] or not installed["WeaponFloatGuardK2511j/report"]
-            or not installed["DriftGuardK2511j/skipChar"] or not installed["DriftGuardK2511j/report"]
-            or not installed["DriftGuardK2511j/reportStuck"] or not installed["DriftGuardK2511j/reportGhost"] then
-            ensureNamecallHook()
+        local nowTick = os.clock()
+        if (nowTick - lastGuardRefreshAt) >= guardBackoffSec then
+            lastGuardRefreshAt = nowTick
+            -- Only scan when a missing guard script is actually present in RojoClient.
+            local stats = ClientCtx.MovementReportStats
+            local installed = stats and stats.installed or {}
+            local needHookScan = false
+            for _, pair in ipairs({
+                { "MoveWatchK2611h", "MoveWatchK2611h/send" },
+                { "StandStillK2511p", "StandStillK2511p/skipChar" },
+                { "StandStillK2511p", "StandStillK2511p/report" },
+                { "WeaponFloatGuardK2511j", "WeaponFloatGuardK2511j/report" },
+                { "DriftGuardK2511j", "DriftGuardK2511j/skipChar" },
+                { "DriftGuardK2511j", "DriftGuardK2511j/report" },
+                { "DriftGuardK2511j", "DriftGuardK2511j/reportStuck" },
+                { "DriftGuardK2511j", "DriftGuardK2511j/reportGhost" },
+            }) do
+                if not installed[pair[2]] and (rc == nil or rc:FindFirstChild(pair[1]) ~= nil) then
+                    needHookScan = true
+                    break
+                end
+            end
+            if needHookScan then
+                ensureNamecallHook()
+            end
+            local sStats = ClientCtx.StealthStats
+            local cov = sStats and sStats.upvalueCoverage or {}
+            local needCore = (not sStats or not sStats.sprintHooked or not sStats.acAlertConnected)
+                or ((rc == nil or rc:FindFirstChild("StandStillK2511p") ~= nil) and not (cov.StandStillK2511p and cov.StandStillK2511p.state == "PATCHED"))
+                or ((rc == nil or rc:FindFirstChild("DriftGuardK2511j") ~= nil) and not (cov.DriftGuardK2511j and cov.DriftGuardK2511j.state == "PATCHED"))
+                or ((rc == nil or rc:FindFirstChild("MoveWatchK2611h") ~= nil) and not (cov.MoveWatchK2611h and cov.MoveWatchK2611h.state == "PATCHED"))
+            local needLazyWeapon = (rc == nil or rc:FindFirstChild("WeaponFloatGuardK2511j") ~= nil)
+                and not (cov.WeaponFloatGuardK2511j and cov.WeaponFloatGuardK2511j.state == "PATCHED")
+                and (nowTick - lastLazyStealthAt) >= 20
+            if (needCore or needLazyWeapon) and type(ClientCtx.installStealthGuard) == "function" then
+                if needLazyWeapon then lastLazyStealthAt = nowTick end
+                ClientCtx.installStealthGuard()
+            end
+            if needHookScan or needCore or needLazyWeapon then
+                guardBackoffSec = math.min(guardBackoffSec * 2, 30)
+            else
+                guardBackoffSec = 10
+            end
         end
-        local sStats = ClientCtx.StealthStats
-        local cov = sStats and sStats.upvalueCoverage or {}
-        local needCore = (not sStats or not sStats.sprintHooked or not sStats.acAlertConnected)
-            or not (cov.StandStillK2511p and cov.StandStillK2511p.state == "PATCHED")
-            or not (cov.DriftGuardK2511j and cov.DriftGuardK2511j.state == "PATCHED")
-            or not (cov.MoveWatchK2611h and cov.MoveWatchK2611h.state == "PATCHED")
-        local nowStealth = os.clock()
-        local needLazyWeapon = not (cov.WeaponFloatGuardK2511j and cov.WeaponFloatGuardK2511j.state == "PATCHED")
-            and (nowStealth - lastLazyStealthAt) >= 20
-        if (needCore or needLazyWeapon) and type(ClientCtx.installStealthGuard) == "function" then
-            if needLazyWeapon then lastLazyStealthAt = nowStealth end
-            ClientCtx.installStealthGuard()
-        end
-        task.wait(2)
+        task.wait(3)
     end)
 
     -- ========================================================================
@@ -738,8 +785,11 @@ do
         DriftReportK2511j = true,
     }
 
+    local stealthScanInProgress = false
     local function installStealthGuard(forceScan)
         if ClientCtx.InstallLocked or not isAliveEpoch() then return false end
+        if stealthScanInProgress then return false end
+        stealthScanInProgress = true
         stealthStats.installed = true
         local ledger = getStealthLedger()
         local myEpoch = ClientCtx.Epoch
@@ -752,19 +802,23 @@ do
         local ps = LocalPlayer and type(LocalPlayer.FindFirstChild) == "function" and LocalPlayer:FindFirstChild("PlayerScripts") or nil
         local rojoClient = ps and type(ps.FindFirstChild) == "function" and ps:FindFirstChild("RojoClient") or nil
 
+        local targetSourceMap = nil
+        if prefix then
+            targetSourceMap = {}
+            for k in pairs(TARGET_GUARD_SCRIPTS) do
+                targetSourceMap[prefix .. k] = k
+            end
+        end
+
         local function resolveTargetScript(fn)
             if type(fnInfo) == "function" then
                 local okS, s = pcall(fnInfo, fn, "s")
                 if okS and type(s) == "string" and s ~= "" then
-                    if prefix then
-                        for k in pairs(TARGET_GUARD_SCRIPTS) do
-                            if s == prefix .. k then
-                                return k
-                            end
-                        end
-                    elseif TARGET_GUARD_SCRIPTS[s] then
-                        return s
+                    -- Fast path: never fall through to getfenv(fn) on tens of thousands of unrelated functions
+                    if targetSourceMap then
+                        return targetSourceMap[s]
                     end
+                    return TARGET_GUARD_SCRIPTS[s] and s or nil
                 end
             end
             if type(getfenv) == "function" then
@@ -786,17 +840,30 @@ do
         local wantExtHook = (S and S.player and S.player.hookExternalLinks == true) or false
         ledger.extLinksByScript = ledger.extLinksByScript or {}
         local allCov = stealthStats.upvalueCoverage
+        local function isScriptCovered(name)
+            if rojoClient and not rojoClient:FindFirstChild(name) then return true end
+            return allCov[name] and allCov[name].state == "PATCHED"
+        end
         local allPatched = not forceScan
-            and allCov.StandStillK2511p and allCov.StandStillK2511p.state == "PATCHED"
-            and allCov.DriftGuardK2511j and allCov.DriftGuardK2511j.state == "PATCHED"
-            and allCov.MoveWatchK2611h and allCov.MoveWatchK2611h.state == "PATCHED"
-            and allCov.WeaponFloatGuardK2511j and allCov.WeaponFloatGuardK2511j.state == "PATCHED"
+            and isScriptCovered("StandStillK2511p")
+            and isScriptCovered("DriftGuardK2511j")
+            and isScriptCovered("MoveWatchK2611h")
+            and isScriptCovered("WeaponFloatGuardK2511j")
             and (not wantExtHook or stealthStats.externalLinksHooked >= 2)
 
         if not allPatched and type(getgc) == "function" then
             local okGc, objs = pcall(getgc, false)
             if okGc and type(objs) == "table" then
-                for _, fn in ipairs(objs) do
+                local sliceStart = os.clock()
+                for idxGc, fn in ipairs(objs) do
+                    if idxGc % 1500 == 0 and (os.clock() - sliceStart) >= 0.004 then
+                        task.wait()
+                        if ClientCtx.InstallLocked or not isAliveEpoch() then
+                            stealthScanInProgress = false
+                            return false
+                        end
+                        sliceStart = os.clock()
+                    end
                     if type(fn) == "function" then
                         local srcName = resolveTargetScript(fn)
                         if srcName then
@@ -808,7 +875,12 @@ do
                             cov.closures = cov.closures + 1
                             if cov.state == "UNSEEN" then cov.state = "NIL_UNINIT" end
 
-                            if type(getUps) == "function" and type(setUp) == "function" then
+                            -- Never mutate upvalues of closures already patched/cloned by hookfunction()
+                            local moveHooks = _G.__ClientMoveReportHooks
+                            local isHookedClosure = type(moveHooks) == "table" and moveHooks[fn] ~= nil
+                            if isHookedClosure then
+                                cov.state = "PATCHED"
+                            elseif type(getUps) == "function" and type(setUp) == "function" then
                                 local okU, ups = pcall(getUps, fn)
                                 if okU and type(ups) == "table" then
                                     for idx, val in pairs(ups) do
@@ -881,10 +953,8 @@ do
                                     ledger.extLinksByScript[srcName] = fn
                                     local origFn
                                     origFn = hookfunction(fn, function(...)
-                                        local guardOn = isAliveEpoch()
-                                            and type(_G.__ClientMoveReportState) == "function"
-                                            and _G.__ClientMoveReportState() == true
-                                        if guardOn then
+                                        local stateFn = _G.__ClientExtLinksGuardState
+                                        if type(stateFn) == "function" and stateFn() == true then
                                             return ""
                                         end
                                         return origFn(...)
@@ -998,7 +1068,7 @@ do
                         table.insert(log, { at = os.clock(), msg = text })
                         while #log > 50 do table.remove(log, 1) end
                         stealthStats.acAlerts = #log
-                        notify("ACAlert", text, 6)
+                        notify("Anti-Cheat Alert", text ~= "" and text or "Server alert received — pausing automation.", 6)
                         if S.guard and S.guard.acAlertGuard ~= false and ClientCtx.Combat then
                             ClientCtx.Combat.acAlertPaused = true
                             ClientCtx.Combat.playerGuardPaused = true
@@ -1026,6 +1096,7 @@ do
                 end
             end)
         end
+        stealthScanInProgress = false
     end
 
     ClientCtx.installStealthGuard = installStealthGuard
@@ -1076,37 +1147,27 @@ do
         end
         table.clear(patchedUpvalues)
 
+        -- Deactivate closure hooks via global pass-through instead of calling restorefunction()
+        -- on live RunService closures (avoids executor VM deadlocks/crashes during re-exec & unload).
+        _G.__ClientMoveReportState = nil
+        _G.__ClientExtLinksGuardState = nil
         for fn, origFn in pairs(hookedExternalFns) do
             if type(origFn) == "function" then
-                if type(restorefunction) == "function" then
-                    pcall(restorefunction, fn)
-                elseif type(hookfunction) == "function" then
-                    pcall(hookfunction, fn, origFn)
-                end
                 local rec = ledger.extLinks[fn]
                 if type(rec) == "table" then
-                    if rec.script and ledger.extLinksByScript then
-                        ledger.extLinksByScript[rec.script] = nil
-                    end
-                    ledger.extLinks[rec.orig] = nil
+                    rec.state = "restored"
                 end
-                ledger.extLinks[fn] = nil
             end
         end
         table.clear(hookedExternalFns)
 
-        if type(restorefunction) == "function" and type(_G.__ClientMoveReportHooks) == "table" then
+        if type(_G.__ClientMoveReportHooks) == "table" then
             for fn, tag in pairs(_G.__ClientMoveReportHooks) do
                 if type(fn) == "function" and type(tag) == "string" and not tag:find("/original", 1, true) then
-                    pcall(restorefunction, fn)
                     if ledger.closureHooks[fn] then
                         ledger.closureHooks[fn].state = "restored"
                     end
                 end
-            end
-            table.clear(_G.__ClientMoveReportHooks)
-            if type(_G.__ClientMoveReportStats) == "table" and type(_G.__ClientMoveReportStats.installed) == "table" then
-                table.clear(_G.__ClientMoveReportStats.installed)
             end
         end
 
@@ -1314,17 +1375,11 @@ do
             local flatDir = Vector3.new(flatCam.X, 0, flatCam.Z)
             local lookGoal = (flatDir.Magnitude > 0.05) and (stepPos + flatDir) or (stepPos + Vector3.new(0, 0, -1))
             local flightGoal = CFrame.lookAt(stepPos, lookGoal)
-            if type(ClientCtx.recordPhaseSample) == "function" then
-                pcall(ClientCtx.recordPhaseSample, "PreSimulation_Fly_Pre", hrp, hum, flightGoal)
-            end
             if ClientCtx.applyMovementStep then
                 flightCommand = ClientCtx.applyMovementStep(hrp, flightGoal, stepDt, spd)
             else
                 hrp.CFrame = flightGoal
                 flightCommand = hrp.CFrame
-            end
-            if type(ClientCtx.recordPhaseSample) == "function" then
-                pcall(ClientCtx.recordPhaseSample, "PreSimulation_Fly_Post", hrp, hum, flightCommand)
             end
         else
             if prevFlyOn then
@@ -1494,9 +1549,72 @@ do
         end
     end))
 
-    -- TP Back On Death + Death Webhook
+    -- Auto Respawn (verified EldforgeAddons.Remotes.DeathScreen -> FireServer("Respawn")) + TP Back On Death + Death Webhook
     local lastDeathCF = nil
     local deathConn = nil
+    local lastAutoRespawnAt = 0
+    local function isCharacterDeadNow()
+        local ch = LocalPlayer and LocalPlayer.Character
+        if not ch then return true end
+        local h = ch:FindFirstChildOfClass("Humanoid")
+        if not h or h.Health <= 0 or h:GetState() == Enum.HumanoidStateType.Dead then return true end
+        if ch:GetAttribute("Died") == true or ch:GetAttribute("FS_Ash") ~= nil then return true end
+        return false
+    end
+    local function tryAutoRespawn(isRetry)
+        if not isAliveEpoch() or not S.player.autoRespawn then return false end
+        if LocalPlayer:GetAttribute("WarTeam") then return false end
+        if LocalPlayer:GetAttribute("RaidOut") == true and LocalPlayer:GetAttribute("InRaid") ~= nil then return false end
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local dGui = pg and pg:FindFirstChild("EldforgeDeathScreen")
+        local screenOpen = dGui and dGui:IsA("ScreenGui") and dGui.Enabled == true
+        if not screenOpen and not isCharacterDeadNow() then return false end
+        local now = os.clock()
+        if (now - lastAutoRespawnAt) < 2.0 then return false end
+        local rem = getAddonRemote("DeathScreen")
+        if not rem or not rem:IsA("RemoteEvent") then return false end
+        lastAutoRespawnAt = now
+        local ok = pcall(function() rem:FireServer("Respawn") end)
+        if ok then
+            notify("Auto Respawn", isRetry and "Retrying respawn confirmation..." or "Confirmed respawn.", 2.5)
+            local th = task.delay(4.2, function()
+                if not isAliveEpoch() or not S.player.autoRespawn then return end
+                local curPg = LocalPlayer:FindFirstChild("PlayerGui")
+                local curGui = curPg and curPg:FindFirstChild("EldforgeDeathScreen")
+                if (curGui and curGui:IsA("ScreenGui") and curGui.Enabled) or isCharacterDeadNow() then
+                    tryAutoRespawn(true)
+                end
+            end)
+            if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
+        end
+        return ok
+    end
+    ClientCtx.tryAutoRespawn = tryAutoRespawn
+
+    do
+        local dsRem = getAddonRemote("DeathScreen")
+        if dsRem and dsRem:IsA("RemoteEvent") then
+            regConn(dsRem.OnClientEvent:Connect(function(kind)
+                if not isAliveEpoch() or not S.player.autoRespawn then return end
+                if kind == "Show" then
+                    local th = task.delay(0.35, function() tryAutoRespawn(false) end)
+                    if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
+                end
+            end))
+        end
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local dGui = pg and pg:FindFirstChild("EldforgeDeathScreen")
+        if dGui and dGui:IsA("ScreenGui") then
+            regConn(dGui:GetPropertyChangedSignal("Enabled"):Connect(function()
+                if not isAliveEpoch() or not S.player.autoRespawn then return end
+                if dGui.Enabled then
+                    local th = task.delay(0.35, function() tryAutoRespawn(false) end)
+                    if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
+                end
+            end))
+        end
+    end
+
     local function hookCharDeath(char)
         if not char then return end
         local hum = char:WaitForChild("Humanoid", 5)
@@ -1506,6 +1624,14 @@ do
                 if not isAliveEpoch() then return end
                 local hrp = char:FindFirstChild("HumanoidRootPart")
                 if hrp then lastDeathCF = hrp.CFrame end
+                if S.player.autoRespawn then
+                    local th = task.delay(1.5, function()
+                        if isAliveEpoch() and S.player.autoRespawn and LocalPlayer.Character == char then
+                            tryAutoRespawn(false)
+                        end
+                    end)
+                    if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(th) end
+                end
                 if type(ClientCtx.sendWebhook) == "function"
                     and S.guard.webhookEvents and S.guard.webhookEvents.Death then
                     local posTxt = hrp and ("%d, %d, %d"):format(math.floor(hrp.Position.X), math.floor(hrp.Position.Y), math.floor(hrp.Position.Z)) or "unknown"
@@ -1525,7 +1651,7 @@ do
                 task.wait(0.35)
                 if hrp and isAliveEpoch() then
                     moveToCFrame(saved + Vector3.new(0, 3, 0), not S.ui.safeGlide)
-                    notify("Death Return", "Returned to last location!", 3)
+                    notify("Death Return", "Returned to your previous location.", 3)
                 end
             end)
         end
@@ -1545,8 +1671,36 @@ do
     -- 4. STAFF DETECTOR, PLAYERGUARD & NEARBY RETREAT
     -- ========================================================================
     local alertedStaff = {}
-    local function checkPlayerStaff(plr)
+    local staffCheckCache = {} -- [userId] = lastCheckedAt (TTL 120s; PlayerAdded checks new joiners immediately)
+    local guardFriendCache = {} -- [userId] = { isFriend = bool, at = os.clock() } (TTL 60s)
+    local function isPlayerFriendCached(plr)
+        if not plr or plr == LocalPlayer then return false end
+        local uid = plr.UserId
+        local now = os.clock()
+        local entry = guardFriendCache[uid]
+        if entry and (now - entry.at) < 60 then
+            return entry.isFriend
+        end
+        local okFr, isFr = pcall(function() return LocalPlayer:IsFriendsWith(uid) end)
+        local val = (okFr and isFr == true)
+        guardFriendCache[uid] = { isFriend = val, at = now }
+        return val
+    end
+    regConn(Players.PlayerRemoving:Connect(function(plr)
+        if plr then
+            staffCheckCache[plr.UserId] = nil
+            guardFriendCache[plr.UserId] = nil
+        end
+    end))
+
+    local function checkPlayerStaff(plr, forceRecheck)
         if not plr or plr == LocalPlayer or alertedStaff[plr.UserId] then return false end
+        local uid = plr.UserId
+        local now = os.clock()
+        if not forceRecheck and staffCheckCache[uid] and (now - staffCheckCache[uid]) < 120 then
+            return false
+        end
+        staffCheckCache[uid] = now
         local isStaff, reason = false, ""
         if ELD.ADMIN_IDS[plr.UserId] then
             isStaff = true; reason = "ADMINISTRATORS list"
@@ -1568,7 +1722,7 @@ do
         end
         if isStaff then
             alertedStaff[plr.UserId] = true
-            notify("STAFF DETECTED", ("%s (@%s) · %s"):format(plr.DisplayName, plr.Name, reason), 8)
+            notify("Staff Detected", ("%s (@%s) · %s"):format(plr.DisplayName, plr.Name, reason), 8)
             if type(ClientCtx.sendWebhook) == "function" and S.guard.webhookEvents.Staff then
                 ClientCtx.sendWebhook("Staff Detected", ("%s (@%s) joined server (%s)"):format(plr.DisplayName, plr.Name, reason), 16729156)
             end
@@ -1592,7 +1746,7 @@ do
             local h = task.delay(0.5, function()
                 if not isAliveEpoch() or not S.guard.staffDetect then return end
                 if tok ~= nil and ClientCtx.TaskTokens and ClientCtx.TaskTokens.staffCheck ~= tok then return end
-                checkPlayerStaff(plr)
+                checkPlayerStaff(plr, true)
             end)
             if type(ClientCtx.regTask) == "function" then ClientCtx.regTask(h) end
         end
@@ -1614,8 +1768,7 @@ do
                 local nearestPlrDist, nearestPlrName = math.huge, nil
                 for _, plr in ipairs(Players:GetPlayers()) do
                     if plr ~= LocalPlayer and plr.Character then
-                        local okFr, isFr = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
-                        if not (okFr and isFr) then
+                        if not isPlayerFriendCached(plr) then
                             local pPos = getModelPos(plr.Character)
                             if pPos then
                                 local d = (pPos - myPos).Magnitude
@@ -1634,7 +1787,7 @@ do
                     if shouldPause ~= ClientCtx.Combat.playerGuardPaused then
                         if shouldPause or not ClientCtx.Combat.acAlertPaused then
                             ClientCtx.Combat.playerGuardPaused = shouldPause
-                            notify("PlayerGuard", shouldPause and ("Paused farming (" .. tostring(nearestPlrName) .. " within " .. gRange .. "m)") or "Player left range — resuming!", 3)
+                            notify("Player Guard", shouldPause and ("Paused near %s (%dm)."):format(tostring(nearestPlrName), gRange) or "Area clear — resuming automation.", 3)
                         end
                     end
                 elseif not ClientCtx.Combat.acAlertPaused then
@@ -2033,13 +2186,40 @@ do
     function ClientCtx.runFPSBoost()
         S.vis.fpsBoost = true
         pcall(function() Lighting.GlobalShadows = false end)
-        for _, d in ipairs(Workspace:GetDescendants()) do
-            if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
-                pcall(function() d.Enabled = false end)
-            elseif d:IsA("Decal") or d:IsA("Texture") then
-                pcall(function() d.Transparency = 1 end)
+        task.spawn(function()
+            local topChildren = Workspace:GetChildren()
+            local sliceStart = os.clock()
+            local visited = 0
+            local function processObj(d)
+                if d and d.Parent then
+                    if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
+                        pcall(function() d.Enabled = false end)
+                    elseif d:IsA("Decal") or d:IsA("Texture") then
+                        pcall(function() d.Transparency = 1 end)
+                    end
+                end
             end
-        end
-        notify("FPS Booster", "Disabled non-essential particles, trails & textures!", 3)
+            for _, top in ipairs(topChildren) do
+                if not isAliveEpoch() then return end
+                processObj(top)
+                local list = top:GetDescendants()
+                for i = 1, #list do
+                    if not isAliveEpoch() then return end
+                    processObj(list[i])
+                    visited = visited + 1
+                    if visited % 300 == 0 and (os.clock() - sliceStart) >= 0.004 then
+                        task.wait()
+                        sliceStart = os.clock()
+                    end
+                end
+                if (os.clock() - sliceStart) >= 0.004 then
+                    task.wait()
+                    sliceStart = os.clock()
+                end
+            end
+            if isAliveEpoch() then
+                notify("FPS Booster", "Disabled particles, trails, and textures for better FPS.", 3)
+            end
+        end)
     end
 end

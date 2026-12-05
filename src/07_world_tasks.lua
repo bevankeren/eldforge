@@ -22,6 +22,7 @@ do
         catches      = 0,
         lastFishName = "None",
         isWaitingBite= false,
+        isReeling    = false,
         status       = "Idle",
     }
     local FS = ClientCtx.FishState
@@ -99,6 +100,14 @@ do
     if fishEv and fishEv:IsA("RemoteEvent") then
         regConn(fishEv.OnClientEvent:Connect(function(kind, payload)
             if not isAliveEpoch() then return end
+            if kind == "Catch" and type(payload) == "table" and payload.Owner == LocalPlayer then
+                FS.isReeling = false
+                FS.isWaitingBite = false
+                FS.catches = FS.catches + 1
+                FS.lastFishName = tostring(payload.Name or payload.Id or payload.Kind or "Catch")
+                FS.status = "Caught " .. FS.lastFishName
+                return
+            end
             if kind == "Reel" and type(payload) == "table" and payload.Token then
                 castSeq = castSeq + 1
                 FS.isWaitingBite = false
@@ -109,22 +118,38 @@ do
                     end
                     seenTokens[payload.Token] = true
                     seenTokenCount = seenTokenCount + 1
+                    FS.isReeling = true
                     FS.status = "Reeling..."
                     local fishFn = getAddonRemote("Fishing")
                     if fishFn and fishFn:IsA("RemoteFunction") then
                         local th = task.spawn(function()
-                            -- Give RojoClient.Fishing + our QteKit.Run hook a moment to reel natively first
-                            task.wait(0.45)
+                            -- Wait briefly for RojoClient.Fishing + our QteKit.Run hook to claim the reel natively
+                            task.wait(0.35)
                             if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then
+                                FS.isReeling = false
                                 FS.status = isGuardPaused() and "Paused" or "Idle"
                                 return
                             end
-                            if FS._qteHandledAt and (os.clock() - FS._qteHandledAt) < 1.2 then
-                                FS.catches = FS.catches + 1
-                                FS.status = "Caught!"
+                            -- If QteKit.Run hook is actively solving (including Rare/Epic/Legendary Shake), let it finish cleanly!
+                            if FS._qteActive or (FS._qteHandledAt and (os.clock() - FS._qteHandledAt) < 2.5) then
+                                local waitUntil = os.clock() + 8.0
+                                while isAliveEpoch() and FS._qteActive and os.clock() < waitUntil do
+                                    task.wait(0.15)
+                                end
+                                task.wait(0.55)
+                                FS.isReeling = false
+                                return
+                            end
+                            -- Fallback only if QteKit.Run wasn't hooked: pace by rarity Count + Shake before invoking Reel
+                            local cnt = tonumber(payload.Count) or 3
+                            local pace = cnt * 0.26 + (payload.Shake and 0.65 or 0)
+                            task.wait(math.clamp(pace, 0.35, 3.0))
+                            if not isAliveEpoch() or not S.fish.enabled or isGuardPaused() then
+                                FS.isReeling = false
                                 return
                             end
                             local ok, res = pcall(function() return fishFn:InvokeServer("Reel", payload.Token, true) end)
+                            FS.isReeling = false
                             if not isAliveEpoch() then return end
                             if ok and type(res) == "table" and res.Caught then
                                 FS.catches = FS.catches + 1
@@ -143,9 +168,10 @@ do
 
     spawnLoop("AutoFish", function()
         if not S.fish.enabled or isGuardPaused() then
-            if FS.isWaitingBite then
+            if FS.isWaitingBite or FS.isReeling then
                 castSeq = castSeq + 1
                 FS.isWaitingBite = false
+                FS.isReeling = false
                 if ClientCtx.TaskTokens and type(ClientCtx.bumpTaskTokens) == "function" then
                     ClientCtx.bumpTaskTokens("fishCast")
                 end
@@ -155,6 +181,7 @@ do
             return
         end
         if not isLocalAlive() then task.wait(0.3); return end
+        if FS.isReeling then task.wait(0.2); return end
 
         local fishFn = getAddonRemote("Fishing")
         if not fishFn or not fishFn:IsA("RemoteFunction") then
@@ -228,8 +255,8 @@ do
                     local castTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
                     FS.isWaitingBite = true
                     FS.status = "Waiting for bite..."
-                    -- Safety timeout reset if bite packet missed (scoped & tokenized to this cast only)
-                    local delayHandle = task.delay(18, function()
+                    -- Safety timeout reset if bite packet missed (BiteWait is 16-24s + 3s ApproachTime = 27s)
+                    local delayHandle = task.delay(35, function()
                         local curTok = ClientCtx.TaskTokens and ClientCtx.TaskTokens.fishCast or 0
                         if isAliveEpoch() and curTok == castTok and castSeq == myCast and FS.isWaitingBite then
                             FS.isWaitingBite = false
@@ -254,28 +281,28 @@ do
         for _, z in ipairs(ELD.ZONES) do
             if z.name == name or z.display == name then
                 moveToXZ(z.center.X, z.center.Z, not S.ui.safeGlide)
-                notify("Teleport", "Arrived at Zone: " .. z.name, 2.5)
+                notify("Teleport", "Arrived at " .. z.name .. ".", 2.5)
                 return true
             end
         end
         for _, p in ipairs(ELD.PLACES) do
             if p.name == name then
                 moveToXZ(p.x, p.z, not S.ui.safeGlide)
-                notify("Teleport", "Arrived at " .. p.name, 2.5)
+                notify("Teleport", "Arrived at " .. p.name .. ".", 2.5)
                 return true
             end
         end
         for _, sv in ipairs(ELD.SERVICES) do
             if sv.name == name then
                 moveToXZ(sv.x, sv.z, not S.ui.safeGlide)
-                notify("Teleport", "Arrived at " .. sv.name, 2.5)
+                notify("Teleport", "Arrived at " .. sv.name .. ".", 2.5)
                 return true
             end
         end
         for _, b in ipairs(ELD.BOSSES) do
             if b.name == name or b.id == name then
                 moveToXZ(b.x, b.z, not S.ui.safeGlide)
-                notify("Teleport", "Arrived at Boss: " .. b.name, 2.5)
+                notify("Teleport", "Arrived at " .. b.name .. " (Boss).", 2.5)
                 return true
             end
         end
@@ -303,11 +330,11 @@ do
             local ok, pv = pcall(function() return npc:GetPivot() end)
             if ok and pv then
                 moveToCFrame(pv * CFrame.new(0, 0, -4.5), not S.ui.safeGlide)
-                notify("NPC Teleport", "Moved to " .. npcName, 2.5)
+                notify("NPC Teleport", "Arrived at " .. npcName .. ".", 2.5)
                 return true
             end
         end
-        notify("NPC Teleport", "NPC not streamed/found: " .. tostring(npcName), 3)
+        notify("NPC Teleport", "NPC not found nearby: " .. tostring(npcName) .. ".", 3)
         return false
     end
 end

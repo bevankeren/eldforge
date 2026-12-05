@@ -409,6 +409,40 @@ do
     -- For grounded/Behind modes, clamp against walls behind the mob and snap Y to real ground
     -- so the character doesn't float over slopes or clip into cliffs/walls during combat.
     local _farmRayParams = nil
+    local function getFarmRayParams(mob)
+        if not (Workspace and type(Workspace.Raycast) == "function" and RaycastParams) then
+            return nil
+        end
+        local rp = _farmRayParams
+        if not rp then
+            rp = RaycastParams.new()
+            rp.FilterType = Enum.RaycastFilterType.Exclude
+            rp.RespectCanCollide = true
+            rp.IgnoreWater = true
+            _farmRayParams = rp
+        end
+        rp.IgnoreWater = true
+        local excl = {}
+        if mob then excl[#excl + 1] = mob end
+        local myChar = getChar()
+        if myChar then excl[#excl + 1] = myChar end
+        local mobsFolder = Workspace:FindFirstChild("Mobs")
+        if mobsFolder then excl[#excl + 1] = mobsFolder end
+        rp.FilterDescendantsInstances = excl
+        return rp
+    end
+
+    local function hasRangedLOS(fromPos, targetPos, mob)
+        local rp = getFarmRayParams(mob)
+        if not rp then return true end
+        local eyeFrom = Vector3.new(fromPos.X, fromPos.Y + 1.6, fromPos.Z)
+        local eyeTo = Vector3.new(targetPos.X, targetPos.Y + 1.6, targetPos.Z)
+        local delta = eyeTo - eyeFrom
+        if delta.Magnitude < 1.5 then return true end
+        local hit = Workspace:Raycast(eyeFrom, delta, rp)
+        if not hit then return true end
+        return (hit.Position - eyeTo).Magnitude <= 2.2
+    end
     local _smoothLookTarget, _smoothFlatLook, _smoothLookAt = nil, nil, 0
     local function computeFarmTargetCF(mob)
         local mPos = getModelPos(mob)
@@ -446,25 +480,112 @@ do
         end
 
         local dist = math.clamp(tonumber(S.farm.dist) or 7, 2, 45)
-        local isBowLong = false
-        if S.farm.bowLongShot then
-            local eqUid = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
-            if ClientCtx.getWeaponCategory(eqUid) == "Bow" then
-                dist = math.max(dist, 44)
-                isBowLong = true
-            end
-        end
+        local eqUid = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+        local wCat = ClientCtx.getWeaponCategory(eqUid)
+        local isBow = (wCat == "Bow")
         local posMode = S.farm.posMode
         if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()
             and (posMode == "Above" or posMode == "Below") then posMode = "Behind" end
+        if posMode == "Kiting" then
+            if isBow and S.farm.bowLongShot then
+                dist = math.max(dist, 44)
+            elseif isBow then
+                dist = math.max(dist, 16)
+            else
+                dist = math.max(dist, 14)
+            end
+        elseif isBow and S.farm.bowLongShot then
+            dist = math.max(dist, 44)
+        end
         local standPos
-        if isBowLong and posMode ~= "Above" and posMode ~= "Below" then
-            -- For Bow Long Shot (44+ st), kite along player's current bearing from the mob
-            -- instead of swinging 88+ studs behind the mob every time it turns.
+        if posMode == "Kiting" then
+            -- Dedicated Kiting mode: hold standoff band anchored to server MobHome leash
+            -- with 3D Line-of-Sight + elevation parity so archers never fire into cliff walls.
             local myHrp = getHRP()
+            local rawHome = mob.GetAttribute and mob:GetAttribute("MobHome") or nil
+            local homePos = (typeof(rawHome) == "Vector3") and rawHome or mPos
             local away = myHrp and Vector3.new(myHrp.Position.X - mPos.X, 0, myHrp.Position.Z - mPos.Z) or nil
-            local kiteDir = (away and away.Magnitude > 1) and away.Unit or (-flatLook)
-            standPos = mPos + kiteDir * dist
+            local curHorizDist = away and away.Magnitude or 0
+            local curVertDiff = myHrp and math.abs(myHrp.Position.Y - mPos.Y) or 0
+            local minHold = math.max(dist - 4, isBow and (S.farm.bowLongShot and 42 or 12) or 10)
+            local maxHold = dist + 10
+            local maxLeash = math.max(dist + 8, 34)
+            local myHomeDist = myHrp and Vector3.new(myHrp.Position.X - homePos.X, 0, myHrp.Position.Z - homePos.Z).Magnitude or 0
+            local curHasLOS = (not myHrp) or hasRangedLOS(myHrp.Position, mPos, mob)
+
+            if myHrp and curHorizDist >= minHold and curHorizDist <= maxHold and myHomeDist <= maxLeash
+                and curVertDiff <= 6.5 and curHasLOS then
+                -- Already in ideal shooting band, on the same terrace, inside MobHome leash, with clear LOS!
+                standPos = myHrp.Position
+            else
+                local baseDir = (away and curHorizDist > 1) and away.Unit or (-flatLook)
+                local toHomeFlat = Vector3.new(homePos.X - mPos.X, 0, homePos.Z - mPos.Z)
+                local homeDir = (toHomeFlat.Magnitude > 1) and toHomeFlat.Unit or baseDir
+
+                -- Evaluate candidate positions around mPos at distance `dist` and pick the shortest
+                -- reposition that keeps us inside MobHome's aggro leash, on matching elevation, with clear 3D LOS.
+                local candidates = { baseDir, homeDir }
+                for _, deg in ipairs({ 45, -45, 90, -90, 135, -135, 180 }) do
+                    local rad = math.rad(deg)
+                    local c, s = math.cos(rad), math.sin(rad)
+                    candidates[#candidates + 1] = Vector3.new(baseDir.X * c - baseDir.Z * s, 0, baseDir.X * s + baseDir.Z * c)
+                end
+
+                local kiteRp = getFarmRayParams(mob)
+                local rayOrigin = Vector3.new(mPos.X, mPos.Y + 1.5, mPos.Z)
+                local hum = getHum()
+                local clearance = (hum and myHrp) and math.clamp((hum.HipHeight or 2) + myHrp.Size.Y * 0.5, 2.5, 5) or 3
+
+                local bestPos, bestScore = mPos + baseDir * dist, math.huge
+                local function evaluateRing(ringDist)
+                    for _, cDir in ipairs(candidates) do
+                        local cand = mPos + cDir * ringDist
+                        local dHome = Vector3.new(cand.X - homePos.X, 0, cand.Z - homePos.Z).Magnitude
+                        local dMe = myHrp and Vector3.new(cand.X - myHrp.Position.X, 0, cand.Z - myHrp.Position.Z).Magnitude or 0
+                        -- Strongly penalize any spot outside the MobHome leash radius; prefer keeping near home
+                        local leashPenalty = (dHome > maxLeash) and ((dHome - maxLeash) * 12 + 200) or (dHome * 0.65)
+                        local wallPenalty = 0
+                        local candY = mPos.Y
+                        if kiteRp then
+                            local wHit = Workspace:Raycast(rayOrigin, cDir * (ringDist + 1.5), kiteRp)
+                            if wHit then
+                                wallPenalty = 180 + math.max(0, ringDist - wHit.Distance) * 10
+                            end
+                            -- Ground check: keep candidate on walkable ground AND reject cliff drop-offs (>6.5 st Y diff)
+                            local gHit = Workspace:Raycast(Vector3.new(cand.X, mPos.Y + 14, cand.Z), Vector3.new(0, -34, 0), kiteRp)
+                            if not gHit or (gHit.Normal and gHit.Normal.Y < 0.45) then
+                                wallPenalty = wallPenalty + 160
+                            else
+                                candY = gHit.Position.Y + clearance
+                                local elevDiff = math.abs(candY - mPos.Y)
+                                if elevDiff > 6.5 then
+                                    wallPenalty = wallPenalty + 170 + (elevDiff - 6.5) * 12
+                                else
+                                    wallPenalty = wallPenalty + elevDiff * 2.5
+                                end
+                            end
+                            -- True 3D Line-of-Sight check from candidate shooter eye to mob upper torso
+                            local candGrounded = Vector3.new(cand.X, candY, cand.Z)
+                            if not hasRangedLOS(candGrounded, mPos, mob) then
+                                wallPenalty = wallPenalty + 260
+                            end
+                        end
+                        local score = leashPenalty + wallPenalty + dMe * 0.85
+                        if score < bestScore then
+                            bestScore = score
+                            bestPos = Vector3.new(cand.X, candY, cand.Z)
+                        end
+                    end
+                end
+
+                evaluateRing(dist)
+                -- On narrow cliff plateaus where full `dist` falls off the edge in every direction,
+                -- test a tighter ring on the same terrace so we stay up top with clean LOS.
+                if bestScore >= 160 and dist > 13 then
+                    evaluateRing(math.max(11, dist * 0.52))
+                end
+                standPos = bestPos
+            end
         elseif posMode == "Above" then
             -- Tiny horizontal offset keeps lookAt upright & prevents straight-down singularity
             standPos = mPos - flatLook * 2.5 + Vector3.new(0, dist, 0)
@@ -747,7 +868,7 @@ do
         end
         if not movement.lastNoticeAt or (os.clock() - movement.lastNoticeAt) > 3 then
             movement.lastNoticeAt = os.clock()
-            notify("Movement stopped", ("Stopped safely (%s): %s"):format(tostring(reason), tostring(detail or "repeated corrections")), 6)
+            notify("Movement Safety", ("Paused automation (%s): %s"):format(tostring(reason), tostring(detail or "repeated rubberbands")), 5)
         end
     end
 
@@ -801,19 +922,30 @@ do
         table.insert(movement.history, entry)
         if #movement.history > 16 then table.remove(movement.history, 1) end
 
-        -- Sliding 20s correction window for circuit breaker
+        -- Sliding 20s correction window for circuit breaker (1.2s per-incident debounce)
+        local prevList = movement.recentCorrections or {}
+        local lastItem = prevList[#prevList]
+        local sameIncident = lastItem and (now - lastItem.time) < 1.2
         local recent = {}
         local mediumCount, largeCount = 0, 0
-        for _, item in ipairs(movement.recentCorrections or {}) do
+        for _, item in ipairs(prevList) do
             if (now - item.time) <= 20 then
                 recent[#recent + 1] = item
                 if item.displacement > 8 then mediumCount = mediumCount + 1 end
                 if item.displacement > 30 then largeCount = largeCount + 1 end
             end
         end
-        recent[#recent + 1] = { time = now, displacement = displacement, category = category }
-        if displacement > 8 then mediumCount = mediumCount + 1 end
-        if displacement > 30 then largeCount = largeCount + 1 end
+        if sameIncident then
+            if displacement > lastItem.displacement then
+                if lastItem.displacement <= 30 and displacement > 30 then largeCount = largeCount + 1 end
+                if lastItem.displacement <= 8 and displacement > 8 then mediumCount = mediumCount + 1 end
+                lastItem.displacement = displacement
+            end
+        else
+            recent[#recent + 1] = { time = now, displacement = displacement, category = category }
+            if displacement > 8 then mediumCount = mediumCount + 1 end
+            if displacement > 30 then largeCount = largeCount + 1 end
+        end
         movement.recentCorrections = recent
 
         local isDegraded = (qState == "DEGRADED") or (ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.active == true and qReady == false)
@@ -841,7 +973,7 @@ do
         warn(("[Eldforge Movement] %s (%.2f studs); applying bounded backoff & re-verifying guard"):format(category, displacement))
         if not movement.lastNoticeAt or (now - movement.lastNoticeAt) > 5 then
             movement.lastNoticeAt = now
-            notify("Movement correction", ("%.1f studs (%s); speed backed off & guard re-verified."):format(displacement, category), 3)
+            notify("Movement Safety", ("Rubberband detected (%.1f studs) — speed lowered & guard verified."):format(displacement), 3)
         end
         return false
     end
@@ -920,7 +1052,7 @@ do
         return true
     end
 
-    -- Ballistic aim helper with velocity lead + Eldforge bow gravity drop (-35) + Headshot targeting
+    -- Ballistic aim helper with distance-scaled lead + Eldforge bow gravity drop (-35) + close-range Behind stabilization
     local function getBallisticAimPos(target, chargeSec, weaponCat)
         local tPos = getModelPos(target)
         if not tPos then return nil end
@@ -929,30 +1061,53 @@ do
             local uid = getEquippedToolInfo()
             isBow = ClientCtx.getWeaponCategory(uid or LocalPlayer:GetAttribute("EqWeapon")) == "Bow"
         end
+        local hrp = getHRP()
+        local origin = hrp and (hrp.Position + Vector3.new(0, 1.4, 0)) or nil
+        local torsoPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso")
+        local torsoPos = (torsoPart and torsoPart:IsA("BasePart")) and torsoPart.Position or (tPos + Vector3.new(0, 0.85, 0))
+        local rawDist = origin and (torsoPos - origin).Magnitude or 20
+
         local aimBase
         if isBow and S.farm.bowHeadshot ~= false then
             local head = target:FindFirstChild("Head")
             if head and head:IsA("BasePart") then
-                aimBase = head.Position
+                -- At close range (Behind mode <= 14 st), blend slightly toward lower-head/upper-torso
+                -- so bow muzzle parallax and lunging head-bob don't make arrows whiff over/past small heads.
+                if rawDist <= 14 then
+                    aimBase = head.Position:Lerp(torsoPos, 0.28)
+                else
+                    aimBase = head.Position
+                end
             else
-                aimBase = tPos + Vector3.new(0, 1.85, 0)
+                aimBase = tPos + Vector3.new(0, 1.1, 0)
             end
         else
-            aimBase = tPos + Vector3.new(0, 0.85, 0)
+            aimBase = torsoPos
         end
+
         local tPart = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
-        local hrp = getHRP()
-        if tPart and tPart:IsA("BasePart") and hrp then
-            local dist = (aimBase - hrp.Position).Magnitude
+        if tPart and tPart:IsA("BasePart") and origin then
+            local dist = (aimBase - origin).Magnitude
             local cFrac = math.clamp((tonumber(chargeSec) or 1.40) / 1.4, 0, 1)
             local arrowSpd = 80 + (400 - 80) * cFrac
-            local flightT = math.clamp(dist / arrowSpd, 0.01, 0.45)
+            local flightT = math.clamp(dist / arrowSpd, 0.005, 0.45)
             local vel = tPart.AssemblyLinearVelocity
             if vel.Magnitude < 140 then
-                aimBase = aimBase + Vector3.new(vel.X * flightT, vel.Y * flightT * 0.4, vel.Z * flightT)
+                -- Scale ping lead smoothly to 0 at close range (<= 10 st) to prevent over-leading past the mob
+                local pingScale = math.clamp((dist - 10) / 24, 0, 1)
+                local pingLead = (ClientCtx.getPingSec and math.min(ClientCtx.getPingSec() * 0.25, 0.06) or 0) * pingScale
+                local leadFactor = (dist <= 12) and 0.55 or 1.0
+                local leadT = (flightT * leadFactor) + pingLead
+                local leadHoriz = Vector3.new(vel.X * leadT, 0, vel.Z * leadT)
+                local maxLead = math.min(dist * 0.28, 8.0)
+                if leadHoriz.Magnitude > maxLead and maxLead > 0.01 then
+                    leadHoriz = leadHoriz.Unit * maxLead
+                end
+                local vy = (dist > 10 and math.abs(vel.Y) > 6) and (vel.Y * flightT * 0.35) or 0
+                aimBase = aimBase + Vector3.new(leadHoriz.X, vy, leadHoriz.Z)
             end
-            -- Gravity compensation: Eldforge arrows have Acceleration = Vector3.new(0, -35, 0)
-            if isBow then
+            -- Pure physics gravity drop (skip negligible point-blank drop <= 8 st)
+            if isBow and dist > 8 then
                 aimBase = aimBase + Vector3.new(0, 0.5 * 35 * (flightT * flightT), 0)
             end
         end
@@ -1200,7 +1355,10 @@ do
             local baseRate = (cat == "Bow") and 0.65 or 0.32
             local rate = S.farm.fastM1 and math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.6) or baseRate
             if cat == "Bow" then
-                if (not CombatState._bowBusy) and now >= (CombatState._bowCooldownUntil or 0) then
+                -- Sync directly to server-replicated bow_fire (0.50s) and bow_reloading (0.75s)
+                -- so we never fire a wasted `hold` mid-reload that the server silently rejects.
+                local bowServerBusy = onLiveCooldown("bow_fire") or onLiveCooldown("bow_reloading")
+                if (not CombatState._bowBusy) and (not bowServerBusy) and now >= (CombatState._bowCooldownUntil or 0) then
                     CombatState._bowBusy = true
                     CombatState.lastFastM1At = now
                     pcall(function()
@@ -1210,22 +1368,23 @@ do
                     local myBowTok = tokens and tokens.bow or 0
                     local myLocalBowTok = CombatState._localBowToken
                     local bowTask = task.delay(chargeSec, function()
-                        local tokenOk = (not tokens or tokens.bow == myBowTok) and (CombatState._localBowToken == myLocalBowTok)
-                        local pausedOrBlocked = CombatState.movement.blocked or CombatState.playerGuardPaused or CombatState.acAlertPaused
-                        local stillWanted = S.farm.fastM1
-                            or ((S.farm.enabled or (S.quests and S.quests.autoStoryQuest) or (S.gather and S.gather.enabled)) and CombatState.holdTarget == target)
-                        if isAliveEpoch() and tokenOk and not pausedOrBlocked and stillWanted and isLocalAlive() then
-                            local freshCF = (target and target.Parent and isMobAlive(target)) and getAimCFForTarget(target, chargeSec, "Bow") or aimCF
-                            CombatState.combatAimPos = freshCF.Position
-                            if S.farm.bowAutoAim then
-                                pushPlayerAim(freshCF.Position)
-                            end
-                            pcall(function()
+                        pcall(function()
+                            local tokenOk = (not tokens or tokens.bow == myBowTok) and (CombatState._localBowToken == myLocalBowTok)
+                            local pausedOrBlocked = CombatState.movement.blocked or CombatState.playerGuardPaused or CombatState.acAlertPaused
+                            local stillWanted = S.farm.fastM1
+                                or ((S.farm.enabled or (S.quests and S.quests.autoStoryQuest) or (S.gather and S.gather.enabled)) and CombatState.holdTarget == target)
+                            if isAliveEpoch() and tokenOk and not pausedOrBlocked and stillWanted and isLocalAlive() then
+                                local freshCF = (target and target.Parent and isMobAlive(target)) and getAimCFForTarget(target, chargeSec, "Bow") or aimCF
+                                CombatState.combatAimPos = freshCF.Position
+                                if S.farm.bowAutoAim then
+                                    pushPlayerAim(freshCF.Position)
+                                end
                                 Events.Combat:Fire({ action = "fire", content = fireUid, args = { doAction = "release", mouseHit = freshCF } })
-                            end)
-                            -- Wait for the starter bow's 0.75 s reload, including in Fast M1 mode.
-                            CombatState._bowCooldownUntil = os.clock() + 0.80
-                        end
+                                -- Short replication grace so server bow_fire/bow_reloading nodes appear;
+                                -- if cdFolder is unavailable, fall back to full 1.28s (0.50s fire + 0.75s reload).
+                                CombatState._bowCooldownUntil = os.clock() + (cdFolder and 0.16 or 1.28)
+                            end
+                        end)
                         if isAliveEpoch() and (CombatState._localBowToken == myLocalBowTok) then
                             CombatState._bowBusy = false
                         end
@@ -1507,21 +1666,49 @@ do
         end
         -- A streamed mob can be thousands of studs away. Do not let the close-range
         -- combat writer cut a long unsupported chord through the map to reach it.
-        if S.farm.movementGuard and hrp and destCF and (destCF.Position - hrp.Position).Magnitude > 80
+        local eqUidPre = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
+        local wCatPre = ClientCtx.getWeaponCategory(eqUidPre)
+        local isRangedPre = (wCatPre == "Bow" or wCatPre == "Staff" or wCatPre == "Gun")
+        local approachThreshold = isRangedPre and 95 or 80
+        local needCliffClimb = hrp and destCF
+            and ((destCF.Position.Y - hrp.Position.Y) > 6.5
+                or (isRangedPre and (destCF.Position - hrp.Position).Magnitude > 10 and not hasRangedLOS(hrp.Position, destCF.Position, target)))
+            and (os.clock() - (CombatState._lastCliffTransitAt or 0)) >= 2.0
+        if S.farm.movementGuard and hrp and destCF
+            and ((destCF.Position - hrp.Position).Magnitude > approachThreshold or needCliffClimb)
             and type(ClientCtx.getSurfaceTransitLeg) == "function" then
             if not armCombatMovementGuard() then return false end
+            if needCliffClimb then CombatState._lastCliffTransitAt = os.clock() end
             clearCombatHold()
             CombatState.approachActive = true
             local targetPos = getModelPos(target)
-            local arrived = targetPos and ClientCtx.moveToCFrame(CFrame.new(targetPos), false)
+            local transitGoal = needCliffClimb and destCF or (targetPos and CFrame.new(targetPos) or destCF)
+            local stopDist = (isRangedPre and not needCliffClimb) and math.max((tonumber(S.farm.dist) or 16) + 10, 44) or nil
+            local arrived = transitGoal and ClientCtx.moveToCFrame(transitGoal, false, stopDist and function()
+                if not isAliveEpoch() or not isMobAlive(target) or CombatState.playerGuardPaused or CombatState.acAlertPaused or CombatState.movement.blocked then
+                    return false
+                end
+                local lh = getHRP()
+                local lp = getModelPos(target)
+                if lh and lp and (lp - lh.Position).Magnitude <= stopDist
+                    and math.abs(lp.Y - lh.Position.Y) <= 6.5
+                    and hasRangedLOS(lh.Position, lp, target) then
+                    return false
+                end
+                return true
+            end or nil)
             CombatState.approachActive = false
             local gActive = S.gather and S.gather.enabled and CombatState.gatherCombatActive
-            if not arrived or not isAliveEpoch() or not isMobAlive(target) or CombatState.playerGuardPaused or CombatState.acAlertPaused or CombatState.movement.blocked
+            if not isAliveEpoch() or not isMobAlive(target) or CombatState.playerGuardPaused or CombatState.acAlertPaused or CombatState.movement.blocked
                 or not (S.farm.enabled or S.quests.autoStoryQuest or gActive) then return false end
             hrp = getHRP()
             destCF = computeFarmTargetCF(target)
             if not hrp or not destCF then return false end
-            if (destCF.Position - hrp.Position).Magnitude > 80 then return true end
+            local liveMobP = getModelPos(target)
+            if (not arrived) and (not (isRangedPre and liveMobP and (liveMobP - hrp.Position).Magnitude <= 110)) then
+                return false
+            end
+            if (destCF.Position - hrp.Position).Magnitude > approachThreshold then return true end
         end
         -- Close-range target geometry, offsets and attack scheduling.
         -- For ranged weapons (Bow/Staff/Gun), allow firing while kiting up to 115 studs away.
@@ -1530,7 +1717,8 @@ do
         local wCatNow = ClientCtx.getWeaponCategory(eqUidNow)
         local isRanged = (wCatNow == "Bow" or wCatNow == "Staff" or wCatNow == "Gun")
         local mobPosNow = getModelPos(target)
-        local inRange = hrp and destCF and (
+        local hasClearShot = (not isRanged) or (not hrp) or (not mobPosNow) or hasRangedLOS(hrp.Position, mobPosNow, target)
+        local inRange = hrp and destCF and hasClearShot and (
             (destCF.Position - hrp.Position).Magnitude <= 8
             or (isRanged and mobPosNow and (mobPosNow - hrp.Position).Magnitude <= 115)
         )
@@ -2063,6 +2251,12 @@ do
     local function killNearbyNPCs(onlyMob)
         pollInstaKillOutcomes()
         local result = { attempted = 0, written = 0, errors = 0, skippedLocalZero = 0, killCreditVerified = false }
+        if ClientCtx.AllowInstaKill == false then
+            S.farm.instaKill = false
+            S.farm.instaKillVis = false
+            result.status = "Premium Only"
+            return result
+        end
         if not isAliveEpoch() or not S.farm.instaKill then
             result.status = "Off"
         elseif CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked) then
@@ -2208,6 +2402,10 @@ do
     end
 
     local function tryInstaKill(mob)
+        if ClientCtx.AllowInstaKill == false then
+            S.farm.instaKill = false
+            return false
+        end
         if not S.farm.instaKill or not mob or not mob.Parent then return false end
         local result = killNearbyNPCs(mob)
         return result.written > 0 -- local write only, never a confirmed kill
@@ -2274,6 +2472,7 @@ do
     end
 
     ClientCtx.regConn(RunService.Heartbeat:Connect(function()
+        if ClientCtx.AllowInstaKill == false then return end
         if isAliveEpoch() and (S.farm.instaKill or S.farm.instaKillVis)
             and not CombatState.playerGuardPaused and not CombatState.acAlertPaused
             and not (CombatState.movement and CombatState.movement.blocked) then
@@ -2282,6 +2481,13 @@ do
     end))
 
     spawnLoop("InstaKill", function()
+        if ClientCtx.AllowInstaKill == false then
+            S.farm.instaKill = false
+            S.farm.instaKillVis = false
+            IKState.status = "Premium Only"
+            task.wait(1.5)
+            return
+        end
         pollInstaKillOutcomes() -- collect pending evidence even after the toggle is off
         if not S.farm.instaKill and not S.farm.instaKillVis then
             if next(ikHighlights) ~= nil then clearIKHighlights() end

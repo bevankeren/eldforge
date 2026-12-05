@@ -12,6 +12,7 @@ $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 $SrcDir = Join-Path $Root "src"
 $OutPath = Join-Path $Root "main.lua"
+$FreeOutPath = Join-Path $Root "main_free.lua"
 
 if (-not (Test-Path $SrcDir)) {
     throw "Source directory not found: $SrcDir"
@@ -34,6 +35,15 @@ foreach ($File in $Files) {
 $Bundle = $Sb.ToString().TrimEnd("`n") + "`n"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($OutPath, $Bundle, $Utf8NoBom)
+
+# Build Free edition clone (main_free.lua) with InstaKill hard-disabled
+$FreeBundle = $Bundle `
+    -replace 'Edition\s*=\s*"Premium"', 'Edition       = "Free"' `
+    -replace 'AllowInstaKill\s*=\s*true', 'AllowInstaKill = false'
+if ($FreeBundle -eq $Bundle -or $FreeBundle -notmatch 'AllowInstaKill = false') {
+    throw "Failed to generate Free edition flags for main_free.lua"
+}
+[System.IO.File]::WriteAllText($FreeOutPath, $FreeBundle, $Utf8NoBom)
 
 # Luau block-balance verifier (strips strings & comments accurately before counting openers/closers)
 $CSharpSource = @'
@@ -284,6 +294,11 @@ if ($BundleRes -ne "OK") {
     throw "Syntax/block error in bundled main.lua: $BundleRes"
 }
 
+$FreeBundleRes = [LuauBlockVerifier]::Check($FreeBundle)
+if ($FreeBundleRes -ne "OK") {
+    throw "Syntax/block error in bundled main_free.lua: $FreeBundleRes"
+}
+
 $UiPath = Join-Path $SrcDir "10_ui_builder.lua"
 $TabCount = 0
 $ToggleCount = 0
@@ -300,6 +315,7 @@ if (Test-Path $UiPath) {
 if (-not $Quiet) {
     $TotalLines = ($Bundle -split "`n").Count
     $Kb = [Math]::Round($Bundle.Length / 1024.0, 1)
-    Write-Host "[Fluffy] Built main.lua: $TotalLines lines ($Kb KB) from $($Files.Count) modules | Block check: OK"
+    $FreeKb = [Math]::Round($FreeBundle.Length / 1024.0, 1)
+    Write-Host "[Fluffy] Built main.lua (Premium): $TotalLines lines ($Kb KB) & main_free.lua (Free): $FreeKb KB | Block check: OK"
     Write-Host "[Fluffy] UI metrics: $TabCount tabs | $ToggleCount toggles | $BindMultiCount multi-binds | $DepBoxCount dependency boxes"
 }

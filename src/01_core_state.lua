@@ -21,8 +21,8 @@ do
             if type(prev) == "table" and not seenPrev[prev] then
                 seenPrev[prev] = true
                 if type(prev.Unload) == "function" and prev.Unloaded ~= true then
-                    pcall(prev.Unload)
-                    task.wait(0.1)
+                    pcall(prev.Unload, { isReexec = true })
+                    task.wait(0.05)
                 end
                 if prev.Unloaded ~= true then
                     prev.Unloading = true
@@ -71,20 +71,18 @@ do
                 end
             end
         end
-        if type(restorefunction) == "function" then
-            for fn, entry in pairs(ledger.closureHooks or {}) do
-                if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") then
-                    local okR = pcall(restorefunction, fn)
-                    entry.state = okR and "restored" or "restoreConflict"
-                end
+        _G.__ClientMoveReportState = nil
+        _G.__ClientExtLinksGuardState = nil
+        _G.__ClientMouseHitRedirect = nil
+        for _, entry in pairs(ledger.closureHooks or {}) do
+            if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") then
+                entry.state = "restored"
             end
-            for fn, entry in pairs(ledger.extLinks or {}) do
-                if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") then
-                    local okR = pcall(restorefunction, fn)
-                    entry.state = okR and "restored" or "restoreConflict"
-                end
+        end
+        for _, entry in pairs(ledger.extLinks or {}) do
+            if type(entry) == "table" and (entry.state == "disabledByThisEpoch" or entry.state == "inheritedOwned") then
+                entry.state = "restored"
             end
-            ledger.extLinksByScript = {}
         end
         if type(ledger.sprint) == "table" and (ledger.sprint.state == "disabledByThisEpoch" or ledger.sprint.state == "inheritedOwned") then
             local sp = ledger.sprint
@@ -231,7 +229,9 @@ do
 end
 
 local ClientCtx = {
-    Version       = "1.0",
+    Version       = "1.1",
+    Edition       = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
+    AllowInstaKill = true,
     Epoch         = EPOCH,
     Unloading     = false,
     Unloaded      = false,
@@ -265,7 +265,20 @@ local function regConn(conn)
         pcall(function() conn:Disconnect() end)
         return nil
     end
-    table.insert(ClientCtx.Connections, conn)
+    local list = ClientCtx.Connections
+    if #list >= 96 then
+        local w = 0
+        for i = 1, #list do
+            local c = list[i]
+            local ok, alive = pcall(function() return c and c.Connected end)
+            if ok and alive then
+                w = w + 1
+                list[w] = c
+            end
+        end
+        for i = w + 1, #list do list[i] = nil end
+    end
+    list[#list + 1] = conn
     return conn
 end
 
@@ -281,7 +294,20 @@ local function regTask(handle)
         if task and type(task.cancel) == "function" then pcall(task.cancel, handle) end
         return nil
     end
-    table.insert(ClientCtx.PendingTasks, handle)
+    local list = ClientCtx.PendingTasks
+    if #list >= 32 then
+        local w = 0
+        for i = 1, #list do
+            local th = list[i]
+            local keep = (type(th) ~= "thread") or (coroutine.status(th) ~= "dead")
+            if keep then
+                w = w + 1
+                list[w] = th
+            end
+        end
+        for i = w + 1, #list do list[i] = nil end
+    end
+    list[#list + 1] = handle
     return handle
 end
 
@@ -317,13 +343,13 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "1.0",
+    version = "1.1",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
         specificMob    = "Slime",
         selectedZone   = "Hearthvale",
-        posMode        = "Behind",      -- Behind | Above | Below | Stand Front
+        posMode        = "Behind",      -- Behind | Kiting | Above | Below | Stand Front
         dist           = 7,
         scanRange      = 900,
         autoAttack     = true,
@@ -372,6 +398,9 @@ local S = {
         autoQte        = false,
         qteInstant     = true,
         visualizer     = false,
+        hitboxShowLabels = true,
+        projectileParry = true,
+        notifyResponse = true,
         logHud         = false,
         verboseLog     = false,
         persistCal     = true,
@@ -380,6 +409,7 @@ local S = {
     },
     lockon = {
         enabled        = false,
+        silentAim      = false,
         camLock        = true,
         faceTarget     = false,
         skillAim       = true,
@@ -464,6 +494,7 @@ local S = {
         hookExternalLinks = false,
         instantPrompts = false,
         clickTp        = false,
+        autoRespawn    = false,
         tpBackOnDeath  = false,
         antiAfk        = true,
     },
@@ -602,7 +633,7 @@ end
 local function notify(title, text, dur)
     pcall(function()
         Library:Notify({
-            Title = tostring(title or "Eldforge"),
+            Title = tostring(title or "Fluffy"),
             Description = tostring(text or ""),
             Time = tonumber(dur) or 3.5,
         })
@@ -2065,13 +2096,15 @@ do
         S.farm.enabled = false
         S.farm.fastM1 = false
         S.quests.autoStoryQuest = false
+        S.quests.autoGuildBoard = false
+        S.quests.autoBossBounty = false
         S.gather.enabled = false
         S.gather.mineEnabled = false
         S.gather.chopEnabled = false
         S.gather.harvestEnabled = false
         S.fish.enabled = false
         S.player.flyEnabled = false
-        for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoStoryQuest", "AutoGather", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "FlyEnabled" }) do
+        for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "FlyEnabled" }) do
             local t = (ClientCtx.Toggles and ClientCtx.Toggles[id]) or (Library and Library.Toggles and Library.Toggles[id])
             if t and type(t.SetValue) == "function" then
                 pcall(function() t:SetValue(false) end)
@@ -2117,6 +2150,21 @@ do
             }
         end
         if cls ~= "hub-ordered" and cls ~= "normal gameplay" and dist > 8 then
+            -- Debounce per-incident: a single rubberband often spans 2-3 frames or both GLIDE and CombatHold.
+            local lastEv = corrEvents[#corrEvents]
+            if lastEv and (now - lastEv.at) < 1.2 then
+                if dist > lastEv.dist then lastEv.dist = dist end
+                local qState = ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.quarantineState
+                if qState == "DEGRADED" then
+                    ClientCtx.stopAutomatedMovement("GUARD_DEGRADED", {
+                        classification = cls,
+                        dist = dist,
+                        serverUnverified = (cls == "confirmed server correction"),
+                    })
+                    return cls, "STOP"
+                end
+                return cls, "CONTINUE"
+            end
             local fresh = {}
             local largeCount, medCount = 0, 0
             for _, ev in ipairs(corrEvents) do

@@ -290,73 +290,302 @@ do
 	function PE.extractAnimDigits(raw)
 		return tostring(raw or ""):match("%d+")
 	end
+	-- Verified Eldforge combat timing constants (Configs.BASECOMBAT, PlaceVersion 8233)
+	PE.COMBAT_CONSTANTS = {
+		PERFECT_BLOCK_INTERVAL = 0.15,
+		PERFECT_DODGE_INTERVAL = 0.20,
+		MOB_PARRY_INTERVAL = 0.30,
+		MOB_PARRY_CHAIN_INTERVAL = 0.70,
+		BLOCK_DURABILITY = 100,
+		PLACE_VERSION = 8233,
+	}
+
+	local OFFENSIVE_KEYWORDS = {
+		"attack",
+		"slash",
+		"strike",
+		"smash",
+		"crush",
+		"bash",
+		"stab",
+		"thrust",
+		"shot",
+		"shoot",
+		"toss",
+		"sweep",
+		"cleave",
+		"slam",
+		"bite",
+		"claw",
+		"punch",
+		"kick",
+		"stomp",
+		"barrage",
+		"burst",
+		"beam",
+		"rain",
+		"spray",
+		"breath",
+		"gust",
+		"lunge",
+		"pounce",
+		"charge",
+		"combo",
+		"skill",
+		"critical",
+		"aerial",
+		"tornado",
+		"counter",
+		"fatal",
+		"uppercut",
+		"shatter",
+		"volley",
+		"blast",
+		"purge",
+		"reap",
+		"clamp",
+		"dive",
+		"spit",
+		"drain",
+		"swarm",
+		"melee",
+		"backstab",
+		"throw",
+		"roar",
+		"swing",
+		"pierce",
+		"whirl",
+		"nova",
+		"quake",
+		"meteor",
+		"void_rise",
+		"fire_dash",
+		"flurry",
+		"grab",
+		"execute",
+		"headbutt",
+		"stampede",
+		"jab",
+	}
+
+	local STRICT_PASSIVE_WORDS = {
+		"idle",
+		"walk",
+		"run",
+		"sprint",
+		"jump",
+		"fall",
+		"climb",
+		"swim",
+		"sit",
+		"stance",
+		"death",
+		"fidget",
+		"equip",
+		"unequip",
+		"reload",
+		"stagger",
+		"hitreact",
+		"hit_react",
+		"sleep",
+		"dormant",
+		"flinch",
+		"emote",
+		"dance",
+		"craft",
+		"ragdoll",
+		"knockdown",
+		"getup",
+		"respawn",
+		"guardbreak",
+		"guard_break",
+	}
+
+	local CONTEXTUAL_PASSIVE_WORDS = {
+		"block",
+		"clash",
+		"rise",
+	}
+
+	local function hasOffensiveKeyword(lowerName)
+		for _, word in ipairs(OFFENSIVE_KEYWORDS) do
+			if lowerName:find(word, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
 	local function passive(name)
-		name = tostring(name or ""):lower()
-		for _, word in ipairs({
-			"idle",
-			"walk",
-			"run",
-			"sprint",
-			"jump",
-			"fall",
-			"climb",
-			"swim",
-			"sit",
-			"stance",
-			"death",
-			"fidget",
-			"equip",
-			"reload",
-			"clash",
-			"stagger",
-			"block",
-			"hitreact",
-			"sleep",
-			"dormant",
-			"flinch",
-			"rise",
-		}) do
-			if name:find(word, 1, true) then
+		local lower = tostring(name or ""):lower()
+		if lower == "" then
+			return false
+		end
+		for _, word in ipairs(STRICT_PASSIVE_WORDS) do
+			if lower:find(word, 1, true) then
+				return true
+			end
+		end
+		if hasOffensiveKeyword(lower) then
+			return false
+		end
+		for _, word in ipairs(CONTEXTUAL_PASSIVE_WORDS) do
+			if lower:find(word, 1, true) then
 				return true
 			end
 		end
 		return false
 	end
 	PE.isPassiveAnimName = passive
+
+	local function registerId(id, name, category, owner, sourcePath, extra)
+		if not id or id == "0" then
+			return nil
+		end
+		local cleanName = tostring(name or "Attack")
+		if PE.NON_STRIKE_IDS and PE.NON_STRIKE_IDS[id] then
+			return nil
+		end
+		local hasVerified = (PE.MOB_ANIM_DB and PE.MOB_ANIM_DB[id] ~= nil)
+			or (PE.WEAPON_ANIM_DB and PE.WEAPON_ANIM_DB[id] ~= nil)
+			or (PE.SKILL_ANIM_DB and PE.SKILL_ANIM_DB[id] ~= nil)
+		if not hasVerified and passive(cleanName) then
+			PE.passiveIds[id] = true
+			return nil
+		end
+		local existing = PE.animDb[id]
+		if existing then
+			if owner and owner ~= "" then
+				existing.owners[owner] = true
+			end
+			if (existing.name == "" or existing.name == "Attack" or existing.name == "Animation") and cleanName ~= "" then
+				existing.name = cleanName
+			end
+			if extra and type(extra.length) == "number" and extra.length > 0.05 then
+				existing.trackLength = extra.length
+			end
+			return existing
+		end
+		local entry = {
+			id = id,
+			name = cleanName,
+			owner = owner or "Unknown",
+			owners = { [owner or "Unknown"] = true },
+			category = category or "Mobs",
+			source = sourcePath or "Runtime",
+			timingSource = hasVerified and "VERIFIED_DB" or "UNRESOLVED",
+			hits = {},
+			cueOnly = not hasVerified,
+			dynamic = extra and extra.dynamic == true or false,
+			trackLength = extra and extra.length or nil,
+		}
+		PE.animDb[id] = entry
+		PE.catalogCount = PE.catalogCount + 1
+		return entry
+	end
+
 	local function register(animation, category, owner)
-		if not animation:IsA("Animation") then
-			return
+		if not animation or not animation:IsA("Animation") then
+			return nil
 		end
 		local id = PE.extractAnimDigits(animation.AnimationId)
 		if not id or id == "0" then
-			return
+			return nil
 		end
-		if passive(animation.Name) then
-			PE.passiveIds[id] = true
-			return
-		end
-		if PE.animDb[id] then
-			PE.animDb[id].owners[owner] = true
-			return
-		end
-		PE.animDb[id] = {
-			id = id,
-			name = animation.Name,
-			owner = owner,
-			owners = { [owner] = true },
-			category = category,
-			source = animation:GetFullName(),
-			timingSource = "UNRESOLVED",
-			hits = {},
-			cueOnly = true,
-		}
-		PE.catalogCount = PE.catalogCount + 1
+		return registerId(id, animation.Name, category, owner, animation:GetFullName())
 	end
+
+	function PE.registerDynamicAnim(rawId, name, owner, category, track)
+		local id = PE.extractAnimDigits(rawId)
+		if not id or id == "0" then
+			return nil
+		end
+		local len = nil
+		if track then
+			local ok, l = pcall(function()
+				return track.Length
+			end)
+			if ok and type(l) == "number" and l > 0.05 then
+				len = l
+			end
+		end
+		local entry = registerId(id, name, category or "Mobs", owner or "Runtime", "RuntimeTrack", {
+			dynamic = true,
+			length = len,
+		})
+		if entry and not PE.clips[id] and not PE.loading[id] then
+			PE.requestClip(id)
+		end
+		return entry
+	end
+
+	function PE.scanRuntimeAnims(root, defaultCategory, defaultOwner)
+		if not root then
+			return 0
+		end
+		local added = 0
+		local before = PE.catalogCount
+		local ok, desc = pcall(root.GetDescendants, root)
+		if not ok or type(desc) ~= "table" then
+			return 0
+		end
+		for _, inst in ipairs(desc) do
+			if inst:IsA("Animation") then
+				local ownerName = defaultOwner or (inst.Parent and inst.Parent.Name) or root.Name
+				register(inst, defaultCategory or "Mobs", ownerName)
+			end
+		end
+		added = PE.catalogCount - before
+		return added
+	end
+
+	local function ingestSkillAnimsTable(tbl, prefix)
+		if type(tbl) ~= "table" then
+			return
+		end
+		for k, v in pairs(tbl) do
+			local keyName = prefix and (prefix .. "." .. tostring(k)) or tostring(k)
+			if type(v) == "string" or type(v) == "number" then
+				local id = PE.extractAnimDigits(v)
+				if id and id ~= "0" then
+					registerId(id, keyName, "Skill", "SkillAnims", "ReplicatedStorage.EldforgeAddons.SkillAnims." .. keyName)
+				end
+			elseif type(v) == "table" then
+				local raw = v.id or v.Id or v.animId or v.AnimId or v.AnimationId or v.animationId or v.anim
+				if raw then
+					local id = PE.extractAnimDigits(raw)
+					if id and id ~= "0" then
+						registerId(id, v.name or keyName, "Skill", "SkillAnims", "ReplicatedStorage.EldforgeAddons.SkillAnims." .. keyName)
+					end
+				else
+					ingestSkillAnimsTable(v, keyName)
+				end
+			end
+		end
+	end
+
 	function PE.buildAnimCatalog()
+		local sliceStart = os.clock()
+		local function maybeYield()
+			if os.clock() - sliceStart >= 0.004 then
+				task.wait()
+				sliceStart = os.clock()
+			end
+		end
 		local assets = ReplicatedStorage:FindFirstChild("Assets")
 		local animations = assets and assets:FindFirstChild("Animations")
+		local handledAnimFolders = {
+			Actions = true,
+			Running = true,
+			Dash = true,
+			CharacterAnimations = true,
+			Combat = true,
+			Mobs = true,
+			Weapons = true,
+			Skills = true,
+		}
 		if animations then
-			for _, category in ipairs({ "Actions", "Running", "Combat", "Dash", "CharacterAnimations" }) do
+			for _, category in ipairs({ "Actions", "Running", "Dash", "CharacterAnimations" }) do
 				local root = animations:FindFirstChild(category)
 				if root then
 					for _, animation in ipairs(root:GetDescendants()) do
@@ -367,16 +596,59 @@ do
 							end
 						end
 					end
+					maybeYield()
 				end
+			end
+			-- Assets.Animations.Combat: filter by name rather than blindly marking all passive
+			local combatRoot = animations:FindFirstChild("Combat")
+			if combatRoot then
+				for _, animation in ipairs(combatRoot:GetDescendants()) do
+					if animation:IsA("Animation") then
+						if passive(animation.Name) then
+							local pid = PE.extractAnimDigits(animation.AnimationId)
+							if pid then
+								PE.passiveIds[pid] = true
+							end
+						else
+							register(animation, "Weapons", animation.Parent and animation.Parent.Name or "Combat")
+						end
+					end
+				end
+				maybeYield()
 			end
 			for _, category in ipairs({ "Mobs", "Weapons" }) do
 				local root = animations:FindFirstChild(category)
 				if root then
 					for _, owner in ipairs(root:GetChildren()) do
-						for _, animation in ipairs(owner:GetDescendants()) do
-							register(animation, category, owner.Name)
+						if owner:IsA("Animation") then
+							register(owner, category, category)
+						else
+							for _, animation in ipairs(owner:GetDescendants()) do
+								register(animation, category, owner.Name)
+							end
+						end
+						maybeYield()
+					end
+				end
+			end
+			local skillsRoot = animations:FindFirstChild("Skills")
+			if skillsRoot then
+				for _, animation in ipairs(skillsRoot:GetDescendants()) do
+					register(animation, "Skill", animation.Parent and animation.Parent.Name or "Skills")
+				end
+				maybeYield()
+			end
+			-- Catch any newly added subfolders under Assets.Animations
+			for _, child in ipairs(animations:GetChildren()) do
+				if not handledAnimFolders[child.Name] then
+					if child:IsA("Animation") then
+						register(child, "Mobs", child.Name)
+					else
+						for _, animation in ipairs(child:GetDescendants()) do
+							register(animation, child.Name, animation.Parent and animation.Parent.Name or child.Name)
 						end
 					end
+					maybeYield()
 				end
 			end
 		end
@@ -386,13 +658,32 @@ do
 				local root = addons:FindFirstChild(name)
 				if root then
 					for _, a in ipairs(root:GetDescendants()) do
-						register(a, "Skill", a.Parent.Name)
+						register(a, "Skill", a.Parent and a.Parent.Name or name)
 					end
+					maybeYield()
 				end
+			end
+			local huntersLog = addons:FindFirstChild("HuntersLogModels")
+			if huntersLog then
+				for _, model in ipairs(huntersLog:GetChildren()) do
+					for _, a in ipairs(model:GetDescendants()) do
+						register(a, "Mobs", model.Name)
+					end
+					maybeYield()
+				end
+			end
+			local skillAnimsMod = addons:FindFirstChild("SkillAnims")
+			if skillAnimsMod and skillAnimsMod:IsA("ModuleScript") and type(require) == "function" then
+				local ok, tbl = pcall(require, skillAnimsMod)
+				if ok and type(tbl) == "table" then
+					ingestSkillAnimsTable(tbl, nil)
+				end
+				maybeYield()
 			end
 		end
 		PE.catalogReady = true
 	end
+
 	PE.STRIKE_MARKERS = {
 		Hit = true,
 		Slam = true,
@@ -428,6 +719,26 @@ do
 		Swarm = true,
 		Drain = true,
 		SbFx = true,
+		Swing = true,
+		Thrust = true,
+		Stab = true,
+		Bash = true,
+		Crush = true,
+		Beam = true,
+		Blast = true,
+		Burst = true,
+		Explosion = true,
+		Explode = true,
+		Wave = true,
+		Shockwave = true,
+		Projectile = true,
+		Damage = true,
+		Hitbox = true,
+		HitBox = true,
+		Attack = true,
+		Grab = true,
+		Toss = true,
+		Detonate = true,
 	}
 	-- Secondary VFX/windup markers that accompany real strike markers (must not trigger early blocks)
 	PE.SECONDARY_VFX_MARKERS = {
@@ -470,17 +781,19 @@ do
 	-- scaleMode: "tele" = scale by effectiveTeleScale (SizeScale * MutantBear 0.65); "melee" = max(range*scale + 3.5, 8.5); "world" = unscaled world studs.
 	PE.MOB_ANIM_DB = {
 		-- === BOSSES (13 bosses, 100% covered) ===
-		-- Deer (Stag King) [markerless]
-		["90210047418922"] = { -- Deer Stomp (RoyalStomp @1.13s, HerdCall @1.65s)
-			{ at = 1.13, castKey = "RoyalStomp", marker = "RoyalStomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
+		-- Deer (Stag King) [markerless; verified live vs Deer_115]
+		["90210047418922"] = { -- Deer Stomp (live RoyalStomp @1.09-1.10s, HerdCall @1.65s)
+			{ at = 1.09, castKey = "RoyalStomp", marker = "RoyalStomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
 			{ at = 1.65, castKey = "HerdCall", marker = "HerdCall", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
-			{ at = 1.13, marker = "Stomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
+			{ at = 1.09, marker = "Stomp", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "circle", range = 17, offset = 0 } },
 		},
-		["105560929899188"] = { -- Deer Stampede / AntlerCharge
-			{ at = 2.30, marker = "Stampede", actionType = "Dodge", forceDodge = true, scaleMode = "world", geo = { shape = "lane", range = 34, width = 12, offset = -2 } },
+		["105560929899188"] = { -- Deer Stampede / AntlerCharge (len 3.52s; live 3-hit @0.71, 1.49, 2.31s)
+			{ at = 0.71, marker = "Stampede1", actionType = "Dodge", forceDodge = true, multiHit = true, hitIndex = 1, hitTotal = 3, scaleMode = "world", geo = { shape = "lane", range = 34, width = 12, offset = -2 } },
+			{ at = 1.49, marker = "Stampede2", actionType = "Dodge", forceDodge = true, multiHit = true, hitIndex = 2, hitTotal = 3, scaleMode = "world", geo = { shape = "lane", range = 34, width = 12, offset = -2 } },
+			{ at = 2.31, marker = "Stampede3", actionType = "Dodge", forceDodge = true, multiHit = true, hitIndex = 3, hitTotal = 3, scaleMode = "world", geo = { shape = "lane", range = 34, width = 12, offset = -2 } },
 		},
-		["91319999919787"] = { -- Deer HeadButt (PowerClashData T=0.60s)
-			{ at = 0.60, marker = "HeadButt", scaleMode = "world", geo = { shape = "cone", range = 16, angle = 135, offset = 0 } },
+		["91319999919787"] = { -- Deer HeadButt (len 1.97s; live impact @0.83s)
+			{ at = 0.83, marker = "HeadButt", scaleMode = "world", geo = { shape = "cone", range = 16, angle = 135, offset = 0 } },
 		},
 		-- Skeleton King [markerless]
 		["110477559227153"] = { -- Skeleton King Hollow Cleave (PowerClashData T=0.35s)
@@ -903,27 +1216,189 @@ do
 	}
 	-- Backwards-compatible alias referencing the unified mob & boss timing database
 	PE.BOSS_TIMING_OVERRIDES = PE.MOB_ANIM_DB
-	do
+	-- Static verified weapon & skill timing tables (populated by verified IDs or promoted from live catalog)
+	PE.WEAPON_ANIM_DB = {}
+	PE.SKILL_ANIM_DB = {}
+
+	-- Verified weapon & skill name profiles (matched against Assets.Animations.Weapons, Assets.Animations.Skills,
+	-- EldforgeAddons.SkillAnimations*, EldforgeAddons.SkillAnims, and runtime track names).
+	PE.WEAPON_NAME_PROFILES = {
+		["melee.1"] = { atFracs = { 0.36 }, marker = "Slash", geo = { shape = "cone", range = 8.5, angle = 135, offset = 0 } },
+		["melee.2"] = { atFracs = { 0.38 }, marker = "Slash", geo = { shape = "cone", range = 8.5, angle = 135, offset = 0 } },
+		["melee.3"] = { atFracs = { 0.40 }, marker = "Slash", geo = { shape = "cone", range = 9.0, angle = 140, offset = 0 } },
+		["melee.4"] = { atFracs = { 0.44 }, marker = "Slash", geo = { shape = "cone", range = 9.5, angle = 145, offset = 0 } },
+		["aerial_attack"] = { atFracs = { 0.46 }, marker = "Slam", geo = { shape = "circle", range = 10, offset = 2 } },
+		["critical_attack"] = { atFracs = { 0.50 }, marker = "Critical", actionType = "Dodge", forceDodge = true, breakBlock = true, unblockable = true, geo = { shape = "cone", range = 11, angle = 145, offset = 0 } },
+		["cleave.strike"] = { atFracs = { 0.45 }, marker = "Cleave", geo = { shape = "cone", range = 12, angle = 160, offset = 0 } },
+		["threefold_slash"] = { atFracs = { 0.24, 0.50, 0.76 }, marker = "Slash", multiHit = true, geo = { shape = "cone", range = 10, angle = 145, offset = 0 } },
+		["counter.strike"] = { atFracs = { 0.32 }, marker = "Counter", geo = { shape = "cone", range = 10, angle = 135, offset = 0 } },
+		["leap_smash"] = { atFracs = { 0.54 }, marker = "Slam", actionType = "Dodge", forceDodge = true, unblockable = true, geo = { shape = "circle", range = 13, offset = 4 } },
+		["tornado"] = { atFracs = { 0.25, 0.50, 0.75 }, marker = "Spin", multiHit = true, geo = { shape = "circle", range = 12, offset = 0 } },
+		["fatal_slash"] = { atFracs = { 0.48 }, marker = "Slash", geo = { shape = "cone", range = 13, angle = 150, offset = 0 } },
+		["fire"] = { atFracs = { 0.34 }, marker = "Fire", isProjectile = true, projSpeed = 120, geo = { shape = "lane", range = 38, width = 5, offset = 0 } },
+		["strongshoot"] = { atFracs = { 0.40 }, marker = "Shoot", isProjectile = true, projSpeed = 130, geo = { shape = "lane", range = 42, width = 5.5, offset = 0 } },
+		["rain_of_arrows"] = { atFracs = { 0.58 }, marker = "Rain", isProjectile = true, geo = { shape = "circle", range = 12, offset = 18 } },
+		["arrow_barrage"] = { atFracs = { 0.28, 0.54, 0.78 }, marker = "Barrage", multiHit = true, isProjectile = true, projSpeed = 105, geo = { shape = "lane", range = 34, width = 6, offset = 0 } },
+		["arrow_burst"] = { atFracs = { 0.32, 0.56 }, marker = "Burst", multiHit = true, isProjectile = true, projSpeed = 110, geo = { shape = "cone", range = 30, angle = 55, offset = 0 } },
+		["plasma_beam"] = { atFracs = { 0.42 }, marker = "Beam", actionType = "Dodge", forceDodge = true, unblockable = true, isProjectile = true, geo = { shape = "lane", range = 38, width = 7, offset = 0 } },
+	}
+
+	-- Ordered keyword patterns for EldforgeAddons.SkillAnims, SkillAnimations, and unseen mob/boss moves
+	PE.SKILL_NAME_PROFILES = {
+		{ words = { "barrage", "flurry", "threefold", "rapid", "combo", "gatling", "multi" }, atFracs = { 0.26, 0.52, 0.76 }, marker = "Barrage", multiHit = true, geo = { shape = "cone", range = 11, angle = 140, offset = 0 } },
+		{ words = { "tornado", "whirl", "cyclone", "vortex", "spin" }, atFracs = { 0.25, 0.50, 0.75 }, marker = "Spin", multiHit = true, geo = { shape = "circle", range = 13, offset = 0 } },
+		{ words = { "grab", "clamp", "choke", "execute", "purge", "unblockable", "critical" }, atFracs = { 0.50 }, marker = "Grab", actionType = "Dodge", forceDodge = true, breakBlock = true, unblockable = true, geo = { shape = "cone", range = 12, angle = 120, offset = 0 } },
+		{ words = { "beam", "laser", "plasma", "ray" }, atFracs = { 0.44 }, marker = "Beam", actionType = "Dodge", forceDodge = true, unblockable = true, isProjectile = true, geo = { shape = "lane", range = 36, width = 7, offset = 0 } },
+		{ words = { "rain", "meteor", "volley", "lob", "bomb" }, atFracs = { 0.56 }, marker = "Rain", isProjectile = true, geo = { shape = "circle", range = 11, offset = 16 } },
+		{ words = { "shot", "shoot", "gun", "arrow", "bolt", "throw", "toss", "spit", "orb", "shuriken", "dagger", "fireball", "projectile" }, atFracs = { 0.38 }, marker = "Throw", isProjectile = true, projSpeed = 100, geo = { shape = "lane", range = 32, width = 5.5, offset = 0 } },
+		{ words = { "roar", "howl", "scream", "shout", "shockwave", "quake" }, atFracs = { 0.48 }, marker = "Roar", bossForceDodge = true, geo = { shape = "circle", range = 18, offset = 0 } },
+		{ words = { "stomp", "slam", "smash", "crush", "impact", "eruption", "void_rise", "pillar", "nova" }, atFracs = { 0.52 }, marker = "Slam", bossForceDodge = true, geo = { shape = "circle", range = 14, offset = 2 } },
+		{ words = { "sweep", "ring", "pulse", "wall_sweep" }, atFracs = { 0.46 }, marker = "Sweep", geo = { shape = "circle", range = 15, offset = 0 } },
+		{ words = { "charge", "bash", "dash", "lunge", "rush", "thrust", "pierce", "lance", "stampede", "pounce", "dive" }, atFracs = { 0.44 }, marker = "Lunge", geo = { shape = "lane", range = 18, width = 7, offset = -2 } },
+		{ words = { "breath", "spray", "flame", "frost", "gust", "blast" }, atFracs = { 0.48 }, marker = "Breath", geo = { shape = "cone", range = 20, angle = 75, offset = 0 } },
+		{ words = { "cleave", "slash", "backstab", "stab", "strike", "cut", "slice", "punch", "kick", "claw", "bite", "swipe", "uppercut", "shatter", "jab", "headbutt" }, atFracs = { 0.40 }, marker = "Slash", geo = { shape = "cone", range = 10, angle = 140, offset = 0 } },
+	}
+
+	local PROJECTILE_MARKERS = {
+		Throw = true,
+		Shoot = true,
+		Fire = true,
+		LobImpact = true,
+		Rain = true,
+		FlySpit = true,
+		Projectile = true,
+		Beam = true,
+		TossRelease = true,
+	}
+
+	local function prettifyLabel(raw)
+		local s = tostring(raw or "Attack")
+		s = s:gsub("[_%.]+", " ")
+		s = s:gsub("(%l)(%u)", "%1 %2")
+		s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+		return s ~= "" and s or "Attack"
+	end
+
+	local function cloneGeo(geo)
+		if type(geo) ~= "table" then
+			return { shape = "cone", range = 10, angle = 140, offset = 0 }
+		end
+		return {
+			shape = geo.shape or "cone",
+			range = geo.range or 10,
+			angle = geo.angle,
+			width = geo.width,
+			offset = geo.offset or 0,
+			height = geo.height,
+		}
+	end
+
+	local function normalizeHitList(list, category)
+		if type(list) ~= "table" then
+			return
+		end
+		local total = #list
+		local cc = PE.COMBAT_CONSTANTS
+		for i, h in ipairs(list) do
+			local unblockable = h.unblockable == true or h.forceDodge == true or h.breakBlock == true or h.actionType == "Dodge"
+			if unblockable then
+				h.unblockable = true
+				h.forceDodge = true
+				h.actionType = "Dodge"
+				if h.parryable == nil then
+					h.parryable = false
+				end
+			else
+				h.unblockable = false
+				h.forceDodge = false
+				h.actionType = h.actionType or "Block"
+				if h.parryable == nil then
+					h.parryable = true
+				end
+			end
+			if h.breakBlock == nil then
+				h.breakBlock = false
+			end
+			if h.isProjectile == nil then
+				h.isProjectile = (h.projSpeed ~= nil) or (PROJECTILE_MARKERS[h.marker] == true)
+			end
+			if h.multiHit == nil then
+				h.multiHit = total > 1
+			end
+			h.hitIndex = i
+			h.hitTotal = total
+			if h.hitWindow == nil then
+				if unblockable then
+					h.hitWindow = cc.PERFECT_DODGE_INTERVAL
+				elseif category == "Mobs" then
+					h.hitWindow = cc.MOB_PARRY_INTERVAL
+				else
+					h.hitWindow = cc.PERFECT_BLOCK_INTERVAL
+				end
+			end
+			if not h.label then
+				h.label = prettifyLabel(h.castKey or h.marker or "Attack")
+			end
+		end
+	end
+
+	local function recountVerifiedDb()
 		local dbN = 0
-		for _ in pairs(PE.MOB_ANIM_DB) do
+		for _, list in pairs(PE.MOB_ANIM_DB) do
+			normalizeHitList(list, "Mobs")
+			dbN = dbN + 1
+		end
+		for _, list in pairs(PE.WEAPON_ANIM_DB) do
+			normalizeHitList(list, "Weapons")
+			dbN = dbN + 1
+		end
+		for _, list in pairs(PE.SKILL_ANIM_DB) do
+			normalizeHitList(list, "Skill")
 			dbN = dbN + 1
 		end
 		PE.verifiedDbCount = dbN
 	end
-	function PE.getBossOverrideHits(animId, actor)
-		local list = PE.MOB_ANIM_DB[animId]
+	recountVerifiedDb()
+
+	local function safeAttr(inst, key)
+		if not inst then
+			return nil
+		end
+		if type(inst.GetAttribute) == "function" then
+			local ok, val = pcall(inst.GetAttribute, inst, key)
+			if ok then
+				return val
+			end
+		end
+		if type(inst) == "table" and type(inst.attributes) == "table" then
+			return inst.attributes[key]
+		end
+		return nil
+	end
+
+	local function safeIsPlayer(actor)
+		if not actor or not Players or type(Players.GetPlayerFromCharacter) ~= "function" then
+			return false
+		end
+		local ok, plr = pcall(Players.GetPlayerFromCharacter, Players, actor)
+		return ok and plr ~= nil
+	end
+
+	local function selectCastKeyHits(list, actor)
 		if not list or #list == 0 then
 			return nil
 		end
-		local ck = actor and actor:GetAttribute("MobCastKey")
-		local matched = {}
-		for _, h in ipairs(list) do
-			if h.castKey and h.castKey == ck then
-				matched[#matched + 1] = h
+		local ck = safeAttr(actor, "MobCastKey")
+		if ck then
+			local matched = {}
+			for _, h in ipairs(list) do
+				if h.castKey and h.castKey == ck then
+					matched[#matched + 1] = h
+				end
 			end
-		end
-		if #matched > 0 then
-			return matched
+			if #matched > 0 then
+				return matched
+			end
 		end
 		local fallback = {}
 		for _, h in ipairs(list) do
@@ -933,7 +1408,323 @@ do
 		end
 		return #fallback > 0 and fallback or { list[1] }
 	end
+
+	function PE.getBossOverrideHits(animId, actor)
+		local id = PE.extractAnimDigits(animId) or animId
+		local list = PE.MOB_ANIM_DB[id] or PE.WEAPON_ANIM_DB[id] or PE.SKILL_ANIM_DB[id]
+		return selectCastKeyHits(list, actor)
+	end
 	PE.getAnimTimingHits = PE.getBossOverrideHits
+
+	local function isBossActor(actor, ownerName)
+		if actor then
+			if safeAttr(actor, "AddonBoss") == true or safeAttr(actor, "Boss") == true or safeAttr(actor, "IsBoss") == true then
+				return true
+			end
+			local sz = safeAttr(actor, "SizeScale")
+			if type(sz) == "number" and sz >= 1.55 then
+				return true
+			end
+		end
+		local lower = tostring(ownerName or (actor and actor.Name) or ""):lower()
+		if
+			lower:find("boss", 1, true)
+			or lower:find("titan", 1, true)
+			or lower:find("king", 1, true)
+			or lower:find("dragon", 1, true)
+			or lower:find("werebear", 1, true)
+			or lower:find("bloodmother", 1, true)
+			or lower:find("shellbreaker", 1, true)
+			or lower:find("greyhowl", 1, true)
+			or lower:find("colossus", 1, true)
+			or lower:find("hydra", 1, true)
+			or lower:find("golem", 1, true)
+		then
+			return true
+		end
+		return false
+	end
+
+	local function matchNameProfile(name, castKey)
+		local lower = tostring(name or ""):lower()
+		local ckLower = tostring(castKey or ""):lower()
+		local direct = PE.WEAPON_NAME_PROFILES[lower] or (ckLower ~= "" and PE.WEAPON_NAME_PROFILES[ckLower])
+		if direct then
+			return direct, true
+		end
+		for key, prof in pairs(PE.WEAPON_NAME_PROFILES) do
+			if lower:find(key, 1, true) or (ckLower ~= "" and ckLower:find(key, 1, true)) then
+				return prof, true
+			end
+		end
+		local combined = ckLower ~= "" and (lower .. " " .. ckLower) or lower
+		for _, prof in ipairs(PE.SKILL_NAME_PROFILES) do
+			for _, w in ipairs(prof.words) do
+				if combined:find(w, 1, true) then
+					return prof, true
+				end
+			end
+		end
+		return nil, false
+	end
+
+	function PE.classifyHeuristicAnim(id, name, ownerName, category, track, actor)
+		local castKey = safeAttr(actor, "MobCastKey")
+		local isBoss = isBossActor(actor, ownerName)
+		local isPlr = safeIsPlayer(actor)
+		local cat = category or (isPlr and "Weapons" or "Mobs")
+		local len = nil
+		if track then
+			local ok, l = pcall(function()
+				return track.Length
+			end)
+			if ok and type(l) == "number" and l > 0.08 then
+				len = l
+			end
+		end
+		if not len then
+			local clip = PE.clips[id]
+			if clip and type(clip.length) == "number" and clip.length > 0.08 then
+				len = clip.length
+			end
+		end
+		if not len then
+			local entry = PE.animDb[id]
+			if entry and type(entry.trackLength) == "number" and entry.trackLength > 0.08 then
+				len = entry.trackLength
+			end
+		end
+		if not len then
+			len = isBoss and 1.15 or (cat == "Mobs" and 0.85 or 0.60)
+		end
+
+		local prof, matched = matchNameProfile(name, castKey)
+		local fracs = (prof and prof.atFracs) or { isBoss and 0.48 or (cat == "Mobs" and 0.45 or 0.42) }
+		local geo = cloneGeo(prof and prof.geo or nil)
+		if not matched then
+			if isBoss then
+				geo = { shape = "cone", range = 16, angle = 145, offset = 0 }
+			elseif cat == "Mobs" then
+				geo = { shape = "cone", range = 8.5, angle = 145, offset = 0 }
+			else
+				geo = { shape = "cone", range = 10, angle = 140, offset = 0 }
+			end
+		elseif isBoss and geo.range and geo.range < 14 then
+			geo.range = math.max(geo.range, 14)
+		end
+
+		local forceDodge = (prof and prof.forceDodge == true) or (isBoss and prof and prof.bossForceDodge == true) or false
+		local breakBlock = (prof and prof.breakBlock == true) or false
+		local unblockable = (prof and prof.unblockable == true) or forceDodge or breakBlock
+		local scaleMode = isBoss and "world" or (cat == "Mobs" and (geo.shape == "cone" and "melee" or "tele") or "world")
+		local label = prettifyLabel(castKey or name or (prof and prof.marker) or "Attack")
+		local minAt = cat == "Mobs" and 0.20 or 0.14
+		local maxAt = isBoss and 3.50 or 2.20
+
+		local hits = {}
+		for idx, frac in ipairs(fracs) do
+			local at = math.clamp(len * frac, minAt, maxAt)
+			hits[idx] = {
+				at = at,
+				marker = (prof and prof.marker) or "Hit",
+				label = label,
+				actionType = unblockable and "Dodge" or "Block",
+				forceDodge = forceDodge,
+				breakBlock = breakBlock,
+				unblockable = unblockable,
+				parryable = not unblockable,
+				multiHit = #fracs > 1 or (prof and prof.multiHit == true) or false,
+				isProjectile = prof and prof.isProjectile == true or false,
+				projSpeed = prof and prof.projSpeed or nil,
+				scaleMode = scaleMode,
+				geo = cloneGeo(geo),
+				isHeuristic = true,
+			}
+		end
+		normalizeHitList(hits, cat)
+		return hits, matched
+	end
+
+	function PE.resolveAnim(animId, track, actor)
+		local rawId = animId
+		if (not rawId or rawId == "") and track and track.Animation then
+			rawId = track.Animation.AnimationId
+		end
+		local id = PE.extractAnimDigits(rawId)
+		if not id or id == "0" then
+			return {
+				id = nil,
+				name = "Unknown",
+				owner = "Unknown",
+				category = "Unknown",
+				hits = {},
+				timingSource = "INVALID",
+				isPassive = false,
+				isNonStrike = true,
+				isHeuristic = false,
+				confidence = 0,
+			}
+		end
+		if PE.NON_STRIKE_IDS and PE.NON_STRIKE_IDS[id] then
+			return {
+				id = id,
+				name = (PE.animDb[id] and PE.animDb[id].name) or "Utility",
+				owner = (PE.animDb[id] and PE.animDb[id].owner) or "Mob",
+				category = "Mobs",
+				hits = {},
+				timingSource = "NON_STRIKE",
+				isPassive = false,
+				isNonStrike = true,
+				isHeuristic = false,
+				confidence = 1.0,
+			}
+		end
+
+		local entry = PE.animDb[id]
+		local trackName = track and tostring(track.Name or "") or ""
+		local animName = (track and track.Animation) and tostring(track.Animation.Name or "") or ""
+		local castKey = safeAttr(actor, "MobCastKey")
+		local actorOwner = safeAttr(actor, "MobType")
+			or safeAttr(actor, "NPCType")
+			or (actor and actor.Name)
+			or (entry and entry.owner)
+			or "Unknown"
+		local isPlr = safeIsPlayer(actor)
+		local resolvedName = (entry and entry.name)
+			or ((trackName ~= "" and trackName ~= "Animation") and trackName)
+			or ((animName ~= "" and animName ~= "Animation") and animName)
+			or castKey
+			or "Attack"
+		local category = (entry and entry.category) or (isPlr and "Weapons" or "Mobs")
+
+		-- 1. Verified static DB (MOB_ANIM_DB / WEAPON_ANIM_DB / SKILL_ANIM_DB)
+		local verifiedHits = PE.getAnimTimingHits(id, actor)
+		if verifiedHits and #verifiedHits > 0 then
+			return {
+				id = id,
+				name = resolvedName,
+				owner = actorOwner,
+				category = category,
+				hits = verifiedHits,
+				timingSource = "VERIFIED_DB",
+				isPassive = false,
+				isNonStrike = false,
+				isHeuristic = false,
+				confidence = 1.0,
+			}
+		end
+
+		-- 2. Passive check (ID or name)
+		if PE.passiveIds[id] or (not entry and (passive(trackName) or passive(animName))) then
+			PE.passiveIds[id] = true
+			return {
+				id = id,
+				name = resolvedName,
+				owner = actorOwner,
+				category = category,
+				hits = {},
+				timingSource = "PASSIVE",
+				isPassive = true,
+				isNonStrike = false,
+				isHeuristic = false,
+				confidence = 0.95,
+			}
+		end
+
+		-- 3. Auto-register unseen anim into runtime catalog & queue clip marker fetch
+		if not entry then
+			entry = PE.registerDynamicAnim(id, resolvedName, actorOwner, category, track)
+		elseif not PE.clips[id] and not PE.loading[id] then
+			PE.requestClip(id)
+		end
+
+		-- 4. Loaded KeyframeSequence clip markers
+		local clip = PE.clips[id]
+		if clip and type(clip.hits) == "table" and #clip.hits > 0 then
+			local prof = matchNameProfile(resolvedName, castKey)
+			local isBoss = isBossActor(actor, actorOwner)
+			local enriched = {}
+			for i, ch in ipairs(clip.hits) do
+				local forceDodge = (ch.forceDodge == true) or (prof and prof.forceDodge == true) or (isBoss and prof and prof.bossForceDodge == true) or false
+				local unblockable = (ch.unblockable == true) or forceDodge or (ch.breakBlock == true)
+				enriched[i] = {
+					at = ch.at,
+					marker = ch.marker,
+					value = ch.value,
+					telegraph = ch.telegraph,
+					chargeStart = ch.chargeStart,
+					chargeEnd = ch.chargeEnd,
+					label = prettifyLabel(castKey or ch.marker or resolvedName),
+					actionType = unblockable and "Dodge" or (ch.actionType or "Block"),
+					forceDodge = forceDodge,
+					breakBlock = ch.breakBlock == true or (prof and prof.breakBlock == true) or false,
+					unblockable = unblockable,
+					parryable = not unblockable,
+					isProjectile = ch.isProjectile or (PROJECTILE_MARKERS[ch.marker] == true) or (prof and prof.isProjectile == true) or false,
+					projSpeed = ch.projSpeed or (prof and prof.projSpeed) or nil,
+					scaleMode = ch.scaleMode or (isBoss and "world" or (category == "Mobs" and "tele" or "world")),
+					geo = ch.geo and cloneGeo(ch.geo) or (prof and cloneGeo(prof.geo) or nil),
+				}
+			end
+			normalizeHitList(enriched, category)
+			return {
+				id = id,
+				name = resolvedName,
+				owner = actorOwner,
+				category = category,
+				hits = enriched,
+				timingSource = "CLIP_MARKERS",
+				isPassive = false,
+				isNonStrike = false,
+				isHeuristic = false,
+				confidence = 0.90,
+			}
+		end
+
+		-- 5. Empirically learned timing median
+		local learnedAt = PE.getLearnedMedian(actorOwner, castKey, id)
+		if learnedAt then
+			local heurHits = PE.classifyHeuristicAnim(id, resolvedName, actorOwner, category, track, actor)
+			local base = heurHits[1] or {}
+			base.at = learnedAt
+			base.isHeuristic = false
+			local list = { base }
+			normalizeHitList(list, category)
+			return {
+				id = id,
+				name = resolvedName,
+				owner = actorOwner,
+				category = category,
+				hits = list,
+				timingSource = "EMPIRICAL_LEARNED",
+				isPassive = false,
+				isNonStrike = false,
+				isHeuristic = false,
+				confidence = 0.85,
+			}
+		end
+
+		-- 6. Smart heuristic fallback (never silently drops unseen mob/boss/weapon/skill attacks)
+		local heurHits, matched = PE.classifyHeuristicAnim(id, resolvedName, actorOwner, category, track, actor)
+		return {
+			id = id,
+			name = resolvedName,
+			owner = actorOwner,
+			category = category,
+			hits = heurHits,
+			timingSource = "HEURISTIC",
+			isPassive = false,
+			isNonStrike = false,
+			isHeuristic = true,
+			confidence = matched and 0.65 or 0.45,
+		}
+	end
+
+	function PE.resolveAnimHits(animId, actor, track)
+		local res = PE.resolveAnim(animId, track, actor)
+		return res.hits, res
+	end
+
 	function PE.extractClipHits(markers)
 		if type(markers) ~= "table" or #markers == 0 then
 			return {}
@@ -980,6 +1771,7 @@ do
 						marker = hasRain and "Rain" or "LobImpact",
 						value = telegraph.value,
 						telegraph = telegraph.value,
+						isProjectile = true,
 					},
 				}
 			end
@@ -1003,6 +1795,7 @@ do
 							telegraph = telegraph and telegraph.value or nil,
 							chargeStart = chargeStart,
 							chargeEnd = chargeEnd,
+							isProjectile = PROJECTILE_MARKERS[m.name] == true,
 						}
 					end
 				end
@@ -1056,8 +1849,12 @@ do
 			local ok, result = pcall(function()
 				local clip = game:GetService("AnimationClipProvider"):GetAnimationClipAsync("rbxassetid://" .. id)
 				local markers = {}
+				local maxTime = 0
 				if clip:IsA("KeyframeSequence") then
 					for _, key in ipairs(clip:GetKeyframes()) do
+						if type(key.Time) == "number" and key.Time > maxTime then
+							maxTime = key.Time
+						end
 						for _, marker in ipairs(key:GetMarkers()) do
 							markers[#markers + 1] = { at = key.Time, name = marker.Name, value = marker.Value }
 						end
@@ -1067,7 +1864,12 @@ do
 					return a.at < b.at
 				end)
 				local hits = PE.extractClipHits(markers)
-				return { markers = markers, hits = hits, source = "CLIENT_CLIP_CUE_NOT_SERVER_DAMAGE" }
+				return {
+					markers = markers,
+					hits = hits,
+					length = maxTime > 0 and maxTime or nil,
+					source = "CLIENT_CLIP_CUE_NOT_SERVER_DAMAGE",
+				}
 			end)
 			PE.loading[id] = nil
 			if not ClientCtx.isAliveEpoch() then
@@ -1079,7 +1881,10 @@ do
 				local entry = PE.animDb[id]
 				if entry then
 					entry.hits = result.hits
-					entry.timingSource = result.source
+					entry.timingSource = #result.hits > 0 and "CLIP_MARKERS" or entry.timingSource
+					if result.length and not entry.trackLength then
+						entry.trackLength = result.length
+					end
 				end
 			else
 				PE.clipFailAt[id] = os.clock()
@@ -1173,14 +1978,25 @@ do
 			end
 		end
 	end
-	PE.buildAnimCatalog()
 	PE.loadCalibrations()
-	PE.pushLog(
-		"INIT",
-		"Engine",
-		"Fourblues -> Eldforge",
-		{ note = tostring(PE.catalogCount) .. " animation candidates; recorder active" }
-	)
+	task.spawn(function()
+		if not ClientCtx.isAliveEpoch() then
+			return
+		end
+		PE.buildAnimCatalog()
+		PE.pushLog(
+			"INIT",
+			"Engine",
+			"Eldforge Anim Catalog",
+			{
+				note = string.format(
+					"%d catalog anims, %d verified DB entries; dynamic resolver ready",
+					PE.catalogCount,
+					PE.verifiedDbCount
+				),
+			}
+		)
+	end)
 	ClientCtx.regCleanup(function()
 		PE.flushCalibrations(true)
 	end)

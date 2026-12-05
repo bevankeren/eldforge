@@ -32,45 +32,77 @@ do
     }
     ClientCtx.LockState = LockState
 
-    local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "function")
-    local fovCircle, tracerLine, reticleSq = nil, nil, nil
-    if hasDrawing then
-        pcall(function()
-            fovCircle = Drawing.new("Circle")
-            fovCircle.Visible = false
-            fovCircle.Thickness = 1.4
-            fovCircle.NumSides = 48
-            fovCircle.Color = Color3.fromRGB(210, 214, 224)
-            fovCircle.Transparency = 0.75
-            fovCircle.Filled = false
+    -- Native ScreenGui overlay for FOV circle, Reticle, and Tracer (works on all executors/renderers)
+    local lockOverlayGui = nil
+    local fovFrame, fovStroke, reticleFrame, tracerFrame = nil, nil, nil, nil
+    local function ensureLockOverlay()
+        if lockOverlayGui and lockOverlayGui.Parent then return lockOverlayGui end
+        local parent = nil
+        if type(gethui) == "function" then
+            local okH, hui = pcall(gethui)
+            if okH and hui then parent = hui end
+        end
+        if not parent then
+            parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:FindFirstChild("PlayerGui")
+        end
+        if not parent then return nil end
 
-            tracerLine = Drawing.new("Line")
-            tracerLine.Visible = false
-            tracerLine.Thickness = 1.4
-            tracerLine.Color = Color3.fromRGB(163, 230, 53)
-            tracerLine.Transparency = 0.85
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "ClientLockOverlay"
+        sg.ResetOnSpawn = false
+        sg.IgnoreGuiInset = true
+        sg.DisplayOrder = 105
+        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        pcall(function() sg:SetAttribute("FluffyOwner", "Eldforge") end)
+        sg.Parent = parent
+        lockOverlayGui = sg
 
-            reticleSq = Drawing.new("Square")
-            reticleSq.Visible = false
-            reticleSq.Thickness = 1.6
-            reticleSq.Color = Color3.fromRGB(251, 191, 36)
-            reticleSq.Transparency = 0.9
-            reticleSq.Filled = false
-        end)
+        fovFrame = Instance.new("Frame")
+        fovFrame.BackgroundTransparency = 1
+        fovFrame.BorderSizePixel = 0
+        fovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+        fovFrame.Visible = false
+        fovFrame.Parent = sg
+        Instance.new("UICorner", fovFrame).CornerRadius = UDim.new(1, 0)
+        fovStroke = Instance.new("UIStroke")
+        fovStroke.Thickness = 1.4
+        fovStroke.Color = Color3.fromRGB(210, 214, 224)
+        fovStroke.Transparency = 0.25
+        fovStroke.Parent = fovFrame
+
+        reticleFrame = Instance.new("Frame")
+        reticleFrame.BackgroundTransparency = 1
+        reticleFrame.BorderSizePixel = 0
+        reticleFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+        reticleFrame.Size = UDim2.fromOffset(22, 22)
+        reticleFrame.Visible = false
+        reticleFrame.Parent = sg
+        local rStroke = Instance.new("UIStroke")
+        rStroke.Thickness = 1.8
+        rStroke.Color = Color3.fromRGB(251, 191, 36)
+        rStroke.Parent = reticleFrame
+
+        tracerFrame = Instance.new("Frame")
+        tracerFrame.BorderSizePixel = 0
+        tracerFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+        tracerFrame.BackgroundColor3 = Color3.fromRGB(163, 230, 53)
+        tracerFrame.BackgroundTransparency = 0.15
+        tracerFrame.Visible = false
+        tracerFrame.Parent = sg
+
+        return sg
     end
 
     local lockHighlight = nil
     local function clearLockVisuals()
         if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
-        if fovCircle then pcall(function() fovCircle.Visible = false end) end
-        if tracerLine then pcall(function() tracerLine.Visible = false end) end
-        if reticleSq then pcall(function() reticleSq.Visible = false end) end
+        if fovFrame then fovFrame.Visible = false end
+        if tracerFrame then tracerFrame.Visible = false end
+        if reticleFrame then reticleFrame.Visible = false end
     end
     regCleanup(function()
         if lockHighlight then pcall(function() lockHighlight:Destroy() end) end
-        for _, d in ipairs({ fovCircle, tracerLine, reticleSq }) do
-            if d then pcall(function() d:Remove() end) end
-        end
+        if lockOverlayGui then pcall(function() lockOverlayGui:Destroy() end); lockOverlayGui = nil end
     end)
 
     -- Compact Lock-On Target Banner HUD
@@ -134,6 +166,12 @@ do
     local function getAimPartInst(model)
         if not model then return nil end
         local pref = S.lockon.aimPart
+        if S.lockon.silentAim and S.farm and S.farm.bowHeadshot ~= false then
+            local uid = ClientCtx.getEquippedToolInfo and (ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon"))
+            if ClientCtx.getWeaponCategory and ClientCtx.getWeaponCategory(uid) == "Bow" then
+                pref = "Head"
+            end
+        end
         if pref == "Head" then
             return model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
         elseif pref == "Torso" then
@@ -265,30 +303,78 @@ do
         return bestModel
     end
 
+    -- Track actual manual bow hold duration so Silent Aim uses true arrow speed (80..400) even on partial draws
+    local _manualBowHoldStart = nil
+    do
+        local lr = shared and shared.localReplication
+        if type(lr) == "table" and type(lr.connect) == "function" then
+            local okLr, conn = pcall(function()
+                return lr:connect("archer.bow_holding", function(holding)
+                    if not isAliveEpoch() then return end
+                    _manualBowHoldStart = holding and os.clock() or nil
+                end)
+            end)
+            if okLr and conn ~= nil then
+                if type(conn) == "function" then
+                    regCleanup(function() pcall(conn) end)
+                elseif type(conn) == "table" or typeof(conn) == "RBXScriptConnection" then
+                    if type(conn.Disconnect) == "function" then
+                        regConn(conn)
+                    elseif type(conn.disconnect) == "function" then
+                        regCleanup(function() pcall(function() conn:disconnect() end) end)
+                    end
+                end
+            end
+        end
+    end
+
     local function getPredictedPosition(model)
         local part = getAimPartInst(model)
         if not part then return nil end
         local pos = part.Position
-        if S.lockon.predict then
-            local hrp = getHRP()
-            local dist = hrp and (pos - hrp.Position).Magnitude or 30
-            local uid = ClientCtx.getEquippedToolInfo and (ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon"))
-            local isBow = ClientCtx.getWeaponCategory and (ClientCtx.getWeaponCategory(uid) == "Bow")
-            local lead
-            if isBow then
-                local cFrac = math.clamp((tonumber(S.farm and S.farm.bowChargeSec) or 1.35) / 1.4, 0, 1)
-                local arrowSpd = 80 + (400 - 80) * cFrac
-                lead = math.clamp(dist / arrowSpd, 0.01, 0.45) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
-            else
-                lead = math.clamp(dist / 160, 0.02, 0.35) + (S.lockon.pingComp and getPingSec() * 0.55 or 0)
+        local hrp = getHRP()
+        local origin = hrp and (hrp.Position + Vector3.new(0, 1.4, 0)) or pos
+        local uid = ClientCtx.getEquippedToolInfo and (ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon"))
+        local isBow = ClientCtx.getWeaponCategory and (ClientCtx.getWeaponCategory(uid) == "Bow")
+
+        local rawDist = (pos - origin).Magnitude
+        if isBow and part.Name == "Head" and rawDist <= 14 then
+            local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
+            if torso and torso:IsA("BasePart") then
+                pos = pos:Lerp(torso.Position, 0.28)
             end
+        end
+        local dist = (pos - origin).Magnitude
+
+        local flightT
+        if isBow then
+            local heldSec = _manualBowHoldStart and (os.clock() - _manualBowHoldStart) or (tonumber(S.farm and S.farm.bowChargeSec) or 1.40)
+            local cFrac = math.clamp(heldSec / 1.4, 0, 1)
+            local arrowSpd = 80 + (400 - 80) * cFrac
+            flightT = math.clamp(dist / arrowSpd, 0.005, 0.45)
+        else
+            flightT = math.clamp(dist / 160, 0.01, 0.35)
+        end
+
+        if S.lockon.predict then
             local vel = part.AssemblyLinearVelocity
             if vel.Magnitude < 160 then
-                pos = pos + Vector3.new(vel.X * lead, S.lockon.airPitch and vel.Y * lead * 0.5 or 0, vel.Z * lead)
+                local pingScale = math.clamp((dist - 10) / 24, 0, 1)
+                local pingLead = (S.lockon.pingComp and math.min(getPingSec() * 0.25, 0.06) or 0) * pingScale
+                local leadFactor = (isBow and dist <= 12) and 0.55 or 1.0
+                local leadT = (flightT * leadFactor) + pingLead
+                local leadHoriz = Vector3.new(vel.X * leadT, 0, vel.Z * leadT)
+                local maxLead = math.min(dist * 0.28, 8.0)
+                if leadHoriz.Magnitude > maxLead and maxLead > 0.01 then
+                    leadHoriz = leadHoriz.Unit * maxLead
+                end
+                local vy = (S.lockon.airPitch and dist > 10 and math.abs(vel.Y) > 6) and (vel.Y * flightT * 0.35) or 0
+                pos = pos + Vector3.new(leadHoriz.X, vy, leadHoriz.Z)
             end
-            if isBow then
-                pos = pos + Vector3.new(0, 0.5 * 35 * (lead * lead), 0)
-            end
+        end
+        -- Pure physics gravity drop (skip negligible point-blank drop <= 8 st)
+        if isBow and dist > 8 then
+            pos = pos + Vector3.new(0, 0.5 * 35 * (flightT * flightT), 0)
         end
         return pos
     end
@@ -312,7 +398,7 @@ do
                 -- Store dynamic callback used by singleton wrapper so re-executions never stack hooks
                 _G.__ClientMouseHitRedirect = function(origFn, ...)
                     if isAliveEpoch() then
-                        if S.lockon.enabled and S.lockon.skillAim and LockState.aimPos then
+                        if (S.lockon.silentAim or (S.lockon.enabled and S.lockon.skillAim)) and LockState.aimPos then
                             return CFrame.new(LockState.aimPos)
                         end
                         local uid = ClientCtx.getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
@@ -404,34 +490,68 @@ do
     -- Redirect its source too, using the same dynamic callback as MouseHitUtil.
     if type(filtergc) == "function" and type(hookfunction) == "function" then
         _G.__ClientAimHooks = _G.__ClientAimHooks or {}
-        local okAimHook, aimHookErr = pcall(function()
-            for _, fn in ipairs(filtergc("function", { Name = "currentAim" }, false)) do
-                local src = debug.info(fn, "s")
-                if type(src) == "string" and src:find("RojoClient.PlayerAim", 1, true)
-                    and not _G.__ClientAimHooks[fn] then
-                    local original
-                    original = hookfunction(fn, function(...)
-                        local redirect = _G.__ClientMouseHitRedirect
-                        if type(redirect) == "function" then
-                            local hit = redirect(function() return nil end)
-                            if typeof(hit) == "CFrame" then return hit.Position end
-                        end
-                        return original(...)
-                    end)
-                    _G.__ClientAimHooks[fn] = true
+        if next(_G.__ClientAimHooks) == nil then
+            local okAimHook, aimHookErr = pcall(function()
+                for _, fn in ipairs(filtergc("function", { Name = "currentAim" }, false)) do
+                    local src = debug.info(fn, "s")
+                    if type(src) == "string" and src:find("RojoClient.PlayerAim", 1, true)
+                        and not _G.__ClientAimHooks[fn] then
+                        local original
+                        original = hookfunction(fn, function(...)
+                            local redirect = _G.__ClientMouseHitRedirect
+                            if type(redirect) == "function" then
+                                local hit = redirect(function() return nil end)
+                                if typeof(hit) == "CFrame" then return hit.Position end
+                            end
+                            return original(...)
+                        end)
+                        _G.__ClientAimHooks[fn] = true
+                    end
                 end
-            end
-        end)
-        if not okAimHook then warn("[Eldforge PlayerAim] " .. tostring(aimHookErr)) end
+            end)
+            if not okAimHook then warn("[Eldforge PlayerAim] " .. tostring(aimHookErr)) end
+        end
     end
 
-    -- Lock-On RenderStep (zero-work idle gate, 10 Hz idle target rescan, dt-normalized camera smoothing)
+    -- Native shared.EldforgeLockOnK0412b hook: PlayerAim & controllers read AimPosition()/AimCFrame() directly
+    do
+        local nativeLock = shared and shared.EldforgeLockOnK0412b
+        if type(nativeLock) == "table" then
+            local origAimPos = nativeLock.AimPosition
+            local origAimCF  = nativeLock.AimCFrame
+            if type(origAimPos) == "function" then
+                nativeLock.AimPosition = function(...)
+                    if isAliveEpoch() and (S.lockon.silentAim or (S.lockon.enabled and S.lockon.skillAim)) and LockState.aimPos then
+                        return LockState.aimPos
+                    end
+                    return origAimPos(...)
+                end
+            end
+            if type(origAimCF) == "function" then
+                nativeLock.AimCFrame = function(...)
+                    if isAliveEpoch() and (S.lockon.silentAim or (S.lockon.enabled and S.lockon.skillAim)) and LockState.aimPos then
+                        return CFrame.new(LockState.aimPos)
+                    end
+                    return origAimCF(...)
+                end
+            end
+            regCleanup(function()
+                pcall(function()
+                    if origAimPos then nativeLock.AimPosition = origAimPos end
+                    if origAimCF then nativeLock.AimCFrame = origAimCF end
+                end)
+            end)
+        end
+    end
+
+    -- Lock-On & Silent Aim RenderStep (zero-work idle gate, continuous cursor FOV tracking for Silent Aim)
     local lockWasActive = false
     local lastLockScanAt = 0
     local BIND_NAME = "ClientTargetLock_" .. tostring(ClientCtx.Epoch)
     RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 2, function(dt)
         if not isAliveEpoch() then return end
-        if not S.lockon.enabled then
+        local anyActive = (S.lockon.enabled == true) or (S.lockon.silentAim == true)
+        if not anyActive then
             if lockWasActive then
                 lockWasActive = false
                 LockState.target = nil
@@ -445,13 +565,20 @@ do
             return
         end
         lockWasActive = true
+        ensureLockOverlay()
 
         local cam = Workspace.CurrentCamera
-        if fovCircle then
-            fovCircle.Visible = (S.lockon.showFov == true)
-            if fovCircle.Visible then
-                fovCircle.Position = UserInputService:GetMouseLocation()
-                fovCircle.Radius = tonumber(S.lockon.fovRadius) or 260
+        if fovFrame then
+            local showF = (S.lockon.showFov == true)
+            fovFrame.Visible = showF
+            if showF then
+                local mLoc = UserInputService:GetMouseLocation()
+                local rad = tonumber(S.lockon.fovRadius) or 260
+                fovFrame.Position = UDim2.fromOffset(mLoc.X, mLoc.Y)
+                fovFrame.Size = UDim2.fromOffset(rad * 2, rad * 2)
+                if fovStroke then
+                    fovStroke.Color = S.lockon.silentAim and Color3.fromRGB(251, 191, 36) or Color3.fromRGB(210, 214, 224)
+                end
             end
         end
 
@@ -470,7 +597,14 @@ do
             LockState.target = nil
         end
         local now = os.clock()
-        if not LockState.target and (now - lastLockScanAt) >= 0.10 then
+        -- Pure Silent Aim continuously re-evaluates best target inside cursor FOV; Lock-On holds current target
+        local silentOnly = S.lockon.silentAim and not S.lockon.enabled
+        if silentOnly then
+            if (now - lastLockScanAt) >= 0.06 then
+                lastLockScanAt = now
+                LockState.target = pickLockTarget()
+            end
+        elseif not LockState.target and (now - lastLockScanAt) >= 0.10 then
             lastLockScanAt = now
             LockState.target = pickLockTarget()
         end
@@ -482,8 +616,8 @@ do
             LockState.dist = 0
             LockState.hpPct = 0
             if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
-            if tracerLine then tracerLine.Visible = false end
-            if reticleSq then reticleSq.Visible = false end
+            if tracerFrame then tracerFrame.Visible = false end
+            if reticleFrame then reticleFrame.Visible = false end
             if bannerGui then bannerGui.Enabled = false end
             return
         end
@@ -497,8 +631,8 @@ do
                 LockState.aimPos = nil
                 LockState.dist = 0
                 if lockHighlight then pcall(function() lockHighlight:Destroy() end); lockHighlight = nil end
-                if tracerLine then tracerLine.Visible = false end
-                if reticleSq then reticleSq.Visible = false end
+                if tracerFrame then tracerFrame.Visible = false end
+                if reticleFrame then reticleFrame.Visible = false end
                 if bannerGui then bannerGui.Enabled = false end
                 return
             end
@@ -511,7 +645,8 @@ do
         local hp, maxHp = getMobHP(target)
         LockState.hpPct = (maxHp > 0) and math.floor(math.clamp(hp / maxHp, 0, 1) * 100 + 0.5) or 0
 
-        if hrp and aimPos then
+        -- Camera lock & face target ONLY apply when Lock-On is enabled (never in pure Silent Aim)
+        if S.lockon.enabled and hrp and aimPos then
             local grounded = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
             local farmHolding = ClientCtx.Combat and ClientCtx.Combat.holdTarget ~= nil
             if S.lockon.faceTarget and not grounded and not farmHolding then
@@ -546,26 +681,30 @@ do
             pcall(function() lockHighlight:Destroy() end); lockHighlight = nil
         end
 
-        -- Tracer & Reticle
+        -- Tracer & Reticle (native ScreenGui)
         if cam and aimPos and (S.lockon.showTracer or S.lockon.showReticle) then
             local sp, onScr = cam:WorldToViewportPoint(aimPos)
-            if tracerLine then
-                tracerLine.Visible = (S.lockon.showTracer and onScr) == true
-                if tracerLine.Visible then
-                    tracerLine.From = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
-                    tracerLine.To = Vector2.new(sp.X, sp.Y)
+            local validScr = onScr and sp.Z > 0
+            if tracerFrame then
+                tracerFrame.Visible = (S.lockon.showTracer and validScr) == true
+                if tracerFrame.Visible then
+                    local mLoc = UserInputService:GetMouseLocation()
+                    local dx, dy = sp.X - mLoc.X, sp.Y - mLoc.Y
+                    local len = math.sqrt(dx * dx + dy * dy)
+                    tracerFrame.Position = UDim2.fromOffset((mLoc.X + sp.X) * 0.5, (mLoc.Y + sp.Y) * 0.5)
+                    tracerFrame.Size = UDim2.fromOffset(len, 1.6)
+                    tracerFrame.Rotation = math.deg(math.atan2(dy, dx))
                 end
             end
-            if reticleSq then
-                reticleSq.Visible = (S.lockon.showReticle and onScr) == true
-                if reticleSq.Visible then
-                    reticleSq.Size = Vector2.new(26, 26)
-                    reticleSq.Position = Vector2.new(sp.X - 13, sp.Y - 13)
+            if reticleFrame then
+                reticleFrame.Visible = (S.lockon.showReticle and validScr) == true
+                if reticleFrame.Visible then
+                    reticleFrame.Position = UDim2.fromOffset(sp.X, sp.Y)
                 end
             end
         else
-            if tracerLine then tracerLine.Visible = false end
-            if reticleSq then reticleSq.Visible = false end
+            if tracerFrame then tracerFrame.Visible = false end
+            if reticleFrame then reticleFrame.Visible = false end
         end
 
         -- Banner HUD
