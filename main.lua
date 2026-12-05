@@ -363,6 +363,12 @@ local S = {
         autoHeavy      = true,
         autoSkills     = true,
         skillInterval  = 0.45,
+        skillMode      = "Priority",    -- Priority | Sequence
+        skillFilter    = {},            -- empty = all equipped skills; { [skId] = true }
+        skillPrio1     = "Auto",
+        skillPrio2     = "Auto",
+        skillPrio3     = "Auto",
+        skillPrio4     = "Auto",
         autoWeaponArt  = true,
         autoRaceSkill  = true,
         autoSpirit     = true,
@@ -663,7 +669,7 @@ local ELD = {
         { id = "Mossback",       name = "Mossback",           level = 18, zone = "Fangwood",      x = 1090,  z = 960 },
         { id = "Mutant Bear",    name = "Mutant Bear",        level = 20, zone = "Fangwood",      x = 1520,  z = 1240 },
         { id = "Greyhowl",       name = "Greyhowl",           level = 22, zone = "Fangwood",      x = 1776,  z = 1880 },
-        { id = "Centipede Boss", name = "Great Centipede",    level = 30, zone = "Viperstone",    x = -250,  z = 1700 },
+        { id = "Centipede Boss", name = "Great Centipede",    level = 30, zone = "Viperstone",    x = 670,   z = 1835 },
         { id = "Bloodmother",    name = "Bloodmother",        level = 33, zone = "Gloomfen",      x = -2040, z = 228 },
         { id = "Snake",          name = "Hydra",              level = 40, zone = "HydraLair",     x = -2482, z = -709 },
         { id = "Werebear",       name = "Werebear (WB)",      level = 50, zone = "Fangwood",      x = 1915,  z = 1475 },
@@ -1503,11 +1509,7 @@ local function getSurfaceTransitLeg(currentCF, targetCF, opts)
 
     -- Probe near current elevation first so roofs/overhangs/caves above the character
     -- don't force an unnecessary sky-high CLIFF_RISE when walkable ground exists below.
-    local function probeSolidGround(x, z, minNY)
-        local hLocal = Workspace:Raycast(Vector3.new(x, localTop, z), Vector3.new(0, -420, 0), rp)
-        if isWalkableHit(hLocal, minNY) then
-            return hLocal
-        end
+    local function probeHighGround(x, z, minNY)
         local hHigh = Workspace:Raycast(Vector3.new(x, highTop, z), Vector3.new(0, -1200, 0), rp)
         if isWalkableHit(hHigh, minNY) then
             return hHigh
@@ -1515,14 +1517,83 @@ local function getSurfaceTransitLeg(currentCF, targetCF, opts)
         return nil
     end
 
+    local function probeSolidGround(x, z, minNY)
+        local hLocal = Workspace:Raycast(Vector3.new(x, localTop, z), Vector3.new(0, -420, 0), rp)
+        if isWalkableHit(hLocal, minNY) then
+            return hLocal
+        end
+        return probeHighGround(x, z, minNY)
+    end
+
+    -- Detect steep solid walls/cliffs horizontally (above ground bumps/stairs) so probeSolidGround
+    -- never starts its local ray inside a thick mountain block and hits the floor underneath it.
+    local function hasWallAhead(dir, dist)
+        local span = dir * dist
+        local hMid = Workspace:Raycast(currentCF.Position + Vector3.new(0, 2.0, 0), span, rp)
+        if hMid and (not hMid.Normal or hMid.Normal.Y < 0.45) then
+            return true, hMid
+        end
+        local hHigh = Workspace:Raycast(currentCF.Position + Vector3.new(0, 5.0, 0), span, rp)
+        if hHigh and (not hHigh.Normal or hHigh.Normal.Y < 0.45) then
+            return true, hHigh
+        end
+        return false, nil
+    end
+
     local hum, root = getHum(), getHRP()
     local clearance = hum and root and (hum.HipHeight + root.Size.Y * 0.5) or 3
     clearance = math.clamp(clearance, 2.5, 5)
 
     local point = currentCF.Position + unitFlat * 32
-    local hit = probeSolidGround(point.X, point.Z, 0.5)
+    local blockedByWall = hasWallAhead(unitFlat, 32)
+    local hit = (not blockedByWall) and probeSolidGround(point.X, point.Z, 0.5) or nil
     local stepDir = unitFlat
     local isDetour = false
+
+    -- If straight ahead hits a thick wall/cliff, prefer steering around it in open air
+    -- unless detouring has stalled (allowGapCross), in which case climb cleanly over via highTop.
+    if blockedByWall then
+        local forceWallClimb = (type(opts) == "table" and opts.allowGapCross == true)
+        local bestScore, bestHit, bestPt, bestDir, bestSign = math.huge, nil, nil, nil, 0
+        if not forceWallClimb then
+            local prefSign = (type(opts) == "table" and opts.detourSign) or 0
+            local angles = (prefSign < 0)
+                and { -25, -50, -75, -90, 25, 50, 75, 90 }
+                or  (prefSign > 0)
+                and { 25, 50, 75, 90, -25, -50, -75, -90 }
+                or  { 25, -25, 50, -50, 75, -75, 90, -90 }
+            for _, deg in ipairs(angles) do
+                local rad = math.rad(deg)
+                local c, s = math.cos(rad), math.sin(rad)
+                local candDir = Vector3.new(unitFlat.X * c - unitFlat.Z * s, 0, unitFlat.X * s + unitFlat.Z * c)
+                if not hasWallAhead(candDir, 32) then
+                    local candPt = currentCF.Position + candDir * 32
+                    local candHit = probeSolidGround(candPt.X, candPt.Z, 0.5)
+                    if candHit and candHit.Position.Y <= curY + 22 then
+                        local candPos = Vector3.new(candPt.X, candHit.Position.Y + clearance, candPt.Z)
+                        local distGoal = (Vector3.new(targetCF.Position.X, candPos.Y, targetCF.Position.Z) - candPos).Magnitude
+                        local farClear = not hasWallAhead(candDir, 64)
+                        local penalty = math.abs(deg) * 0.4 + (farClear and 0 or 35)
+                        local sign = deg >= 0 and 1 or -1
+                        if prefSign ~= 0 and sign ~= prefSign then
+                            penalty = penalty + 140
+                        end
+                        local score = distGoal + penalty
+                        if score < bestScore then
+                            bestScore, bestHit, bestPt, bestDir, bestSign = score, candHit, candPt, candDir, sign
+                        end
+                    end
+                end
+            end
+        end
+        if bestHit then
+            hit, point, stepDir, isDetour = bestHit, bestPt, bestDir, true
+            if type(opts) == "table" then opts.detourSign = bestSign end
+        else
+            -- No open lateral route (or lateral detour stalled): use highTop to see the real summit for CLIFF_RISE.
+            hit = probeHighGround(point.X, point.Z, 0.5)
+        end
+    end
 
     -- If straight ahead has no solid seabed/ground, either cross the gap when detouring
     -- has stalled (e.g. peninsula/channel with no land bridge) or fan-out along the coast.
@@ -1585,7 +1656,7 @@ local function getSurfaceTransitLeg(currentCF, targetCF, opts)
     local y = hit.Position.Y + clearance
     -- Sample midpoint surface to avoid clipping horizontally through ridges/hills between legs.
     local mid = currentCF.Position + stepDir * 16
-    local midHit = probeSolidGround(mid.X, mid.Z, 0.35)
+    local midHit = hasWallAhead(stepDir, 18) and probeHighGround(mid.X, mid.Z, 0.35) or probeSolidGround(mid.X, mid.Z, 0.35)
     if midHit then
         local midY = midHit.Position.Y + clearance
         if midY > y + 2 then
@@ -1790,7 +1861,26 @@ local function moveGroundedToCFrame(targetCF, stillWanted)
     return finish(valid() and "TIMEOUT" or "CANCELLED", false)
 end
 
-local function moveToCFrame(targetCF, forceInstant, stillWanted)
+local CAVE_WAYPOINTS = {
+    {
+        name = "CentipedeCave",
+        min = Vector3.new(580, 15, 1485),
+        max = Vector3.new(880, 118, 1985),
+        entry = Vector3.new(590, 56, 1490),
+    },
+}
+
+local function isInsideXZ(p, bmin, bmax)
+    return p.X >= bmin.X and p.X <= bmax.X
+        and p.Z >= bmin.Z and p.Z <= bmax.Z
+end
+
+local function isInsideBox(p, bmin, bmax)
+    return isInsideXZ(p, bmin, bmax)
+        and p.Y >= bmin.Y and p.Y <= bmax.Y
+end
+
+local function moveToCFrame(targetCF, forceInstant, stillWanted, _viaCaveEntry)
     if typeof(targetCF) ~= "CFrame" then return false end
     if type(ClientCtx.releaseFallExemption) == "function" then
         ClientCtx.releaseFallExemption()
@@ -1799,6 +1889,30 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
     local hrp = getHRP(char)
     local hum = getHum(char)
     if not hrp or not hum then return false end
+
+    -- Route into enclosed caves through their entrance instead of flying over the mountain roof.
+    if not forceInstant and not _viaCaveEntry then
+        local tp = targetCF.Position
+        local cp = hrp.Position
+        for _, cave in ipairs(CAVE_WAYPOINTS) do
+            if isInsideXZ(tp, cave.min, cave.max) then
+                -- If findGroundY hit the mountain roof above the cave ceiling, clamp target to cave floor elevation.
+                if tp.Y > cave.max.Y then
+                    targetCF = CFrame.new(tp.X, cave.entry.Y, tp.Z)
+                    tp = targetCF.Position
+                end
+                if not isInsideBox(cp, cave.min, cave.max) and (cp - cave.entry).Magnitude > 45 then
+                    local okEntry = moveToCFrame(CFrame.new(cave.entry), false, stillWanted, true)
+                    if not okEntry then return false end
+                    char = getChar()
+                    hrp = getHRP(char)
+                    hum = getHum(char)
+                    if not hrp or not hum or hum.Health <= 0 then return false end
+                end
+                break
+            end
+        end
+    end
 
     -- Instant/snap requests must also revoke an in-flight glide.
     cancelMove()
@@ -1842,6 +1956,9 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
     if surfaceTravel and _globalTransitSpeedCap then speed = math.min(speed, _globalTransitSpeedCap) end
     local lastWantedCheck = os.clock()
     local lastTouchdownProbe = 0
+    local progressPos = hrp.Position
+    local lastProgressAt = os.clock()
+    local stallEscapes = 0
     ClientCtx.MovementStatus = {active=true, target={x=targetCF.Position.X,y=targetCF.Position.Y,z=targetCF.Position.Z}, corrections=0, largeCorrections=0, maxExternalDisplacement=0, surfaceLegs=0, groundedPauses=0, effectiveSpeed=speed, globalSpeedCap=_globalTransitSpeedCap}
 
     while isAliveEpoch() and tok == _moveToken do
@@ -1865,6 +1982,23 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
 
         local diff = targetCF.Position - hrp.Position
         local rem = diff.Magnitude
+        if (hrp.Position - progressPos).Magnitude >= 4 then
+            progressPos = hrp.Position
+            lastProgressAt = now
+            stallEscapes = 0
+        elseif rem > 6 and (now - lastProgressAt) >= 2.8 then
+            stallEscapes = stallEscapes + 1
+            lastProgressAt = now
+            transitLeg = nil
+            consecutiveRises = 0
+            transitOpts.detourSign = (transitOpts.detourSign == 1) and -1 or 1
+            transitOpts.allowGapCross = true
+            ClientCtx.MovementStatus.route = "STALL_DETOUR"
+            if stallEscapes >= 3 then
+                ClientCtx.MovementStatus.reason = "STALLED"
+                break
+            end
+        end
         if lastCommandedCF then
             local correction=(hrp.Position-lastCommandedCF.Position).Magnitude
             ClientCtx.MovementStatus.maxExternalDisplacement = math.max(ClientCtx.MovementStatus.maxExternalDisplacement, correction)
@@ -1929,20 +2063,59 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
                 end
                 rp.IgnoreWater = true
                 rp.FilterDescendantsInstances = { char }
-                local downHit = Workspace:Raycast(hrp.Position + Vector3.new(0, 4, 0), Vector3.new(0, -160, 0), rp)
-                if downHit and (downHit.Normal == nil or downHit.Normal.Y >= 0.45)
+                local downHit = Workspace:Raycast(hrp.Position + Vector3.new(0, 1.5, 0), Vector3.new(0, -160, 0), rp)
+                if downHit and downHit.Position.Y <= hrp.Position.Y + 1.0
+                    and (downHit.Normal == nil or downHit.Normal.Y >= 0.45)
                     and (not Enum or not Enum.Material or downHit.Material ~= Enum.Material.Water) then
                     local clearance = math.clamp((hum.HipHeight or 2) + (hrp.Size and hrp.Size.Y * 0.5 or 1), 2.5, 5)
-                    local groundPt = Vector3.new(hrp.Position.X, downHit.Position.Y + clearance, hrp.Position.Z)
-                    local flatLook = Vector3.new(diff.X, 0, diff.Z)
-                    if flatLook.Magnitude < 0.05 then flatLook = Vector3.new(0, 0, -1) end
-                    transitLeg = { cf = CFrame.lookAt(groundPt, groundPt + flatLook.Unit), surface = true, touchdown = true }
-                    ClientCtx.MovementStatus.route = "AIRTIME_TOUCHDOWN"
+                    if (hrp.Position.Y - downHit.Position.Y) > (clearance + 2.0) then
+                        local groundPt = Vector3.new(hrp.Position.X, downHit.Position.Y + clearance, hrp.Position.Z)
+                        local flatLook = Vector3.new(diff.X, 0, diff.Z)
+                        if flatLook.Magnitude < 0.05 then flatLook = Vector3.new(0, 0, -1) end
+                        transitLeg = { cf = CFrame.lookAt(groundPt, groundPt + flatLook.Unit), surface = true, touchdown = true }
+                        ClientCtx.MovementStatus.route = "AIRTIME_TOUCHDOWN"
+                    else
+                        -- Already at ground elevation; reset airborne timer instead of creating a zero-length touchdown leg.
+                        _airborneSince = now
+                    end
                 end
             end
             if not transitLeg or (transitLeg.cf.Position - hrp.Position).Magnitude < 0.6 then
                 local needLanding = transitLeg and transitLeg.surface
                     and (transitLeg.touchdown or (now - lastSurfacePause >= 1.2) or airborneDur >= 2.0)
+                if needLanding and Workspace and type(Workspace.Raycast) == "function" and RaycastParams then
+                    local rp = _surfaceRayParams
+                    if not rp then
+                        rp = RaycastParams.new()
+                        rp.FilterType = Enum.RaycastFilterType.Exclude
+                        rp.RespectCanCollide = true
+                        rp.IgnoreWater = true
+                        _surfaceRayParams = rp
+                    end
+                    rp.IgnoreWater = true
+                    rp.FilterDescendantsInstances = { char }
+                    local floorChk = Workspace:Raycast(hrp.Position + Vector3.new(0, 1.0, 0), Vector3.new(0, -10, 0), rp)
+                    if not floorChk or floorChk.Position.Y > hrp.Position.Y + 0.5
+                        or (floorChk.Normal and floorChk.Normal.Y < 0.45) then
+                        needLanding = false
+                    elseif type(Workspace.GetPartBoundsInBox) == "function" and OverlapParams then
+                        local op = OverlapParams.new()
+                        op.FilterType = Enum.RaycastFilterType.Exclude
+                        op.FilterDescendantsInstances = { char }
+                        local overlaps = Workspace:GetPartBoundsInBox(hrp.CFrame + Vector3.new(0, 0.8, 0), Vector3.new(0.8, 1.4, 0.8), op)
+                        for oi = 1, #overlaps do
+                            local opart = overlaps[oi]
+                            if opart and opart.CanCollide then
+                                needLanding = false
+                                break
+                            end
+                        end
+                    end
+                    if not needLanding then
+                        lastSurfacePause = now
+                        _airborneSince = now
+                    end
+                end
                 if needLanding then
                     -- A real brief landing resets unsupported travel; feature toggles stay on.
                     setPhysicsHold("Glide", false)
@@ -1972,12 +2145,14 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
                     dt = 0
                 end
                 local flatRemNow = Vector3.new(targetCF.Position.X - hrp.Position.X, 0, targetCF.Position.Z - hrp.Position.Z).Magnitude
-                if flatRemNow < bestFlatRem - 10 then
+                if flatRemNow < bestFlatRem - 18 then
                     bestFlatRem = flatRemNow
                     detourNoProgress = 0
+                    transitOpts.detourSign = 0
+                    transitOpts.allowGapCross = false
                 end
                 transitOpts.skipRise = (consecutiveRises >= 2)
-                transitOpts.allowGapCross = (detourNoProgress >= 3)
+                transitOpts.allowGapCross = (detourNoProgress >= 2)
                 transitLeg = getSurfaceTransitLeg(hrp.CFrame, targetCF, transitOpts)
                 if transitLeg then
                     ClientCtx.MovementStatus.surfaceLegs = ClientCtx.MovementStatus.surfaceLegs + 1
@@ -1993,9 +2168,6 @@ local function moveToCFrame(targetCF, forceInstant, stillWanted)
                         ClientCtx.MovementStatus.route = "COAST_REROUTE"
                     else
                         consecutiveRises = 0
-                        detourNoProgress = 0
-                        transitOpts.detourSign = 0
-                        transitOpts.allowGapCross = false
                         ClientCtx.MovementStatus.route = "SURFACE"
                     end
                 else
@@ -2149,7 +2321,7 @@ do
                 serverUnverified = (cls == "confirmed server correction") or nil,
             }
         end
-        if cls ~= "hub-ordered" and cls ~= "normal gameplay" and dist > 8 then
+        if cls ~= "hub-ordered" and cls ~= "normal gameplay" and dist > 14 then
             -- Debounce per-incident: a single rubberband often spans 2-3 frames or both GLIDE and CombatHold.
             local lastEv = corrEvents[#corrEvents]
             if lastEv and (now - lastEv.at) < 1.2 then
@@ -2168,18 +2340,18 @@ do
             local fresh = {}
             local largeCount, medCount = 0, 0
             for _, ev in ipairs(corrEvents) do
-                if (now - ev.at) <= 20 then
+                if (now - ev.at) <= 15 then
                     fresh[#fresh + 1] = ev
-                    if ev.dist > 30 then largeCount = largeCount + 1 end
+                    if ev.dist > 35 then largeCount = largeCount + 1 end
                     medCount = medCount + 1
                 end
             end
             fresh[#fresh + 1] = { at = now, dist = dist, class = cls }
-            if dist > 30 then largeCount = largeCount + 1 end
+            if dist > 35 then largeCount = largeCount + 1 end
             medCount = medCount + 1
             corrEvents = fresh
             local qState = ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.quarantineState
-            if largeCount >= 2 or medCount >= 3 or qState == "DEGRADED" then
+            if largeCount >= 3 or medCount >= 5 or qState == "DEGRADED" then
                 ClientCtx.stopAutomatedMovement("REPEATED_CORRECTIONS", {
                     classification = cls,
                     dist = dist,
@@ -2191,6 +2363,9 @@ do
             end
         end
         return cls, "CONTINUE"
+    end
+    ClientCtx.clearCorrectionHistory = function()
+        corrEvents = {}
     end
 end
 ClientCtx.getChar        = getChar
@@ -2331,6 +2506,44 @@ do
             end
         end
         return list
+    end
+
+    local function resolveOrderedClassSkills(equippedList)
+        local raw = type(equippedList) == "table" and equippedList or getEquippedClassSkillList()
+        local filter = S.farm and S.farm.skillFilter
+        local hasFilter = false
+        if type(filter) == "table" then
+            for _, on in pairs(filter) do
+                if on == true then hasFilter = true; break end
+            end
+        end
+        local allowed, allowedSet = {}, {}
+        for _, skId in ipairs(raw) do
+            if not hasFilter or (type(filter) == "table" and filter[skId] == true) then
+                allowed[#allowed + 1] = skId
+                allowedSet[skId] = true
+            end
+        end
+        local ordered, used = {}, {}
+        local prios = {
+            S.farm and S.farm.skillPrio1,
+            S.farm and S.farm.skillPrio2,
+            S.farm and S.farm.skillPrio3,
+            S.farm and S.farm.skillPrio4,
+        }
+        for _, pid in ipairs(prios) do
+            if type(pid) == "string" and pid ~= "" and pid ~= "Auto" and allowedSet[pid] and not used[pid] then
+                used[pid] = true
+                ordered[#ordered + 1] = pid
+            end
+        end
+        for _, skId in ipairs(allowed) do
+            if not used[skId] then
+                used[skId] = true
+                ordered[#ordered + 1] = skId
+            end
+        end
+        return ordered
     end
     -- END EQUIPPED SKILL LIST
 
@@ -2931,9 +3144,11 @@ do
 
     local function resetCombatMovement()
         if ClientCtx.resetGroundedMovement then ClientCtx.resetGroundedMovement() end
+        if ClientCtx.clearCorrectionHistory then ClientCtx.clearCorrectionHistory() end
         local movement = CombatState.movement
         movement.blocked = false
         movement.pauseReason = nil
+        movement.recentCorrections = {}
         movement.lastAction = nil
         movement.backoffUntil = 0
         movement.speedCap = nil
@@ -3151,35 +3366,35 @@ do
         table.insert(movement.history, entry)
         if #movement.history > 16 then table.remove(movement.history, 1) end
 
-        -- Sliding 20s correction window for circuit breaker (1.2s per-incident debounce)
+        -- Sliding 15s correction window for circuit breaker (1.2s per-incident debounce)
         local prevList = movement.recentCorrections or {}
         local lastItem = prevList[#prevList]
         local sameIncident = lastItem and (now - lastItem.time) < 1.2
         local recent = {}
         local mediumCount, largeCount = 0, 0
         for _, item in ipairs(prevList) do
-            if (now - item.time) <= 20 then
+            if (now - item.time) <= 15 then
                 recent[#recent + 1] = item
-                if item.displacement > 8 then mediumCount = mediumCount + 1 end
-                if item.displacement > 30 then largeCount = largeCount + 1 end
+                if item.displacement > 14 then mediumCount = mediumCount + 1 end
+                if item.displacement > 35 then largeCount = largeCount + 1 end
             end
         end
         if sameIncident then
             if displacement > lastItem.displacement then
-                if lastItem.displacement <= 30 and displacement > 30 then largeCount = largeCount + 1 end
-                if lastItem.displacement <= 8 and displacement > 8 then mediumCount = mediumCount + 1 end
+                if lastItem.displacement <= 35 and displacement > 35 then largeCount = largeCount + 1 end
+                if lastItem.displacement <= 14 and displacement > 14 then mediumCount = mediumCount + 1 end
                 lastItem.displacement = displacement
             end
         else
             recent[#recent + 1] = { time = now, displacement = displacement, category = category }
-            if displacement > 8 then mediumCount = mediumCount + 1 end
-            if displacement > 30 then largeCount = largeCount + 1 end
+            if displacement > 14 then mediumCount = mediumCount + 1 end
+            if displacement > 35 then largeCount = largeCount + 1 end
         end
         movement.recentCorrections = recent
 
         local isDegraded = (qState == "DEGRADED") or (ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.active == true and qReady == false)
-        if sharedAction == "STOP" or isDegraded or largeCount >= 2 or mediumCount >= 3 then
-            local detail = ("%.1f studs [%s] (%d large / %d medium in 20s%s)"):format(
+        if sharedAction == "STOP" or isDegraded or largeCount >= 3 or mediumCount >= 5 then
+            local detail = ("%.1f studs [%s] (%d large / %d medium in 15s%s)"):format(
                 displacement, category, largeCount, mediumCount, isDegraded and ", guard DEGRADED" or "")
             warn("[Eldforge Movement] Stopping automated movement: " .. detail)
             stopCombatAndFarmSafely(isDegraded and "GUARD_DEGRADED" or "REPEATED_CORRECTIONS", detail)
@@ -3670,7 +3885,7 @@ do
 
         -- 3. Class & Weapon Skills (skips skills on live server cooldown so ready skills fire immediately)
         if S.farm.autoSkills then
-            local skills = getEquippedClassSkillList()
+            local skills = resolveOrderedClassSkills(getEquippedClassSkillList())
             local cdGap = math.clamp(tonumber(S.farm.skillInterval) or 0.45, 0.15, 5.0)
             local minLocalGap = cdFolder and math.max(cdGap, 0.75) or math.max(cdGap, 1.8)
             if CombatState._brawlerSkillData == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
@@ -3686,10 +3901,17 @@ do
             end
             local brSk = (CombatState._brawlerSkillData and CombatState._brawlerSkillData ~= false) and CombatState._brawlerSkillData or nil
             local moveVec = (humCombat and humCombat.MoveDirection and humCombat.MoveDirection.Magnitude > 0.1) and humCombat.MoveDirection or nil
-            for _, skId in ipairs(skills) do
+            local isSeq = (S.farm.skillMode == "Sequence") and (#skills > 1)
+            local startIdx = isSeq and math.clamp(tonumber(CombatState._skillSeqIdx) or 1, 1, #skills) or 1
+            for step = 0, #skills - 1 do
+                local idx = isSeq and (((startIdx - 1 + step) % #skills) + 1) or (step + 1)
+                local skId = skills[idx]
                 local last = CombatState.lastSkillCastAt[skId] or 0
                 if canAutoCastSkill(skId) and (not onLiveCooldown(skId)) and (now - last) >= minLocalGap then
                     CombatState.lastSkillCastAt[skId] = now
+                    if isSeq then
+                        CombatState._skillSeqIdx = (idx % #skills) + 1
+                    end
                     local holdDur = brSk and type(brSk.HOLD) == "table" and tonumber(brSk.HOLD[skId]) or nil
                     if holdDur and holdDur > 0 then
                         pcall(function()
@@ -4795,10 +5017,16 @@ do
         CombatState.combatAimPos = aimCF.Position
         if S.farm.bowAutoAim then pushPlayerAim(aimCF.Position) end
 
-        local skills = getEquippedClassSkillList()
-        table.sort(skills, function(a, b)
-            return (FAST_BURST_SKILL_PRIORITY[a] or 10) < (FAST_BURST_SKILL_PRIORITY[b] or 10)
-        end)
+        local skills = resolveOrderedClassSkills(getEquippedClassSkillList())
+        local hasUserPrio = (S.farm.skillPrio1 and S.farm.skillPrio1 ~= "Auto")
+            or (S.farm.skillPrio2 and S.farm.skillPrio2 ~= "Auto")
+            or (S.farm.skillPrio3 and S.farm.skillPrio3 ~= "Auto")
+            or (S.farm.skillPrio4 and S.farm.skillPrio4 ~= "Auto")
+        if not hasUserPrio then
+            table.sort(skills, function(a, b)
+                return (FAST_BURST_SKILL_PRIORITY[a] or 10) < (FAST_BURST_SKILL_PRIORITY[b] or 10)
+            end)
+        end
         local now = os.clock()
         local char = type(getChar) == "function" and getChar() or nil
         local srvNow = (Workspace and type(Workspace.GetServerTimeNow) == "function") and Workspace:GetServerTimeNow() or now
@@ -4842,6 +5070,8 @@ do
     ClientCtx.findManualBowAimPos = findManualBowAimPos
     ClientCtx.pickFarmTarget     = pickFarmTarget
     ClientCtx.ensureWeaponEquipped = ensureWeaponEquipped
+    ClientCtx.getEquippedClassSkillList = getEquippedClassSkillList
+    ClientCtx.resolveOrderedClassSkills = resolveOrderedClassSkills
     ClientCtx.getMobZoneName     = getMobZoneName
 
     if LocalPlayer and LocalPlayer.CharacterAdded and type(ClientCtx.regConn) == "function" then
@@ -11613,13 +11843,13 @@ do (function()
             end
         end
 
-        if type(st.Promo) == "table" then
+        if type(st.Promo) == "table" and S.quests.autoAcceptPromo then
             if st.Promo.Status == "active" then
                 local pm = tostring(st.Promo.Mob or "")
                 ClientCtx.Combat.activeHuntMob = pm
                 QS.activeHuntText = "PROMO: " .. pm
                 return pm, st
-            elseif st.Promo.Status == "ready" and (S.quests.autoAcceptPromo or forceAccept) then
+            elseif st.Promo.Status == "ready" then
                 local okP, resP = pcall(function() return gbFn:InvokeServer("AcceptPromo") end)
                 if okP and resP then
                     notify("Guild Board", "Accepted Promotion Trial: " .. tostring(st.Promo.Mob), 4)
@@ -17504,7 +17734,12 @@ do
 
     local function bindMulti(box, id, text, tbl, key, keysOrder, tooltip)
         local entries = {}
-        for _, keyName in ipairs(keysOrder) do table.insert(entries, { keyName, keyName }) end
+        for _, keyName in ipairs(keysOrder) do
+            table.insert(entries, { keyName, keyName, false, function(on)
+                if type(tbl[key]) ~= "table" then tbl[key] = {} end
+                tbl[key][keyName] = on or nil
+            end })
+        end
         return bindFlags(box, id, text, tbl[key], entries, tooltip)
     end
 
@@ -17605,6 +17840,59 @@ do
         })
         ClientCtx.Toggles.FastM1 = tgFastM1
         tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", Callback = function(v) tgFastM1:SetValue(v) end })
+
+        gbRight:AddDivider()
+        local tgSkillRot = gbRight:AddToggle("SkillRotationOpen", {
+            Text = "Skill Rotation & Filter", Default = false,
+            Tooltip = "Choose which equipped skills to cast, their priority order, and Priority vs Sequence mode",
+        })
+        local depSkillRot = gbRight:AddDependencyBox()
+        depSkillRot:SetupDependencies({ { tgSkillRot, true } })
+        depSkillRot:AddDropdown("SkillMode", {
+            Text = "Cast Mode", Default = S.farm.skillMode or "Priority",
+            Values = { "Priority", "Sequence" },
+            Tooltip = "Priority: always cast highest-priority ready skill | Sequence: cycle 1 -> 2 -> 3 -> 4 in order",
+            Callback = function(v) S.farm.skillMode = v or "Priority" end,
+        })
+        local function fetchSkillChoices()
+            local eq = type(ClientCtx.getEquippedClassSkillList) == "function" and ClientCtx.getEquippedClassSkillList() or {}
+            local prioVals = { "Auto" }
+            for _, sk in ipairs(eq) do table.insert(prioVals, sk) end
+            return eq, prioVals
+        end
+        local initSkills, initPrioVals = fetchSkillChoices()
+        local ddSkillFilter = depSkillRot:AddDropdown("SkillFilter", {
+            Text = "Allowed Skills", Values = initSkills, Default = S.farm.skillFilter or {}, Multi = true,
+            Tooltip = "Empty = use all equipped skills; select specific skills to whitelist only those",
+            Callback = function(selected)
+                if type(selected) ~= "table" then return end
+                local out = {}
+                for k, on in pairs(selected) do
+                    if on == true then out[k] = true end
+                end
+                S.farm.skillFilter = out
+            end,
+        })
+        local ddPrios = {}
+        for idx = 1, 4 do
+            local key = "skillPrio" .. tostring(idx)
+            ddPrios[idx] = depSkillRot:AddDropdown("SkillPrio" .. tostring(idx), {
+                Text = "Priority " .. tostring(idx), Default = S.farm[key] or "Auto", Values = initPrioVals,
+                Callback = function(v) S.farm[key] = v or "Auto" end,
+            })
+        end
+        depSkillRot:AddButton({ Text = "Refresh Equipped Skills", Func = function()
+            local eq, prioVals = fetchSkillChoices()
+            if ddSkillFilter and type(ddSkillFilter.SetValues) == "function" then
+                ddSkillFilter:SetValues(eq)
+            end
+            for idx = 1, 4 do
+                if ddPrios[idx] and type(ddPrios[idx].SetValues) == "function" then
+                    ddPrios[idx]:SetValues(prioVals)
+                end
+            end
+            notify("Skill Rotation", ("Loaded %d equipped %s."):format(#eq, #eq == 1 and "skill" or "skills"), 2.5)
+        end })
 
         gbRight:AddDivider()
         local eqAttr = LocalPlayer:GetAttribute("EqWeapon")
@@ -17886,6 +18174,13 @@ do
         })
         ClientCtx.Toggles.AutoGuildBoard = tgGuildHunts
 
+        local tgAutoPromo = gbRight:AddToggle("AutoAcceptPromo", {
+            Text = "Auto Promotion Trial", Default = S.quests.autoAcceptPromo,
+            Tooltip = "Accept and prioritize Guild Rank Promotion Trials (turn OFF to skip promo and farm regular hunts)",
+            Callback = function(v) S.quests.autoAcceptPromo = v end,
+        })
+        ClientCtx.Toggles.AutoAcceptPromo = tgAutoPromo
+
         local depGuild = gbRight:AddDependencyBox()
         depGuild:SetupDependencies({ { tgGuildHunts, true } })
         depGuild:AddDropdown("PreferHuntType", {
@@ -17926,6 +18221,9 @@ do
     do
         local function syncGatherToggle()
             S.gather.enabled = (S.gather.mineEnabled or S.gather.chopEnabled or S.gather.harvestEnabled) and true or false
+            if S.gather.enabled and type(ClientCtx.resetCombatMovement) == "function" then
+                ClientCtx.resetCombatMovement()
+            end
             if not S.gather.enabled and not S.farm.enabled and not S.quests.autoStoryQuest then
                 ClientCtx.cancelMove()
             end

@@ -103,6 +103,44 @@ do
         end
         return list
     end
+
+    local function resolveOrderedClassSkills(equippedList)
+        local raw = type(equippedList) == "table" and equippedList or getEquippedClassSkillList()
+        local filter = S.farm and S.farm.skillFilter
+        local hasFilter = false
+        if type(filter) == "table" then
+            for _, on in pairs(filter) do
+                if on == true then hasFilter = true; break end
+            end
+        end
+        local allowed, allowedSet = {}, {}
+        for _, skId in ipairs(raw) do
+            if not hasFilter or (type(filter) == "table" and filter[skId] == true) then
+                allowed[#allowed + 1] = skId
+                allowedSet[skId] = true
+            end
+        end
+        local ordered, used = {}, {}
+        local prios = {
+            S.farm and S.farm.skillPrio1,
+            S.farm and S.farm.skillPrio2,
+            S.farm and S.farm.skillPrio3,
+            S.farm and S.farm.skillPrio4,
+        }
+        for _, pid in ipairs(prios) do
+            if type(pid) == "string" and pid ~= "" and pid ~= "Auto" and allowedSet[pid] and not used[pid] then
+                used[pid] = true
+                ordered[#ordered + 1] = pid
+            end
+        end
+        for _, skId in ipairs(allowed) do
+            if not used[skId] then
+                used[skId] = true
+                ordered[#ordered + 1] = skId
+            end
+        end
+        return ordered
+    end
     -- END EQUIPPED SKILL LIST
 
     -- Equip the selected weapon slot (E here), never the first numeric skill Tool.
@@ -702,9 +740,11 @@ do
 
     local function resetCombatMovement()
         if ClientCtx.resetGroundedMovement then ClientCtx.resetGroundedMovement() end
+        if ClientCtx.clearCorrectionHistory then ClientCtx.clearCorrectionHistory() end
         local movement = CombatState.movement
         movement.blocked = false
         movement.pauseReason = nil
+        movement.recentCorrections = {}
         movement.lastAction = nil
         movement.backoffUntil = 0
         movement.speedCap = nil
@@ -922,35 +962,35 @@ do
         table.insert(movement.history, entry)
         if #movement.history > 16 then table.remove(movement.history, 1) end
 
-        -- Sliding 20s correction window for circuit breaker (1.2s per-incident debounce)
+        -- Sliding 15s correction window for circuit breaker (1.2s per-incident debounce)
         local prevList = movement.recentCorrections or {}
         local lastItem = prevList[#prevList]
         local sameIncident = lastItem and (now - lastItem.time) < 1.2
         local recent = {}
         local mediumCount, largeCount = 0, 0
         for _, item in ipairs(prevList) do
-            if (now - item.time) <= 20 then
+            if (now - item.time) <= 15 then
                 recent[#recent + 1] = item
-                if item.displacement > 8 then mediumCount = mediumCount + 1 end
-                if item.displacement > 30 then largeCount = largeCount + 1 end
+                if item.displacement > 14 then mediumCount = mediumCount + 1 end
+                if item.displacement > 35 then largeCount = largeCount + 1 end
             end
         end
         if sameIncident then
             if displacement > lastItem.displacement then
-                if lastItem.displacement <= 30 and displacement > 30 then largeCount = largeCount + 1 end
-                if lastItem.displacement <= 8 and displacement > 8 then mediumCount = mediumCount + 1 end
+                if lastItem.displacement <= 35 and displacement > 35 then largeCount = largeCount + 1 end
+                if lastItem.displacement <= 14 and displacement > 14 then mediumCount = mediumCount + 1 end
                 lastItem.displacement = displacement
             end
         else
             recent[#recent + 1] = { time = now, displacement = displacement, category = category }
-            if displacement > 8 then mediumCount = mediumCount + 1 end
-            if displacement > 30 then largeCount = largeCount + 1 end
+            if displacement > 14 then mediumCount = mediumCount + 1 end
+            if displacement > 35 then largeCount = largeCount + 1 end
         end
         movement.recentCorrections = recent
 
         local isDegraded = (qState == "DEGRADED") or (ClientCtx.MovementCallbackStats and ClientCtx.MovementCallbackStats.active == true and qReady == false)
-        if sharedAction == "STOP" or isDegraded or largeCount >= 2 or mediumCount >= 3 then
-            local detail = ("%.1f studs [%s] (%d large / %d medium in 20s%s)"):format(
+        if sharedAction == "STOP" or isDegraded or largeCount >= 3 or mediumCount >= 5 then
+            local detail = ("%.1f studs [%s] (%d large / %d medium in 15s%s)"):format(
                 displacement, category, largeCount, mediumCount, isDegraded and ", guard DEGRADED" or "")
             warn("[Eldforge Movement] Stopping automated movement: " .. detail)
             stopCombatAndFarmSafely(isDegraded and "GUARD_DEGRADED" or "REPEATED_CORRECTIONS", detail)
@@ -1441,7 +1481,7 @@ do
 
         -- 3. Class & Weapon Skills (skips skills on live server cooldown so ready skills fire immediately)
         if S.farm.autoSkills then
-            local skills = getEquippedClassSkillList()
+            local skills = resolveOrderedClassSkills(getEquippedClassSkillList())
             local cdGap = math.clamp(tonumber(S.farm.skillInterval) or 0.45, 0.15, 5.0)
             local minLocalGap = cdFolder and math.max(cdGap, 0.75) or math.max(cdGap, 1.8)
             if CombatState._brawlerSkillData == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
@@ -1457,10 +1497,17 @@ do
             end
             local brSk = (CombatState._brawlerSkillData and CombatState._brawlerSkillData ~= false) and CombatState._brawlerSkillData or nil
             local moveVec = (humCombat and humCombat.MoveDirection and humCombat.MoveDirection.Magnitude > 0.1) and humCombat.MoveDirection or nil
-            for _, skId in ipairs(skills) do
+            local isSeq = (S.farm.skillMode == "Sequence") and (#skills > 1)
+            local startIdx = isSeq and math.clamp(tonumber(CombatState._skillSeqIdx) or 1, 1, #skills) or 1
+            for step = 0, #skills - 1 do
+                local idx = isSeq and (((startIdx - 1 + step) % #skills) + 1) or (step + 1)
+                local skId = skills[idx]
                 local last = CombatState.lastSkillCastAt[skId] or 0
                 if canAutoCastSkill(skId) and (not onLiveCooldown(skId)) and (now - last) >= minLocalGap then
                     CombatState.lastSkillCastAt[skId] = now
+                    if isSeq then
+                        CombatState._skillSeqIdx = (idx % #skills) + 1
+                    end
                     local holdDur = brSk and type(brSk.HOLD) == "table" and tonumber(brSk.HOLD[skId]) or nil
                     if holdDur and holdDur > 0 then
                         pcall(function()
@@ -2566,10 +2613,16 @@ do
         CombatState.combatAimPos = aimCF.Position
         if S.farm.bowAutoAim then pushPlayerAim(aimCF.Position) end
 
-        local skills = getEquippedClassSkillList()
-        table.sort(skills, function(a, b)
-            return (FAST_BURST_SKILL_PRIORITY[a] or 10) < (FAST_BURST_SKILL_PRIORITY[b] or 10)
-        end)
+        local skills = resolveOrderedClassSkills(getEquippedClassSkillList())
+        local hasUserPrio = (S.farm.skillPrio1 and S.farm.skillPrio1 ~= "Auto")
+            or (S.farm.skillPrio2 and S.farm.skillPrio2 ~= "Auto")
+            or (S.farm.skillPrio3 and S.farm.skillPrio3 ~= "Auto")
+            or (S.farm.skillPrio4 and S.farm.skillPrio4 ~= "Auto")
+        if not hasUserPrio then
+            table.sort(skills, function(a, b)
+                return (FAST_BURST_SKILL_PRIORITY[a] or 10) < (FAST_BURST_SKILL_PRIORITY[b] or 10)
+            end)
+        end
         local now = os.clock()
         local char = type(getChar) == "function" and getChar() or nil
         local srvNow = (Workspace and type(Workspace.GetServerTimeNow) == "function") and Workspace:GetServerTimeNow() or now
@@ -2613,6 +2666,8 @@ do
     ClientCtx.findManualBowAimPos = findManualBowAimPos
     ClientCtx.pickFarmTarget     = pickFarmTarget
     ClientCtx.ensureWeaponEquipped = ensureWeaponEquipped
+    ClientCtx.getEquippedClassSkillList = getEquippedClassSkillList
+    ClientCtx.resolveOrderedClassSkills = resolveOrderedClassSkills
     ClientCtx.getMobZoneName     = getMobZoneName
 
     if LocalPlayer and LocalPlayer.CharacterAdded and type(ClientCtx.regConn) == "function" then

@@ -246,7 +246,12 @@ do
 
     local function bindMulti(box, id, text, tbl, key, keysOrder, tooltip)
         local entries = {}
-        for _, keyName in ipairs(keysOrder) do table.insert(entries, { keyName, keyName }) end
+        for _, keyName in ipairs(keysOrder) do
+            table.insert(entries, { keyName, keyName, false, function(on)
+                if type(tbl[key]) ~= "table" then tbl[key] = {} end
+                tbl[key][keyName] = on or nil
+            end })
+        end
         return bindFlags(box, id, text, tbl[key], entries, tooltip)
     end
 
@@ -347,6 +352,59 @@ do
         })
         ClientCtx.Toggles.FastM1 = tgFastM1
         tgFastM1:AddKeyPicker("FastM1Key", { Default = "None", Mode = "Toggle", Text = "Fast M1", Callback = function(v) tgFastM1:SetValue(v) end })
+
+        gbRight:AddDivider()
+        local tgSkillRot = gbRight:AddToggle("SkillRotationOpen", {
+            Text = "Skill Rotation & Filter", Default = false,
+            Tooltip = "Choose which equipped skills to cast, their priority order, and Priority vs Sequence mode",
+        })
+        local depSkillRot = gbRight:AddDependencyBox()
+        depSkillRot:SetupDependencies({ { tgSkillRot, true } })
+        depSkillRot:AddDropdown("SkillMode", {
+            Text = "Cast Mode", Default = S.farm.skillMode or "Priority",
+            Values = { "Priority", "Sequence" },
+            Tooltip = "Priority: always cast highest-priority ready skill | Sequence: cycle 1 -> 2 -> 3 -> 4 in order",
+            Callback = function(v) S.farm.skillMode = v or "Priority" end,
+        })
+        local function fetchSkillChoices()
+            local eq = type(ClientCtx.getEquippedClassSkillList) == "function" and ClientCtx.getEquippedClassSkillList() or {}
+            local prioVals = { "Auto" }
+            for _, sk in ipairs(eq) do table.insert(prioVals, sk) end
+            return eq, prioVals
+        end
+        local initSkills, initPrioVals = fetchSkillChoices()
+        local ddSkillFilter = depSkillRot:AddDropdown("SkillFilter", {
+            Text = "Allowed Skills", Values = initSkills, Default = S.farm.skillFilter or {}, Multi = true,
+            Tooltip = "Empty = use all equipped skills; select specific skills to whitelist only those",
+            Callback = function(selected)
+                if type(selected) ~= "table" then return end
+                local out = {}
+                for k, on in pairs(selected) do
+                    if on == true then out[k] = true end
+                end
+                S.farm.skillFilter = out
+            end,
+        })
+        local ddPrios = {}
+        for idx = 1, 4 do
+            local key = "skillPrio" .. tostring(idx)
+            ddPrios[idx] = depSkillRot:AddDropdown("SkillPrio" .. tostring(idx), {
+                Text = "Priority " .. tostring(idx), Default = S.farm[key] or "Auto", Values = initPrioVals,
+                Callback = function(v) S.farm[key] = v or "Auto" end,
+            })
+        end
+        depSkillRot:AddButton({ Text = "Refresh Equipped Skills", Func = function()
+            local eq, prioVals = fetchSkillChoices()
+            if ddSkillFilter and type(ddSkillFilter.SetValues) == "function" then
+                ddSkillFilter:SetValues(eq)
+            end
+            for idx = 1, 4 do
+                if ddPrios[idx] and type(ddPrios[idx].SetValues) == "function" then
+                    ddPrios[idx]:SetValues(prioVals)
+                end
+            end
+            notify("Skill Rotation", ("Loaded %d equipped %s."):format(#eq, #eq == 1 and "skill" or "skills"), 2.5)
+        end })
 
         gbRight:AddDivider()
         local eqAttr = LocalPlayer:GetAttribute("EqWeapon")
@@ -628,6 +686,13 @@ do
         })
         ClientCtx.Toggles.AutoGuildBoard = tgGuildHunts
 
+        local tgAutoPromo = gbRight:AddToggle("AutoAcceptPromo", {
+            Text = "Auto Promotion Trial", Default = S.quests.autoAcceptPromo,
+            Tooltip = "Accept and prioritize Guild Rank Promotion Trials (turn OFF to skip promo and farm regular hunts)",
+            Callback = function(v) S.quests.autoAcceptPromo = v end,
+        })
+        ClientCtx.Toggles.AutoAcceptPromo = tgAutoPromo
+
         local depGuild = gbRight:AddDependencyBox()
         depGuild:SetupDependencies({ { tgGuildHunts, true } })
         depGuild:AddDropdown("PreferHuntType", {
@@ -668,6 +733,9 @@ do
     do
         local function syncGatherToggle()
             S.gather.enabled = (S.gather.mineEnabled or S.gather.chopEnabled or S.gather.harvestEnabled) and true or false
+            if S.gather.enabled and type(ClientCtx.resetCombatMovement) == "function" then
+                ClientCtx.resetCombatMovement()
+            end
             if not S.gather.enabled and not S.farm.enabled and not S.quests.autoStoryQuest then
                 ClientCtx.cancelMove()
             end

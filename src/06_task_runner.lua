@@ -356,13 +356,13 @@ do (function()
             end
         end
 
-        if type(st.Promo) == "table" then
+        if type(st.Promo) == "table" and S.quests.autoAcceptPromo then
             if st.Promo.Status == "active" then
                 local pm = tostring(st.Promo.Mob or "")
                 ClientCtx.Combat.activeHuntMob = pm
                 QS.activeHuntText = "PROMO: " .. pm
                 return pm, st
-            elseif st.Promo.Status == "ready" and (S.quests.autoAcceptPromo or forceAccept) then
+            elseif st.Promo.Status == "ready" then
                 local okP, resP = pcall(function() return gbFn:InvokeServer("AcceptPromo") end)
                 if okP and resP then
                     notify("Guild Board", "Accepted Promotion Trial: " .. tostring(st.Promo.Mob), 4)
