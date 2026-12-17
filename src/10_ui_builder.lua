@@ -388,6 +388,16 @@ do
             Tooltip = "Standoff distance (Kiting enforces >= 16 st for bows; Long Shot uses 44+ st)",
             Callback = function(v) S.farm.dist = v end,
         })
+        gbLeft:AddToggle("FarmAirborneHold", {
+            Text = "Boss Airborne / Far Hold", Default = S.farm.airborneHold ~= false,
+            Tooltip = "Pauses attacks & skills when a boss is flying (e.g. Magma Dragon) or out of reach, staying safely underground following it until it lands",
+            Callback = function(v) S.farm.airborneHold = v end,
+        })
+        gbLeft:AddToggle("FarmWaitForSpawn", {
+            Text = "Wait For Spawn (Hold Spot)", Default = S.farm.waitForSpawn == true,
+            Tooltip = "Stays stationary without patrolling or attacking when target mob/boss has not spawned yet; auto-glides and farms once it spawns",
+            Callback = function(v) S.farm.waitForSpawn = v end,
+        })
         if isFreeEdition then
             bindFlags(gbLeft, "FarmOptions", "Farm Rules", S.farm, {
                 { "Auto equip",          "autoEquip" },
@@ -1390,7 +1400,24 @@ do
         local depRetreat = gbLeft:AddDependencyBox()
         depRetreat:SetupDependencies({ { tgRetreat, true } })
         depRetreat:AddSlider("RetreatRange", { Text = "Retreat Radius", Default = S.guard.retreatRange, Min = 20, Max = 200, Rounding = 0, Suffix = " st", Callback = function(v) S.guard.retreatRange = v end })
-        depRetreat:AddDropdown("RetreatAct", { Text = "Retreat To", Default = S.guard.retreatAction, Values = { "Sky Retreat", "Hearthvale Safe", "Server Hop" }, Callback = function(v) S.guard.retreatAction = v end })
+        depRetreat:AddDropdown("RetreatAct", { Text = "Retreat To", Default = S.guard.retreatAction, Values = { "Sky Retreat", "Hearthvale Safe", "Hide Underground", "Server Hop" }, Callback = function(v) S.guard.retreatAction = v end })
+
+        local tgAutoHide = gbLeft:AddToggle("AutoHideUnderground", {
+            Text = "Auto Hide Underground", Default = S.guard.autoHideUnderground == true,
+            Tooltip = "Automatically ducks underground wherever you are (farming or idle) when a player approaches, waits until they leave, then returns & resumes",
+            Callback = function(v)
+                S.guard.autoHideUnderground = v
+                if not v and type(ClientCtx.stopAutoHideUnderground) == "function" then
+                    task.spawn(ClientCtx.stopAutoHideUnderground, false)
+                end
+            end,
+        })
+        local depAutoHide = gbLeft:AddDependencyBox()
+        depAutoHide:SetupDependencies({ { tgAutoHide, true } })
+        depAutoHide:AddSlider("AutoHideRange", { Text = "Hide Radius", Default = S.guard.hideRange or 65, Min = 25, Max = 200, Rounding = 0, Suffix = " st", Callback = function(v) S.guard.hideRange = v end })
+        depAutoHide:AddSlider("AutoHideDepth", { Text = "Hide Depth", Default = S.guard.hideDepth or 14, Min = 8, Max = 26, Rounding = 0, Suffix = " st", Callback = function(v) S.guard.hideDepth = v end })
+        depAutoHide:AddSlider("AutoHideClearDelay", { Text = "Resume Delay", Default = S.guard.hideClearDelay or 2.5, Min = 0.5, Max = 15.0, Rounding = 1, Suffix = " s", Callback = function(v) S.guard.hideClearDelay = v end })
+        ui.lblAutoHideStatus = depAutoHide:AddLabel("Hide: Idle", true)
 
         local tgStaff = gbLeft:AddToggle("StaffDetect", {
             Text = "Staff Alerts", Default = S.guard.staffDetect,
@@ -1489,6 +1516,11 @@ do
             Text = "Boss & Drop Alerts", Default = S.esp.bossNotifier,
             Tooltip = "Notifies when world bosses, relics, or raid satchels spawn",
             Callback = function(v) S.esp.bossNotifier = v end,
+        })
+        gbRight:AddToggle("BossTrackerHud", {
+            Text = "Live Boss Tracker HUD", Default = S.esp.bossTrackerHud == true,
+            Tooltip = "Persistent draggable HUD listing active bosses (HP & distance) and live respawn countdowns from server BossEvents",
+            Callback = function(v) S.esp.bossTrackerHud = v end,
         })
 
         gbRight:AddDivider()
@@ -1874,7 +1906,7 @@ do
 
         pcall(function()
             local active = false
-            for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoInstaKill", "ParryEnabled", "ParryVisualizer", "ParryRecording", "SilentAimEnabled", "LockEnabled", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "KaitunMiningEnabled", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "XmasAutoCycle", "XmasAutoFarmKeys", "XmasRiftMobs", "XmasAutoCoalgrin", "XmasAutoKrampus", "XmasAutoCape", "XmasAutoRewards", "FlyEnabled", "WsEnabled", "JhEnabled", "Noclip", "AutoHealItem", "AutoStats", "AutoRespawn", "TpDeath", "EspEnabled", "RadarHud", "BossNotifier", "FovEnabled" }) do
+            for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoInstaKill", "ParryEnabled", "ParryVisualizer", "ParryRecording", "SilentAimEnabled", "LockEnabled", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "KaitunMiningEnabled", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "XmasAutoCycle", "XmasAutoFarmKeys", "XmasRiftMobs", "XmasAutoCoalgrin", "XmasAutoKrampus", "XmasAutoCape", "XmasAutoRewards", "FlyEnabled", "WsEnabled", "JhEnabled", "Noclip", "AutoHealItem", "AutoStats", "AutoRespawn", "TpDeath", "AutoHideUnderground", "EspEnabled", "RadarHud", "BossTrackerHud", "BossNotifier", "FovEnabled" }) do
                 local toggle = Library.Toggles[id]
                 if toggle and toggle.Value then active = true; break end
             end
@@ -1990,6 +2022,11 @@ do
                 if ui.lblXmasStatus then
                     ui.lblXmasStatus:SetText("Status: " .. tostring(xs.status or "Idle"))
                 end
+            end
+
+            local ahs = ClientCtx.AutoHideState
+            if ahs and ui.lblAutoHideStatus then
+                ui.lblAutoHideStatus:SetText("Hide: " .. tostring(ahs.status or "Idle"))
             end
 
             local acctPrefix = S.ui.hideName and "Hidden" or tostring(LocalPlayer.DisplayName or LocalPlayer.Name or "Player")

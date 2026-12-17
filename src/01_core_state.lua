@@ -143,6 +143,7 @@ do
         ClientTimingHud = true,
         ClientTiming = true,
         ClientRadarGui = true,
+        ClientBossTrackerGui = true,
         ClientLockBanner = true,
         ClientBossAlert = true,
     }
@@ -271,7 +272,7 @@ do
 end
 
 local ClientCtx = {
-    Version       = "3.8",
+    Version       = "3.9",
     Edition       = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
     AllowInstaKill = true,
     Epoch         = EPOCH,
@@ -388,7 +389,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "3.8",
+    version = "3.9",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -438,6 +439,8 @@ local S = {
         bossAutoHopDelay = 2.5,
         prioritizeXmasMobs = false,
         autoSpiderUnleash = true,
+        airborneHold   = true,
+        waitForSpawn   = false,
     },
     parry = {
         enabled        = false,
@@ -622,7 +625,11 @@ local S = {
         guardRange     = 90,
         nearbyRetreat  = false,
         retreatRange   = 60,
-        retreatAction  = "Sky Retreat", -- Sky Retreat | Hearthvale Safe | Server Hop
+        retreatAction  = "Sky Retreat", -- Sky Retreat | Hearthvale Safe | Hide Underground | Server Hop
+        autoHideUnderground = false,
+        hideRange      = 65,
+        hideDepth      = 14,
+        hideClearDelay = 2.5,
         staffDetect    = true,
         staffAction    = "Notify",      -- Notify | Sky Hide | Server Hop
         acAlertGuard   = true,
@@ -650,6 +657,7 @@ local S = {
         chams          = false,
         maxDist        = 1500,
         bossNotifier   = true,
+        bossTrackerHud = false,
         radarHud       = false,
         radarRange     = 600,
     },
@@ -729,11 +737,13 @@ function ClientCtx.enforceFreeEditionLimits()
     -- Safety / Guards / Webhook: Premium Only (keep acAlertGuard silently)
     S.guard.playerGuard = false
     S.guard.nearbyRetreat = false
+    S.guard.autoHideUnderground = false
     S.guard.staffDetect = false
     S.guard.webhookEnabled = false
     -- ESP / Visuals: Premium Only
     S.esp.enabled = false
     S.esp.bossNotifier = false
+    S.esp.bossTrackerHud = false
     S.esp.radarHud = false
     S.vis.fullBright = false
     S.vis.noShake = false

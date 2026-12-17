@@ -1219,6 +1219,629 @@ end
     end)
 
     -- ========================================================================
+    -- 5B. LIVE BOSS TRACKER ENGINE & FLOATING HUD (ClientBossTrackerGui)
+    -- Tracks server BossEvents ("Event" + "Timer" backAt/leaveAt), bootstraps
+    -- PlayerGui.EldforgeBossEvents, and merges live Workspace boss HP & deaths.
+    -- ========================================================================
+    do
+        local BT = {
+            events        = {}, -- [key] = { key, boss, kind, text, model, pos, st, updatedAt, serverUpdatedAt, fallbackTimerText }
+            liveModels    = {}, -- [model] = { name, id, hp, maxHp, hpPct, pos, dist, level }
+            observedSlain = {}, -- [normName] = { name, slainAt }
+            activeCount   = 0,
+            cooldownCount = 0,
+        }
+        ClientCtx.BossTracker = BT
+
+        local function normBossKey(str)
+            local s = tostring(str or ""):lower()
+            s = s:gsub("%s*%[.-%]%s*", " ")
+            s = s:gsub("%s*%(wb%)%s*", " ")
+            s = s:gsub("[^a-z0-9]+", "")
+            return s
+        end
+
+        local function fmtClock(sec)
+            sec = math.max(0, math.floor((tonumber(sec) or 0) + 0.5))
+            if sec >= 3600 then
+                return ("%d:%02d:%02d"):format(math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+            end
+            return ("%d:%02d"):format(math.floor(sec / 60), sec % 60)
+        end
+
+        local function fmtAgo(sec)
+            sec = math.max(0, math.floor(tonumber(sec) or 0))
+            if sec < 60 then return tostring(sec) .. "s ago" end
+            if sec < 3600 then return tostring(math.floor(sec / 60)) .. "m ago" end
+            return ("%dh %dm ago"):format(math.floor(sec / 3600), math.floor((sec % 3600) / 60))
+        end
+
+        local function formatBossEventSubtext(st, srvNow, fallbackText)
+            if type(st) ~= "table" then
+                if type(fallbackText) == "string" and fallbackText ~= "" then
+                    return fallbackText, false
+                end
+                return nil, false
+            end
+            if st.phase == "alive" then
+                if st.hold == "near" then
+                    local sl = tonumber(st.sleep) or 45
+                    return ("Stays while near · leaves %ds after"):format(sl), true
+                end
+                if st.rule == "patrol" then
+                    return (st.hold == "fight") and "In fight · leaves after patrol" or "Patrolling", true
+                end
+                local rem = type(st.leaveAt) == "number" and (st.leaveAt - srvNow) or nil
+                if st.hold == "fight" then
+                    if rem and rem > 0 then
+                        return ("Leaves in %s · paused in fight"):format(fmtClock(rem)), true
+                    end
+                    return (st.rule == "idle") and "In fight" or "Leaves after fight", true
+                end
+                if rem then
+                    return (rem > 0) and ("Leaves in %s"):format(fmtClock(rem)) or "Leaving...", true
+                end
+                return "Active", true
+            end
+            local rem = type(st.backAt) == "number" and (st.backAt - srvNow) or nil
+            if st.rule == "hourly" then
+                if rem and rem > 0 then return ("Rises in %s"):format(fmtClock(rem)), false end
+                if rem then return "Rising soon...", false end
+            elseif st.rule == "idle" then
+                if rem and rem > 0 then return ("Back in %s (when near)"):format(fmtClock(rem)), false end
+                return "Ready · appears when near", false
+            elseif rem then
+                if rem > 0 then return ("Back in %s"):format(fmtClock(rem)), false end
+                return "Respawning...", false
+            end
+            if type(fallbackText) == "string" and fallbackText ~= "" then
+                return fallbackText, false
+            end
+            return (st.phase == "left") and "Left" or "Slain", false
+        end
+        ClientCtx.formatBossEventSubtext = formatBossEventSubtext
+
+        local function ingestBossEvent(ev)
+            if type(ev) ~= "table" then return end
+            local key = tostring(ev.key or ev.boss or "")
+            if key == "" then return end
+            local rec = BT.events[key]
+            if not rec then
+                rec = { key = key }
+                BT.events[key] = rec
+            end
+            rec.boss = tostring(ev.boss or rec.boss or key)
+            rec.kind = tostring(ev.kind or rec.kind or "alive")
+            rec.text = tostring(ev.text or rec.text or rec.boss)
+            if typeof(ev.model) == "Instance" and ev.model:IsA("Model") then
+                rec.model = ev.model
+            elseif rec.kind == "slain" or rec.kind == "left" then
+                rec.model = nil
+            end
+            if typeof(ev.pos) == "Vector3" then
+                rec.pos = ev.pos
+            elseif rec.model and rec.model.Parent then
+                rec.pos = getModelPos(rec.model) or rec.pos
+            end
+            if rec.kind == "spawn" or rec.kind == "alive" then
+                if type(rec.st) == "table" and rec.st.phase ~= "alive" then
+                    rec.st = nil
+                end
+                BT.observedSlain[normBossKey(rec.boss)] = nil
+            elseif rec.kind == "slain" or rec.kind == "left" then
+                rec.st = {
+                    phase = rec.kind,
+                    rule  = type(rec.st) == "table" and rec.st.rule or nil,
+                }
+                BT.observedSlain[normBossKey(rec.boss)] = {
+                    name    = rec.boss,
+                    slainAt = Workspace:GetServerTimeNow(),
+                }
+            end
+            rec.updatedAt = os.clock()
+            rec.serverUpdatedAt = Workspace:GetServerTimeNow()
+        end
+
+        local function ingestBossTimer(key, st)
+            if type(key) ~= "string" or key == "" or type(st) ~= "table" then return end
+            local rec = BT.events[key]
+            if not rec then
+                rec = {
+                    key  = key,
+                    boss = key,
+                    kind = (st.phase == "alive") and "alive" or tostring(st.phase or "slain"),
+                    text = key,
+                }
+                BT.events[key] = rec
+            end
+            rec.st = st
+            if st.phase == "alive" and (rec.kind == "slain" or rec.kind == "left") then
+                rec.kind = "alive"
+            elseif (st.phase == "slain" or st.phase == "left") and (rec.kind == "spawn" or rec.kind == "alive") then
+                rec.kind = st.phase
+            end
+            rec.updatedAt = os.clock()
+            rec.serverUpdatedAt = Workspace:GetServerTimeNow()
+        end
+
+        -- Seed from already-rendered PlayerGui.EldforgeBossEvents (covers late script injection after join)
+        local function syncFromNativeBossEventsGui()
+            local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+            local gui = pg and pg:FindFirstChild("EldforgeBossEvents")
+            local lines = gui and gui:FindFirstChild("Lines", true)
+            if not lines then return end
+            for _, ch in ipairs(lines:GetChildren()) do
+                if ch:IsA("Frame") and ch.Name:sub(1, 5) == "Boss_" then
+                    local key = ch.Name:sub(6)
+                    local lblText = ch:FindFirstChild("Text")
+                    local lblTimer = ch:FindFirstChild("Timer")
+                    local mainTxt = (lblText and lblText:IsA("TextButton") or (lblText and lblText:IsA("TextLabel"))) and tostring(lblText.Text or "") or ""
+                    local timerTxt = (lblTimer and lblTimer:IsA("TextLabel") and lblTimer.Visible) and tostring(lblTimer.Text or "") or ""
+                    if key ~= "" and mainTxt ~= "" then
+                        local rec = BT.events[key]
+                        if not rec then
+                            local lowM = mainTxt:lower()
+                            local lowT = timerTxt:lower()
+                            local isDead = lowM:find("slain", 1, true) or lowM:find("defeated", 1, true) or lowM:find("left", 1, true)
+                                or lowT:find("rises", 1, true) or lowT:find("back in", 1, true) or lowT:find("ready", 1, true)
+                            rec = {
+                                key       = key,
+                                boss      = key,
+                                kind      = isDead and "slain" or "alive",
+                                text      = mainTxt,
+                                updatedAt = os.clock(),
+                                serverUpdatedAt = Workspace:GetServerTimeNow(),
+                            }
+                            BT.events[key] = rec
+                        end
+                        if timerTxt ~= "" then
+                            rec.fallbackTimerText = timerTxt
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Hook live server BossEvents remote right on load
+        task.spawn(function()
+            local beRem = getAddonRemote("BossEvents")
+            if not beRem and ReplicatedStorage then
+                local ea = ReplicatedStorage:FindFirstChild("EldforgeAddons")
+                local rems = ea and ea:FindFirstChild("Remotes")
+                beRem = rems and rems:WaitForChild("BossEvents", 15)
+            end
+            if beRem and beRem:IsA("RemoteEvent") then
+                regConn(beRem.OnClientEvent:Connect(function(kind, a, b)
+                    if not isAliveEpoch() then return end
+                    if kind == "Event" and type(a) == "table" then
+                        pcall(ingestBossEvent, a)
+                    elseif kind == "Timer" and type(a) == "string" and type(b) == "table" then
+                        pcall(ingestBossTimer, a, b)
+                    end
+                end))
+            end
+            pcall(syncFromNativeBossEventsGui)
+        end)
+
+        -- Expose helpers for MobFarm Wait-For-Spawn mode
+        function ClientCtx.findLiveTrackedBossForList(bossEntries)
+            if type(bossEntries) ~= "table" or #bossEntries == 0 then return nil, nil end
+            local want = {}
+            for _, b in ipairs(bossEntries) do
+                if type(b) == "table" then
+                    if b.name then want[normBossKey(b.name)] = b end
+                    if b.id then want[normBossKey(b.id)] = b end
+                end
+            end
+            for _, rec in pairs(BT.events) do
+                local isAliveEv = (rec.kind == "spawn" or rec.kind == "alive")
+                    and (not rec.st or rec.st.phase == "alive")
+                if isAliveEv then
+                    local nk = normBossKey(rec.boss)
+                    local nText = normBossKey(rec.text)
+                    local matched = want[nk]
+                    if not matched then
+                        for wk, b in pairs(want) do
+                            if wk ~= "" and (nk:find(wk, 1, true) or wk:find(nk, 1, true) or nText:find(wk, 1, true)) then
+                                matched = b; break
+                            end
+                        end
+                    end
+                    if matched then
+                        local pos = nil
+                        if rec.model and rec.model.Parent and isMobAlive(rec.model) then
+                            pos = getModelPos(rec.model)
+                        elseif typeof(rec.pos) == "Vector3" then
+                            pos = rec.pos
+                        elseif type(ClientCtx.getBossWorldPos) == "function" then
+                            pos = ClientCtx.getBossWorldPos(matched)
+                        end
+                        if pos then
+                            return pos, matched.name or rec.boss
+                        end
+                    end
+                end
+            end
+            return nil, nil
+        end
+
+        function ClientCtx.getBossTrackerCooldownText(bossName, bossId)
+            local srvNow = Workspace:GetServerTimeNow()
+            local k1 = normBossKey(bossName)
+            local k2 = normBossKey(bossId)
+            for _, rec in pairs(BT.events) do
+                local rk = normBossKey(rec.boss)
+                local rt = normBossKey(rec.text)
+                local hit = (k1 ~= "" and (rk == k1 or rk:find(k1, 1, true) or k1:find(rk, 1, true) or rt:find(k1, 1, true)))
+                    or (k2 ~= "" and (rk == k2 or rk:find(k2, 1, true) or rt:find(k2, 1, true)))
+                if hit then
+                    local sub = formatBossEventSubtext(rec.st, srvNow, rec.fallbackTimerText)
+                    if type(sub) == "string" and sub ~= "" then return sub end
+                end
+            end
+            local sl = BT.observedSlain[k1] or BT.observedSlain[k2]
+            if sl and sl.slainAt then
+                return "Slain " .. fmtAgo(srvNow - sl.slainAt)
+            end
+            return nil
+        end
+
+        -- Floating draggable, collapsible Live Boss Tracker HUD
+        local btGui, btFrame, btList, btCountLbl, btCollapseBtn, btEmptyLbl = nil, nil, nil, nil, nil, nil
+        local btCollapsed = false
+        local btRowPool = {}
+
+        local function ensureBossTrackerHud()
+            if btGui and btGui.Parent then return btGui end
+            local parent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
+            local sg = Instance.new("ScreenGui")
+            sg.Name = "ClientBossTrackerGui"
+            sg.ResetOnSpawn = false
+            sg.IgnoreGuiInset = true
+            sg.DisplayOrder = 41
+            sg.Enabled = (S.esp.bossTrackerHud == true)
+            sg:SetAttribute("FluffyOwner", "Eldforge")
+            sg.Parent = parent
+
+            local frame = Instance.new("Frame")
+            frame.Name = "BossTrackerCard"
+            frame.Size = UDim2.fromOffset(252, 276)
+            frame.Position = UDim2.new(1, -468, 0, 90)
+            ClientCtx.bindThemeProperties(frame, { BackgroundColor3 = "MainColor" })
+            frame.BackgroundTransparency = 0.08
+            frame.BorderSizePixel = 0
+            frame.ClipsDescendants = true
+            frame.Parent = sg
+            Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+            ClientCtx.bindThemeProperties(Instance.new("UIStroke", frame), { Color = "OutlineColor" })
+
+            local header = Instance.new("Frame")
+            header.Size = UDim2.new(1, 0, 0, 26)
+            ClientCtx.bindThemeProperties(header, { BackgroundColor3 = "SurfaceColor" })
+            header.BorderSizePixel = 0
+            header.Parent = frame
+            Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
+
+            local title = Instance.new("TextLabel")
+            title.Position = UDim2.fromOffset(8, 0)
+            title.Size = UDim2.new(1, -110, 1, 0)
+            title.BackgroundTransparency = 1
+            title.Font = Enum.Font.GothamBold
+            title.TextSize = 10
+            ClientCtx.bindThemeProperties(title, { TextColor3 = "FontColor" })
+            title.TextXAlignment = Enum.TextXAlignment.Left
+            title.Text = "LIVE BOSS TRACKER"
+            title.Parent = header
+
+            btCountLbl = Instance.new("TextLabel")
+            btCountLbl.Position = UDim2.new(1, -104, 0, 0)
+            btCountLbl.Size = UDim2.fromOffset(74, 26)
+            btCountLbl.BackgroundTransparency = 1
+            btCountLbl.Font = Enum.Font.Code
+            btCountLbl.TextSize = 10
+            ClientCtx.bindThemeProperties(btCountLbl, { TextColor3 = "MutedFontColor" })
+            btCountLbl.TextXAlignment = Enum.TextXAlignment.Right
+            btCountLbl.Text = "0 LIVE"
+            btCountLbl.Parent = header
+
+            btCollapseBtn = Instance.new("TextButton")
+            btCollapseBtn.Position = UDim2.new(1, -24, 0, 3)
+            btCollapseBtn.Size = UDim2.fromOffset(20, 20)
+            btCollapseBtn.BackgroundTransparency = 1
+            btCollapseBtn.Font = Enum.Font.GothamBold
+            btCollapseBtn.TextSize = 13
+            ClientCtx.bindThemeProperties(btCollapseBtn, { TextColor3 = "FontColor" })
+            btCollapseBtn.Text = "-"
+            btCollapseBtn.Parent = header
+            regConn(btCollapseBtn.Activated:Connect(function()
+                btCollapsed = not btCollapsed
+                btCollapseBtn.Text = btCollapsed and "+" or "-"
+                frame.Size = btCollapsed and UDim2.fromOffset(252, 26) or UDim2.fromOffset(252, 276)
+                if btList then btList.Visible = not btCollapsed end
+            end))
+
+            do
+                local drag, ds, sp = false, nil, nil
+                regConn(header.InputBegan:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                        drag = true; ds = inp.Position; sp = frame.Position
+                    end
+                end))
+                regConn(UserInputService.InputChanged:Connect(function(inp)
+                    if drag and inp.UserInputType == Enum.UserInputType.MouseMovement then
+                        local d = inp.Position - ds
+                        frame.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+                    end
+                end))
+                regConn(UserInputService.InputEnded:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then drag = false end
+                end))
+            end
+
+            btList = Instance.new("ScrollingFrame")
+            btList.Position = UDim2.fromOffset(6, 30)
+            btList.Size = UDim2.new(1, -12, 1, -36)
+            ClientCtx.bindThemeProperties(btList, { BackgroundColor3 = "BackgroundColor" })
+            btList.BackgroundTransparency = 0.25
+            btList.BorderSizePixel = 0
+            btList.ScrollBarThickness = 4
+            btList.CanvasSize = UDim2.new()
+            btList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+            btList.ScrollingDirection = Enum.ScrollingDirection.Y
+            btList.Parent = frame
+            Instance.new("UICorner", btList).CornerRadius = UDim.new(0, 6)
+
+            local pad = Instance.new("UIPadding", btList)
+            pad.PaddingTop = UDim.new(0, 5)
+            pad.PaddingBottom = UDim.new(0, 5)
+            pad.PaddingLeft = UDim.new(0, 6)
+            pad.PaddingRight = UDim.new(0, 6)
+
+            local layout = Instance.new("UIListLayout", btList)
+            layout.SortOrder = Enum.SortOrder.LayoutOrder
+            layout.Padding = UDim.new(0, 4)
+
+            btEmptyLbl = Instance.new("TextLabel")
+            btEmptyLbl.Size = UDim2.new(1, 0, 0, 46)
+            btEmptyLbl.BackgroundTransparency = 1
+            btEmptyLbl.Font = Enum.Font.Gotham
+            btEmptyLbl.TextSize = 11
+            btEmptyLbl.TextWrapped = true
+            ClientCtx.bindThemeProperties(btEmptyLbl, { TextColor3 = "MutedFontColor" })
+            btEmptyLbl.Text = "No active bosses or timers yet.\nWorld boss spawns & countdowns appear live here."
+            btEmptyLbl.LayoutOrder = 999
+            btEmptyLbl.Parent = btList
+
+            btFrame = frame
+            btGui = sg
+            return sg
+        end
+
+        local function getTrackerRow(idx)
+            local row = btRowPool[idx]
+            if row and row.frame and row.frame.Parent then return row end
+            local f = Instance.new("Frame")
+            f.Size = UDim2.new(1, 0, 0, 34)
+            ClientCtx.bindThemeProperties(f, { BackgroundColor3 = "SurfaceColor" })
+            f.BackgroundTransparency = 0.2
+            f.BorderSizePixel = 0
+            f.LayoutOrder = idx
+            f.Parent = btList
+            Instance.new("UICorner", f).CornerRadius = UDim.new(0, 5)
+
+            local dot = Instance.new("Frame")
+            dot.Position = UDim2.fromOffset(7, 13)
+            dot.Size = UDim2.fromOffset(8, 8)
+            dot.BorderSizePixel = 0
+            dot.Parent = f
+            Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.Position = UDim2.fromOffset(20, 2)
+            nameLbl.Size = UDim2.new(1, -26, 0, 16)
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.Font = Enum.Font.GothamSemibold
+            nameLbl.TextSize = 11
+            nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            ClientCtx.bindThemeProperties(nameLbl, { TextColor3 = "FontColor" })
+            nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+            nameLbl.Parent = f
+
+            local subLbl = Instance.new("TextLabel")
+            subLbl.Position = UDim2.fromOffset(20, 17)
+            subLbl.Size = UDim2.new(1, -26, 0, 14)
+            subLbl.BackgroundTransparency = 1
+            subLbl.Font = Enum.Font.Code
+            subLbl.TextSize = 10
+            subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            ClientCtx.bindThemeProperties(subLbl, { TextColor3 = "MutedFontColor" })
+            subLbl.TextXAlignment = Enum.TextXAlignment.Left
+            subLbl.Parent = f
+
+            row = { frame = f, dot = dot, name = nameLbl, sub = subLbl }
+            btRowPool[idx] = row
+            return row
+        end
+
+        regCleanup(function()
+            if btGui then pcall(function() btGui:Destroy() end) end
+            btGui = nil
+        end)
+
+        local COL_ACTIVE = Color3.fromRGB(74, 222, 128)
+        local COL_CD     = Color3.fromRGB(251, 191, 36)
+        local COL_SLAIN  = Color3.fromRGB(148, 163, 184)
+
+        spawnLoop("BossTrackerLoop", function()
+            if not isAliveEpoch() then return end
+            local srvNow = Workspace:GetServerTimeNow()
+            local hrp = getHRP()
+            local myPos = hrp and hrp.Position or nil
+
+            -- 1. Scan live bosses in Workspace + WorldBossBar tag (always lightweight, runs even when HUD off)
+            local seenModels = {}
+            local activeByNorm = {}
+            local function recordLiveBoss(m)
+                if not m or seenModels[m] or not m.Parent then return end
+                if m:GetAttribute("AddonBossDead") == true or m:GetAttribute("Disguised") == true then return end
+                if not isMobAlive(m) then return end
+                seenModels[m] = true
+                local dispName = tostring(m:GetAttribute("AddonBossName") or getMobDisplayName(m) or m.Name)
+                local nk = normBossKey(dispName)
+                local hp, maxHp = 0, 0
+                if type(ClientCtx.getMobHP) == "function" then
+                    hp, maxHp = ClientCtx.getMobHP(m)
+                end
+                local hpPct = (maxHp and maxHp > 0) and math.clamp(math.floor((hp / maxHp) * 100 + 0.5), 0, 100) or 100
+                local p = getModelPos(m)
+                local dist = (p and myPos) and math.floor((p - myPos).Magnitude + 0.5) or nil
+                BT.liveModels[m] = { name = dispName, norm = nk, hpPct = hpPct, pos = p, dist = dist }
+                BT.observedSlain[nk] = nil
+                activeByNorm[nk] = BT.liveModels[m]
+            end
+
+            if CollectionService and type(CollectionService.GetTagged) == "function" then
+                for _, m in ipairs(CollectionService:GetTagged("WorldBossBar")) do
+                    if m:IsA("Model") then recordLiveBoss(m) end
+                end
+            end
+            for _, m in ipairs(getAllMobs(25000)) do
+                if isBossModel(m) then recordLiveBoss(m) end
+            end
+
+            -- Detect newly slain / despawned bosses that were previously seen alive
+            for m, info in pairs(BT.liveModels) do
+                if not seenModels[m] then
+                    BT.liveModels[m] = nil
+                    if info and info.norm and not activeByNorm[info.norm] then
+                        BT.observedSlain[info.norm] = { name = info.name, slainAt = srvNow }
+                    end
+                end
+            end
+
+            if not S.esp.bossTrackerHud then
+                if btGui then btGui.Enabled = false end
+                task.wait(1.5)
+                return
+            end
+
+            pcall(syncFromNativeBossEventsGui)
+            local sg = ensureBossTrackerHud()
+            sg.Enabled = true
+            if btCollapsed then
+                task.wait(1.0)
+                return
+            end
+
+            -- Build merged sorted list: Active first, then Server Cooldown/Upcoming, then Observed Slain
+            local entries = {}
+            local coveredNorm = {}
+            local activeCnt, cdCnt = 0, 0
+
+            for _, rec in pairs(BT.events) do
+                local nk = normBossKey(rec.boss)
+                local liveInfo = activeByNorm[nk]
+                if not liveInfo and rec.model and rec.model.Parent and isMobAlive(rec.model) then
+                    local p = getModelPos(rec.model)
+                    local hp, maxHp = 0, 0
+                    if type(ClientCtx.getMobHP) == "function" then
+                        hp, maxHp = ClientCtx.getMobHP(rec.model)
+                    end
+                    local pct = (maxHp and maxHp > 0) and math.clamp(math.floor((hp / maxHp) * 100 + 0.5), 0, 100) or 100
+                    liveInfo = { name = rec.boss, norm = nk, hpPct = pct, pos = p, dist = (p and myPos) and math.floor((p - myPos).Magnitude + 0.5) or nil }
+                end
+                local subTxt, isAliveByTimer = formatBossEventSubtext(rec.st, srvNow, rec.fallbackTimerText)
+                local isAlive = (liveInfo ~= nil) or ((rec.kind == "spawn" or rec.kind == "alive") and (rec.st == nil or isAliveByTimer))
+                if isAlive then
+                    activeCnt = activeCnt + 1
+                    local detailParts = {}
+                    if liveInfo then
+                        table.insert(detailParts, ("%d%% HP"):format(liveInfo.hpPct))
+                        if liveInfo.dist then table.insert(detailParts, ("%dm"):format(liveInfo.dist)) end
+                    elseif typeof(rec.pos) == "Vector3" and myPos then
+                        table.insert(detailParts, ("%dm"):format(math.floor((rec.pos - myPos).Magnitude + 0.5)))
+                    end
+                    if subTxt and subTxt ~= "Active" then table.insert(detailParts, subTxt) end
+                    table.insert(entries, {
+                        order = 1,
+                        title = (liveInfo and liveInfo.name) or rec.boss,
+                        sub   = (#detailParts > 0) and table.concat(detailParts, " · ") or "ACTIVE",
+                        color = COL_ACTIVE,
+                    })
+                else
+                    cdCnt = cdCnt + 1
+                    table.insert(entries, {
+                        order = 2,
+                        title = rec.boss,
+                        sub   = subTxt or "Cooldown",
+                        color = COL_CD,
+                    })
+                end
+                if nk ~= "" then coveredNorm[nk] = true end
+            end
+
+            for nk, info in pairs(activeByNorm) do
+                if not coveredNorm[nk] then
+                    coveredNorm[nk] = true
+                    activeCnt = activeCnt + 1
+                    local sub = info.dist and ("ACTIVE · %d%% HP · %dm"):format(info.hpPct, info.dist)
+                        or ("ACTIVE · %d%% HP"):format(info.hpPct)
+                    table.insert(entries, {
+                        order = 1,
+                        title = info.name,
+                        sub   = sub,
+                        color = COL_ACTIVE,
+                    })
+                end
+            end
+
+            for nk, sl in pairs(BT.observedSlain) do
+                if not coveredNorm[nk] and sl.slainAt and (srvNow - sl.slainAt) <= 7200 then
+                    cdCnt = cdCnt + 1
+                    table.insert(entries, {
+                        order = 3,
+                        title = sl.name,
+                        sub   = "Slain · " .. fmtAgo(srvNow - sl.slainAt) .. " (no server timer)",
+                        color = COL_SLAIN,
+                    })
+                end
+            end
+
+            table.sort(entries, function(a, b)
+                if a.order ~= b.order then return a.order < b.order end
+                return tostring(a.title) < tostring(b.title)
+            end)
+
+            BT.activeCount = activeCnt
+            BT.cooldownCount = cdCnt
+            if btCountLbl then
+                btCountLbl.Text = ("%d LIVE · %d CD"):format(activeCnt, cdCnt)
+            end
+            if btEmptyLbl then
+                btEmptyLbl.Visible = (#entries == 0)
+            end
+
+            local maxRows = math.min(#entries, 24)
+            for i = 1, maxRows do
+                local e = entries[i]
+                local row = getTrackerRow(i)
+                row.frame.LayoutOrder = i
+                row.dot.BackgroundColor3 = e.color
+                row.name.Text = tostring(e.title or "Boss")
+                row.sub.Text = tostring(e.sub or "")
+                row.frame.Visible = true
+            end
+            for i = maxRows + 1, #btRowPool do
+                if btRowPool[i] and btRowPool[i].frame then
+                    btRowPool[i].frame.Visible = false
+                end
+            end
+
+            task.wait(1.0)
+        end)
+    end
+
+    -- ========================================================================
     -- 6. STRICT 6-PHASE CLEAN UNLOAD & BASELINE VERIFICATION
     -- ========================================================================
     function ClientCtx.Unload(opts)
@@ -1262,11 +1885,16 @@ end
             S.parry.autoQte = false
         end
         if S.lockon then S.lockon.enabled = false end
+        if S.guard then
+            S.guard.autoHideUnderground = false
+        end
         if S.esp then
             S.esp.enabled = false
             S.esp.radarHud = false
+            S.esp.bossTrackerHud = false
         end
         -- Avoid calling UI toggle:SetValue(false) during teardown; their callbacks can spawn tasks or GC scans mid-unload.
+        if type(ClientCtx.stopAutoHideUnderground) == "function" then pcall(ClientCtx.stopAutoHideUnderground, true) end
         if type(cancelMove) == "function" then pcall(cancelMove) end
         if type(ClientCtx.clearCombatHold) == "function" then pcall(ClientCtx.clearCombatHold) end
         if type(ClientCtx.stopFlightCleanly) == "function" then pcall(ClientCtx.stopFlightCleanly) end

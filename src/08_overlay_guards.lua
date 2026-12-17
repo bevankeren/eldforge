@@ -1745,6 +1745,157 @@ do (function()
         end
     end))
 
+    -- ========================================================================
+    -- 4B. AUTO HIDE UNDERGROUND (WORKS WHILE FARMING OR IDLE ANYWHERE)
+    -- ========================================================================
+    local AutoHideState = {
+        active            = false,
+        inTransit         = false,
+        savedCF           = nil,
+        anchorPos         = nil,
+        hideCF            = nil,
+        clearSince        = nil,
+        lastTriggerPlayer = nil,
+        status            = "Idle",
+    }
+    ClientCtx.AutoHideState = AutoHideState
+
+    local function computeSafeHideY(anchorPos, depth)
+        local d = math.clamp(tonumber(depth) or 14, 8, 26)
+        local gY = type(ClientCtx.findGroundY) == "function"
+            and ClientCtx.findGroundY(anchorPos.X, anchorPos.Z, anchorPos.Y + 45)
+            or anchorPos.Y
+        local surfaceY = (type(gY) == "number") and gY or anchorPos.Y
+        if type(ClientCtx.isInMossrootGrottoPos) == "function" and ClientCtx.isInMossrootGrottoPos(anchorPos) then
+            return math.clamp(surfaceY - d, -307.5, surfaceY - 4.5)
+        end
+        -- Hard-clamped >= -86 so Eldforge Void Rescue (k1112t, Y < -92) & OceanController (-95) are never triggered.
+        local desiredY = math.min(surfaceY, anchorPos.Y) - d
+        local clampedY = math.max(-86, desiredY)
+        if surfaceY > -81.5 then
+            clampedY = math.min(clampedY, surfaceY - 4.5)
+        end
+        return clampedY
+    end
+    ClientCtx.computeSafeHideY = computeSafeHideY
+
+    local BIND_AUTO_HIDE = "ClientAutoHide_" .. tostring(ClientCtx.Epoch)
+    RunService:BindToRenderStep(BIND_AUTO_HIDE, Enum.RenderPriority.Character.Value + 4, function()
+        if not isAliveEpoch() then return end
+        if not (AutoHideState.active and not AutoHideState.inTransit and AutoHideState.hideCF) then return end
+        local hrpH = getHRP()
+        if not hrpH or not hrpH.Parent then return end
+        if type(setSwimHold) == "function" then setSwimHold("AutoHide", true) end
+        if type(setNoclipOwner) == "function" then setNoclipOwner("AutoHide", true) end
+        hrpH.AssemblyLinearVelocity = Vector3.zero
+        hrpH.AssemblyAngularVelocity = Vector3.zero
+        hrpH.CFrame = AutoHideState.hideCF
+    end)
+    if RunService.PreSimulation then
+        regConn(RunService.PreSimulation:Connect(function()
+            if not isAliveEpoch() then return end
+            if not (AutoHideState.active and not AutoHideState.inTransit and AutoHideState.hideCF) then return end
+            local hrpH = getHRP()
+            if hrpH and hrpH.Parent then
+                hrpH.AssemblyLinearVelocity = Vector3.zero
+                hrpH.AssemblyAngularVelocity = Vector3.zero
+                hrpH.CFrame = AutoHideState.hideCF
+            end
+        end))
+    end
+
+    local function exitAutoHideUnderground(immediate)
+        local wasActive = AutoHideState.active or AutoHideState.inTransit
+        local returnCF = AutoHideState.savedCF
+        AutoHideState.hideCF = nil
+        AutoHideState.clearSince = nil
+        if not wasActive then
+            if type(setSwimHold) == "function" then setSwimHold("AutoHide", false) end
+            if type(setNoclipOwner) == "function" then setNoclipOwner("AutoHide", false) end
+            AutoHideState.status = "Idle"
+            return
+        end
+        AutoHideState.inTransit = true
+        AutoHideState.status = "Returning"
+        if (not immediate) and returnCF and isLocalAlive() and isAliveEpoch() then
+            pcall(function()
+                moveToCFrame(returnCF, false)
+            end)
+        end
+        if type(setSwimHold) == "function" then setSwimHold("AutoHide", false) end
+        if type(setNoclipOwner) == "function" then setNoclipOwner("AutoHide", false) end
+        AutoHideState.active = false
+        AutoHideState.inTransit = false
+        AutoHideState.savedCF = nil
+        AutoHideState.anchorPos = nil
+        AutoHideState.lastTriggerPlayer = nil
+        AutoHideState.status = "Idle"
+        if ClientCtx.Combat and not ClientCtx.Combat.acAlertPaused and not (S.guard and S.guard.playerGuard) then
+            ClientCtx.Combat.playerGuardPaused = false
+        end
+        if not immediate and isAliveEpoch() then
+            notify("Auto Hide", "Area clear — returned to surface & resumed.", 3)
+        end
+    end
+    ClientCtx.stopAutoHideUnderground = exitAutoHideUnderground
+    regCleanup(function()
+        exitAutoHideUnderground(true)
+        pcall(function() RunService:UnbindFromRenderStep(BIND_AUTO_HIDE) end)
+    end)
+
+    local function enterAutoHideUnderground(hrp, triggerName, triggerDist)
+        if AutoHideState.active or AutoHideState.inTransit or not hrp or not hrp.Parent then return end
+        local anchor = hrp.Position
+        -- Skip inside floating instanced Snow Rift boss rooms (Y > 400)
+        if anchor.Z > 15000 and anchor.Y > 400 then return end
+        if type(ClientCtx.isCharacterDeployed) == "function" and not ClientCtx.isCharacterDeployed() then return end
+
+        local savedCF = hrp.CFrame
+        AutoHideState.active = true
+        AutoHideState.inTransit = true
+        AutoHideState.savedCF = savedCF
+        AutoHideState.anchorPos = anchor
+        AutoHideState.clearSince = nil
+        AutoHideState.lastTriggerPlayer = triggerName
+        AutoHideState.status = ("Hiding (%s · %dm)"):format(tostring(triggerName or "Player"), math.floor((triggerDist or 0) + 0.5))
+
+        if ClientCtx.Combat then
+            ClientCtx.Combat.playerGuardPaused = true
+        end
+        if type(ClientCtx.clearCombatHold) == "function" then
+            pcall(ClientCtx.clearCombatHold, false)
+        end
+        if type(ClientCtx.cancelMove) == "function" then
+            pcall(ClientCtx.cancelMove)
+        end
+        if type(ClientCtx.ensureNamecallHook) == "function" then
+            pcall(ClientCtx.ensureNamecallHook)
+        end
+
+        local hideDepth = (S.guard and tonumber(S.guard.hideDepth)) or 14
+        local hideY = computeSafeHideY(anchor, hideDepth)
+        local rotOnly = savedCF - savedCF.Position
+        local targetHideCF = CFrame.new(anchor.X, hideY, anchor.Z) * rotOnly
+
+        notify("Auto Hide", ("Player %s within %dm — hiding underground..."):format(tostring(triggerName or "nearby"), math.floor((triggerDist or 0) + 0.5)), 3)
+        if type(setSwimHold) == "function" then setSwimHold("AutoHide", true) end
+        if type(setNoclipOwner) == "function" then setNoclipOwner("AutoHide", true) end
+        pcall(function()
+            moveToCFrame(targetHideCF, false)
+        end)
+
+        local stillWanted = isAliveEpoch() and isLocalAlive() and (
+            (S.guard and S.guard.autoHideUnderground == true)
+            or (S.guard and S.guard.nearbyRetreat == true and S.guard.retreatAction == "Hide Underground")
+        )
+        if not stillWanted then
+            exitAutoHideUnderground(not isLocalAlive())
+            return
+        end
+        AutoHideState.hideCF = targetHideCF
+        AutoHideState.inTransit = false
+    end
+
     local lastMiningProxHopAt = 0
     spawnLoop("SafetyGuard", function()
         if not isAliveEpoch() then return end
@@ -1756,12 +1907,23 @@ do (function()
         end
 
         local miningProxHop = (S.kaitun and S.kaitun.enabled and S.kaitun.proxHopEnabled and S.gather and S.gather.mineEnabled) == true
+        local hideViaToggle = (S.guard and S.guard.autoHideUnderground == true)
+        local hideViaRetreat = (S.guard and S.guard.nearbyRetreat == true and S.guard.retreatAction == "Hide Underground")
+        local autoHideWanted = (hideViaToggle or hideViaRetreat) and not (ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement())
 
-        if isLocalAlive() and (S.guard.playerGuard or S.guard.nearbyRetreat or miningProxHop) then
+        if AutoHideState.active and (not autoHideWanted or not isLocalAlive()) then
+            exitAutoHideUnderground(not isLocalAlive())
+            task.wait(0.3)
+            return
+        end
+
+        if isLocalAlive() and (S.guard.playerGuard or S.guard.nearbyRetreat or autoHideWanted or miningProxHop) then
             local hrp = getHRP()
             local myPos = hrp and hrp.Position
             if myPos then
+                local refPos = (AutoHideState.active and AutoHideState.anchorPos) or myPos
                 local nearestPlrDist, nearestPlrName = math.huge, nil
+                local nearestRefDist, nearestRefName = math.huge, nil
                 local nearestMineDist, nearestMineName = math.huge, nil
                 local ignoreMineFriends = (S.kaitun == nil) or (S.kaitun.proxHopIgnoreFriends ~= false)
                 for _, plr in ipairs(Players:GetPlayers()) do
@@ -1769,10 +1931,15 @@ do (function()
                         local pPos = getModelPos(plr.Character)
                         if pPos then
                             local d = (pPos - myPos).Magnitude
+                            local dRef = (pPos - refPos).Magnitude
                             local isFr = isPlayerFriendCached(plr)
                             if not isFr and d < nearestPlrDist then
                                 nearestPlrDist = d
                                 nearestPlrName = plr.Name
+                            end
+                            if not isFr and dRef < nearestRefDist then
+                                nearestRefDist = dRef
+                                nearestRefName = plr.Name
                             end
                             if (not ignoreMineFriends or not isFr) and d < nearestMineDist then
                                 nearestMineDist = d
@@ -1798,20 +1965,56 @@ do (function()
                     end
                 end
 
+                -- Auto Hide Underground state machine (runs whether farming or idle)
+                if autoHideWanted then
+                    local trigRange = hideViaToggle
+                        and math.clamp(tonumber(S.guard.hideRange) or 65, 25, 220)
+                        or math.clamp(tonumber(S.guard.retreatRange) or 60, 20, 220)
+                    local clearDelay = math.clamp(tonumber(S.guard.hideClearDelay) or 2.5, 0.5, 15.0)
+                    if AutoHideState.active then
+                        if ClientCtx.Combat then
+                            ClientCtx.Combat.playerGuardPaused = true
+                        end
+                        local exitRange = trigRange + 15
+                        if nearestRefDist <= exitRange then
+                            AutoHideState.clearSince = nil
+                            AutoHideState.lastTriggerPlayer = nearestRefName
+                            AutoHideState.status = ("Hidden (%s · %dm)"):format(tostring(nearestRefName or "Player"), math.floor(nearestRefDist + 0.5))
+                        else
+                            local nowH = os.clock()
+                            AutoHideState.clearSince = AutoHideState.clearSince or nowH
+                            local rem = clearDelay - (nowH - AutoHideState.clearSince)
+                            if rem <= 0 then
+                                exitAutoHideUnderground(false)
+                            else
+                                AutoHideState.status = ("Returning in %.1fs"):format(rem)
+                            end
+                        end
+                        task.wait(0.3)
+                        return
+                    elseif nearestPlrDist <= trigRange then
+                        enterAutoHideUnderground(hrp, nearestPlrName, nearestPlrDist)
+                        task.wait(0.3)
+                        return
+                    else
+                        AutoHideState.status = "Watching"
+                    end
+                end
+
                 if S.guard.playerGuard then
                     local gRange = tonumber(S.guard.guardRange) or 90
                     local shouldPause = nearestPlrDist <= gRange
                     if shouldPause ~= ClientCtx.Combat.playerGuardPaused then
-                        if shouldPause or not ClientCtx.Combat.acAlertPaused then
+                        if shouldPause or (not ClientCtx.Combat.acAlertPaused and not AutoHideState.active) then
                             ClientCtx.Combat.playerGuardPaused = shouldPause
                             notify("Player Guard", shouldPause and ("Paused near %s (%dm)."):format(tostring(nearestPlrName), gRange) or "Area clear — resuming automation.", 3)
                         end
                     end
-                elseif not ClientCtx.Combat.acAlertPaused then
+                elseif not ClientCtx.Combat.acAlertPaused and not AutoHideState.active then
                     ClientCtx.Combat.playerGuardPaused = false
                 end
 
-                if S.guard.nearbyRetreat and nearestPlrDist <= (tonumber(S.guard.retreatRange) or 60) then
+                if S.guard.nearbyRetreat and not hideViaRetreat and nearestPlrDist <= (tonumber(S.guard.retreatRange) or 60) then
                     local act = S.guard.retreatAction
                     if act == "Server Hop" and type(ClientCtx.hopServer) == "function" then
                         ClientCtx.hopServer()
@@ -1823,11 +2026,11 @@ do (function()
                     task.wait(2.5)
                 end
             end
-        elseif not ClientCtx.Combat.acAlertPaused then
+        elseif not ClientCtx.Combat.acAlertPaused and not AutoHideState.active then
             ClientCtx.Combat.playerGuardPaused = false
         end
 
-        task.wait(0.45)
+        task.wait(autoHideWanted and 0.3 or 0.45)
     end)
 
     -- ========================================================================

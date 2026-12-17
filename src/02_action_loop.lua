@@ -46,6 +46,7 @@ do (function()
         lastHeavyAt        = 0,
         _bowBusy           = false,
         _bowCooldownUntil  = 0,
+        airborneHoldActive = false,
     }
     local CombatState = ClientCtx.Combat
 
@@ -899,6 +900,53 @@ do (function()
         -- Check standard eye height first, then upper bow/cast height so low hill lips never block ranged shots.
         return clearAt(1.6, 1.6) or clearAt(3.0, 2.8)
     end
+    local AIRBORNE_BOSS_ANIM_IDS = {
+        ["87627014876711"]  = true, -- Dragon Fly
+        ["134746320276788"] = true, -- Dragon Soar
+        ["108719166311410"] = true, -- Dragon FlyBreath
+        ["92477200347676"]  = true, -- Dragon FlySpit
+        ["99772788304967"]  = true, -- Dragon Dive
+    }
+    local function isTargetAirborne(mob, mPos, farmRp)
+        if not mob or not mob.Parent then return false, nil end
+        if type(ClientCtx.isCeilingAmbushMob) == "function" and ClientCtx.isCeilingAmbushMob(mob) then
+            return false, nil
+        end
+        if not isBossModel(mob) then return false, nil end
+        local mRoot = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
+        if mRoot then
+            local dfp = mRoot:FindFirstChild("DragonFlyPos")
+            local dfr = mRoot:FindFirstChild("DragonFlyRot")
+            if (dfp and dfp.Enabled ~= false) or (dfr and dfr.Enabled ~= false) then
+                return true, "constraint:DragonFly"
+            end
+        end
+        local mHum = mob:FindFirstChildOfClass("Humanoid")
+        local mAnim = mHum and mHum:FindFirstChildOfClass("Animator")
+        if mAnim and type(mAnim.GetPlayingAnimationTracks) == "function" then
+            local okTr, trs = pcall(mAnim.GetPlayingAnimationTracks, mAnim)
+            if okTr and type(trs) == "table" then
+                for _, tr in ipairs(trs) do
+                    local animObj = tr and tr.Animation
+                    local aid = animObj and tostring(animObj.AnimationId or ""):match("%d+")
+                    if aid and AIRBORNE_BOSS_ANIM_IDS[aid] then
+                        return true, "anim:" .. aid
+                    end
+                end
+            end
+        end
+        local pos = mPos or getModelPos(mob)
+        if pos then
+            local rp = farmRp or getFarmRayParams(mob)
+            local floorY = resolveGroundSurfaceY(pos.X, pos.Z, pos.Y, rp, 2.0, 180)
+            if floorY and (pos.Y - floorY) > 14.5 then
+                return true, "altitude"
+            end
+        end
+        return false, nil
+    end
+    ClientCtx.isTargetAirborne = isTargetAirborne
+
     local _smoothLookTarget, _smoothFlatLook, _smoothLookAt = nil, nil, 0
     local _belowAnchor = { mob = nil, surfaceY = nil, lastAt = 0 }
     local function computeFarmTargetCF(mob)
@@ -941,8 +989,18 @@ do (function()
         local wCat = ClientCtx.getWeaponCategory(eqUid)
         local isBow = (wCat == "Bow")
         local posMode = (S.farm.posMode == "Above") and "Below" or S.farm.posMode
-        if ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement()
-            and posMode == "Below" then posMode = "Behind" end
+        local farmRp = getFarmRayParams(mob)
+        local groundedNow = ClientCtx.isGroundedMovement and ClientCtx.isGroundedMovement() or false
+        local bossAirborneNow = (S.farm.airborneHold == true) and isTargetAirborne(mob, mPos, farmRp)
+        if mob == CombatState.holdTarget then
+            CombatState.airborneHoldActive = bossAirborneNow and true or false
+        end
+        if bossAirborneNow and not groundedNow then
+            posMode = "Below"
+            dist = math.max(dist, 12)
+        elseif groundedNow and posMode == "Below" then
+            posMode = "Behind"
+        end
         if posMode == "Kiting" then
             if isBow and S.farm.bowLongShot then
                 dist = math.max(dist, 44)
@@ -951,10 +1009,9 @@ do (function()
             else
                 dist = math.max(dist, 14)
             end
-        elseif isBow and S.farm.bowLongShot then
+        elseif isBow and S.farm.bowLongShot and not bossAirborneNow then
             dist = math.max(dist, 44)
         end
-        local farmRp = getFarmRayParams(mob)
         -- Find the real floor underneath the boss so giant/mounted/leaping bosses (e.g. Goblin Warlord,
         -- Werebear, Colossus, Beastforge Titan, Dragon) anchor ground combat to the arena floor, not mid-air HRP.
         local bossFloorY = (posMode ~= "Below")
@@ -1197,10 +1254,12 @@ do (function()
     end
 
     local function clearCombatHold(keepPosition)
+        local wasAirborneHold = (CombatState.airborneHoldActive == true)
+        CombatState.airborneHoldActive = false
         CombatState.holdTarget = nil
         CombatState.combatAimPos = nil
         CombatState._hoverLockCF = nil
-        if keepPosition and prevHoldActive then return end
+        if keepPosition and prevHoldActive and not wasAirborneHold then return end
         _belowAnchor.mob = nil
         _belowAnchor.surfaceY = nil
         _belowAnchor.lastAt = 0
@@ -1829,7 +1888,7 @@ do (function()
         end
 
         prevHoldActive = true
-        local hoverMode = (S.farm.posMode == "Below" or S.farm.posMode == "Above")
+        local hoverMode = (S.farm.posMode == "Below" or S.farm.posMode == "Above" or CombatState.airborneHoldActive == true)
         local preVelY = hrp.AssemblyLinearVelocity.Y
         local isOnGround = (not Enum or not Enum.Material or hum.FloorMaterial ~= Enum.Material.Air)
         if hoverMode then
@@ -1986,7 +2045,7 @@ do (function()
         regConn(RunService.PreSimulation:Connect(function()
             if not isAliveEpoch() or not prevHoldActive then return end
             local lockCF = CombatState._hoverLockCF
-            if not lockCF or (S.farm.posMode ~= "Below" and S.farm.posMode ~= "Above") then return end
+            if not lockCF or (S.farm.posMode ~= "Below" and S.farm.posMode ~= "Above" and CombatState.airborneHoldActive ~= true) then return end
             local hrpNow = getHRP()
             if hrpNow and hrpNow.Parent then
                 hrpNow.AssemblyLinearVelocity = Vector3.zero
@@ -2350,7 +2409,7 @@ do (function()
         end
         if not isLocalAlive() then task.wait(0.2); return end
         local target = CombatState.currentTarget or pickFarmTarget()
-        if target then
+        if target and not (S.farm.airborneHold and isTargetAirborne(target)) then
             fireCombatRotation(target)
         end
         task.wait(math.clamp(tonumber(S.farm.fastM1Rate) or 0.14, 0.05, 0.5))
@@ -2466,7 +2525,7 @@ do (function()
         local wCatPre = ClientCtx.getWeaponCategory(eqUidPre)
         local isRangedPre = (wCatPre == "Bow" or wCatPre == "Staff" or wCatPre == "Gun")
         local approachThreshold = isRangedPre and 95 or 80
-        local isHoverFarmMode = (S.farm.posMode == "Below" or S.farm.posMode == "Above")
+        local isHoverFarmMode = (S.farm.posMode == "Below" or S.farm.posMode == "Above" or CombatState.airborneHoldActive == true)
         local mobPosPre = getModelPos(target)
         local needCliffClimb = (not isHoverFarmMode) and hrp and destCF
             and ((destCF.Position.Y - hrp.Position.Y) > 6.5
@@ -2550,24 +2609,39 @@ do (function()
         end
 
         -- For ranged weapons (Bow/Staff/Gun), allow firing while kiting up to 115 studs away.
-        -- Never let terrain/map LOS raycasts block firing in Below mode, once already at destCF, or at close range.
+        -- Pause all attacks/skills when a boss is airborne or out of real 3D reach while keeping underground follow active.
         CombatState.holdTarget = target
         local eqUidNow = getEquippedToolInfo() or LocalPlayer:GetAttribute("EqWeapon")
         local wCatNow = ClientCtx.getWeaponCategory(eqUidNow)
         local isRanged = (wCatNow == "Bow" or wCatNow == "Staff" or wCatNow == "Gun")
-        local isHoverNow = (S.farm.posMode == "Below" or S.farm.posMode == "Above")
+        local bossAirborne = (S.farm.airborneHold == true) and isTargetAirborne(target, mobPosNow, nil)
+        CombatState.airborneHoldActive = bossAirborne and true or false
+        local isHoverNow = (S.farm.posMode == "Below" or S.farm.posMode == "Above" or bossAirborne)
         local distToDest = (hrp and destCF) and (destCF.Position - hrp.Position).Magnitude or math.huge
         local distToMob = (hrp and mobPosNow) and (mobPosNow - hrp.Position).Magnitude or math.huge
+        local maxMeleeReach = math.max(math.clamp(tonumber(S.farm.dist) or 9, 2, 45) + 10, 24)
         local hasClearShot = (not isRanged)
             or isHoverNow
             or distToDest <= 10
             or distToMob <= 18
             or (not hrp) or (not mobPosNow)
             or hasRangedLOS(hrp.Position, mobPosNow, target)
-        local inRange = hrp and destCF and hasClearShot and (
-            distToDest <= 8
-            or (isRanged and mobPosNow and distToMob <= 115)
-        )
+        local inStrikeReach
+        if bossAirborne then
+            inStrikeReach = false
+            CombatState.currentTargetName = getMobDisplayName(target) .. " [Airborne · Following]"
+        elseif isRanged then
+            inStrikeReach = (mobPosNow ~= nil and distToMob <= 115)
+            if not inStrikeReach then
+                CombatState.currentTargetName = getMobDisplayName(target) .. " [Following]"
+            end
+        else
+            inStrikeReach = (distToDest <= 8) and ((not mobPosNow) or distToMob <= maxMeleeReach)
+            if not inStrikeReach and mobPosNow and distToMob > maxMeleeReach then
+                CombatState.currentTargetName = getMobDisplayName(target) .. " [Following]"
+            end
+        end
+        local inRange = hrp and destCF and hasClearShot and inStrikeReach
         if inRange then
             fireCombatRotation(target)
         end
@@ -2633,6 +2707,58 @@ do (function()
             clearCombatHold(true)
             CombatState.currentTarget = nil
             CombatState.currentTargetName = "Scanning..."
+            -- Wait For Spawn mode: stay completely stationary with zero patrol/attacks until target spawns
+            if S.farm.waitForSpawn == true then
+                if S.farm.mode == "Bosses Only" then
+                    local cfgBosses = getConfiguredBossList()
+                    local liveBossPos, liveBossName = nil, nil
+                    if type(ClientCtx.findLiveTrackedBossForList) == "function" then
+                        liveBossPos, liveBossName = ClientCtx.findLiveTrackedBossForList(cfgBosses)
+                    end
+                    local nowW = os.clock()
+                    if liveBossPos and (nowW - (CombatState._lastSpawnGlideAt or 0)) >= 6.0 then
+                        CombatState._lastSpawnGlideAt = nowW
+                        CombatState.currentTargetName = "Boss Spawned -> " .. tostring(liveBossName or "Boss")
+                        CombatState.approachActive = true
+                        local lastScanW = 0
+                        moveToCFrame(CFrame.new(liveBossPos.X, liveBossPos.Y + 3, liveBossPos.Z), false, function()
+                            if not isAliveEpoch() or not isAnyFarmActive() or CombatState.playerGuardPaused or CombatState.acAlertPaused or CombatState.movement.blocked then
+                                return false
+                            end
+                            local nt = os.clock()
+                            if (nt - lastScanW) >= 0.3 then
+                                lastScanW = nt
+                                if pickFarmTarget() ~= nil then return false end
+                            end
+                            return true
+                        end)
+                        CombatState.approachActive = false
+                    else
+                        local labelWait = (#cfgBosses == 1 and cfgBosses[1] and cfgBosses[1].name) or "Boss"
+                        local cdSuffix = ""
+                        if #cfgBosses == 1 and cfgBosses[1] and type(ClientCtx.getBossTrackerCooldownText) == "function" then
+                            local txt = ClientCtx.getBossTrackerCooldownText(cfgBosses[1].name, cfgBosses[1].id)
+                            if type(txt) == "string" and txt ~= "" then cdSuffix = " (" .. txt .. ")" end
+                        end
+                        CombatState.currentTargetName = "Waiting spawn -> " .. tostring(labelWait) .. cdSuffix
+                        task.wait(0.25)
+                    end
+                elseif S.farm.mode == "Specific Mob" then
+                    CombatState.currentTargetName = "Waiting spawn -> " .. tostring(S.farm.specificMob or "Mob")
+                    task.wait(0.25)
+                elseif S.farm.mode == "Selected Zone" then
+                    CombatState.currentTargetName = "Waiting spawn (" .. tostring(S.farm.selectedZone or "Zone") .. ")"
+                    task.wait(0.25)
+                elseif S.farm.mode == "Guild Hunt / Bounty" then
+                    local qm = CombatState.activeBountyMob or CombatState.activeHuntMob or "Target"
+                    CombatState.currentTargetName = "Waiting spawn -> " .. tostring(qm)
+                    task.wait(0.25)
+                else
+                    CombatState.currentTargetName = "Waiting spawn..."
+                    task.wait(0.25)
+                end
+                return
+            end
             -- A specific species may be outside the scan radius or not streamed.
             -- Reuse the verified spawner/zone patrol instead of waiting forever.
             if S.farm.mode == "Specific Mob" then
