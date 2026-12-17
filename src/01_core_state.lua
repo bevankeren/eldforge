@@ -271,7 +271,7 @@ do
 end
 
 local ClientCtx = {
-    Version       = "3.7",
+    Version       = "3.8",
     Edition       = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
     AllowInstaKill = true,
     Epoch         = EPOCH,
@@ -388,7 +388,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "3.7",
+    version = "3.8",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -2614,6 +2614,18 @@ end
 -- Helper to trigger a ProximityPrompt safely (instant OR sustained hold for Trees/Ores)
 local function triggerPrompt(pp, holdSecs)
     if not pp or not pp:IsA("ProximityPrompt") or not pp.Enabled then return false end
+    if type(ClientCtx.isHoneypotNode) == "function" then
+        local owner = pp.Parent
+        local cur = owner
+        for _ = 1, 3 do
+            if not cur or cur == Workspace then break end
+            if cur:IsA("Model") then owner = cur; break end
+            cur = cur.Parent
+        end
+        if ClientCtx.isHoneypotNode(owner or pp, pp) then
+            return false
+        end
+    end
     if type(fireproximityprompt) == "function" then
         pcall(fireproximityprompt, pp)
         if not holdSecs or holdSecs <= 0.05 then
@@ -2838,15 +2850,34 @@ do
     end
 end
 local HONEYPOT_ATTR_PATTERNS = {
-    "honeypot", "honey_pot", "baitore", "baitnode", "trapore", "trapnode",
-    "fakeore", "fakenode", "decoyore", "decoynode", "ac_trap", "actrap", "acflag", "anticheat",
+    "honeypot", "honey_pot",
+    "baitore", "baitnode", "baitchest",
+    "trapore", "trapnode", "trapchest",
+    "fakeore", "fakenode", "fakechest",
+    "decoyore", "decoynode", "decoychest",
+    "ac_trap", "actrap", "acflag", "anticheat",
 }
--- Verified server-spawned Glimmerdeep Cavern sealed-Fill EldriteOre honeypots (PlaceVersion 8781, K1112r).
--- Kept as belt-and-suspenders in case a future server patch stops replicating the HoneypotOreK1112r attribute.
-local KNOWN_HONEYPOT_ELDRITE_POS = {
-    Vector3.new(-1044.3, 77.3, -154.9),
-    Vector3.new(-1028.5, 77.3, -220.5),
+-- Verified server-spawned Glimmerdeep Cavern honeypot ore coordinates:
+-- PlaceVersion 8781 (K1112r): both spawned as EldriteOre; PlaceVersion 8800: HP1=EldriteOre, HP2=MithrilOre.
+-- Nearest verified real ore is MithrilOre at (-1047.7, 77.3, -220.5) (19.3 st from HP2), so radius 12 st has >7 st margin.
+local KNOWN_HONEYPOT_ORE_POS = {
+    { pos = Vector3.new(-1044.3, 77.3, -154.8), radius = 12, label = "GlimmerdeepHoneypotOre1" },
+    { pos = Vector3.new(-1028.4, 77.3, -220.5), radius = 12, label = "GlimmerdeepHoneypotOre2" },
 }
+local HONEYPOT_CONTAINER_NAMES = {
+    Workspace = true, Spawners = true, Resources = true, Ores = true, Trees = true, Herbs = true, Map = true,
+}
+
+local function matchHoneypotPattern(str)
+    if type(str) ~= "string" or str == "" then return nil end
+    local low = string.lower(str)
+    for _, pat in ipairs(HONEYPOT_ATTR_PATTERNS) do
+        if low:find(pat, 1, true) then
+            return pat
+        end
+    end
+    return nil
+end
 
 local function hasHoneypotAttrOn(obj)
     if not obj or type(obj.GetAttribute) ~= "function" then return false, nil end
@@ -2859,11 +2890,8 @@ local function hasHoneypotAttrOn(obj)
         if okA and type(attrs) == "table" then
             for k, v in pairs(attrs) do
                 if v ~= nil and v ~= false and v ~= 0 and v ~= "" then
-                    local kl = string.lower(tostring(k))
-                    for _, pat in ipairs(HONEYPOT_ATTR_PATTERNS) do
-                        if kl:find(pat, 1, true) then
-                            return true, "attr:" .. tostring(k)
-                        end
+                    if matchHoneypotPattern(tostring(k)) then
+                        return true, "attr:" .. tostring(k)
                     end
                 end
             end
@@ -2872,42 +2900,90 @@ local function hasHoneypotAttrOn(obj)
     return false, nil
 end
 
-local function isHoneypotNode(inst, prompt)
-    if not inst then return false, nil end
-    local hit, reason = hasHoneypotAttrOn(inst)
-    if hit then return true, reason end
-    if inst:IsA("Model") and inst.PrimaryPart then
-        hit, reason = hasHoneypotAttrOn(inst.PrimaryPart)
-        if hit then return true, reason end
+local function hasHoneypotTagOn(obj)
+    if not obj or not CollectionService or type(CollectionService.GetTags) ~= "function" then
+        return false, nil
     end
-    if prompt then
-        hit, reason = hasHoneypotAttrOn(prompt)
-        if hit then return true, "prompt_" .. tostring(reason) end
-        if prompt.Parent and prompt.Parent ~= inst then
-            hit, reason = hasHoneypotAttrOn(prompt.Parent)
-            if hit then return true, "promptParent_" .. tostring(reason) end
+    local okT, tags = pcall(CollectionService.GetTags, CollectionService, obj)
+    if okT and type(tags) == "table" then
+        for _, tag in ipairs(tags) do
+            if matchHoneypotPattern(tostring(tag)) then
+                return true, "tag:" .. tostring(tag)
+            end
         end
     end
-    if CollectionService and type(CollectionService.GetTags) == "function" then
-        local okT, tags = pcall(CollectionService.GetTags, CollectionService, inst)
-        if okT and type(tags) == "table" then
-            for _, tag in ipairs(tags) do
-                local tl = string.lower(tostring(tag))
-                for _, pat in ipairs(HONEYPOT_ATTR_PATTERNS) do
-                    if tl:find(pat, 1, true) then
-                        return true, "tag:" .. tostring(tag)
+    return false, nil
+end
+
+local function inspectHoneypotObject(obj, prefix)
+    if not obj then return false, nil end
+    local hit, reason = hasHoneypotAttrOn(obj)
+    if hit then return true, prefix and (prefix .. reason) or reason end
+    hit, reason = hasHoneypotTagOn(obj)
+    if hit then return true, prefix and (prefix .. reason) or reason end
+    local okN, nm = pcall(function() return obj.Name end)
+    if okN and matchHoneypotPattern(nm) then
+        return true, (prefix or "") .. "name:" .. tostring(nm)
+    end
+    return false, nil
+end
+
+local function isHoneypotNode(inst, prompt)
+    if not inst and not prompt then return false, nil end
+    local hit, reason
+    if inst then
+        hit, reason = inspectHoneypotObject(inst, nil)
+        if hit then return true, reason end
+        if inst:IsA("Model") and inst.PrimaryPart then
+            hit, reason = inspectHoneypotObject(inst.PrimaryPart, "primary_")
+            if hit then return true, reason end
+        end
+        -- Walk up to 2 non-container ancestors in case a wrapper Model carries the flag
+        local anc = inst.Parent
+        for _ = 1, 2 do
+            if not anc or anc == Workspace or HONEYPOT_CONTAINER_NAMES[anc.Name] then break end
+            hit, reason = inspectHoneypotObject(anc, "parent_")
+            if hit then return true, reason end
+            anc = anc.Parent
+        end
+        -- Bounded child scan in case a future server patch moves the flag onto a child Part/Value/Config
+        if type(inst.GetChildren) == "function" then
+            local okCh, children = pcall(inst.GetChildren, inst)
+            if okCh and type(children) == "table" then
+                local limit = math.min(#children, 24)
+                for i = 1, limit do
+                    local ch = children[i]
+                    if ch and ch ~= prompt and (ch:IsA("BasePart") or ch:IsA("ValueBase") or ch:IsA("Configuration") or ch:IsA("ProximityPrompt")) then
+                        hit, reason = inspectHoneypotObject(ch, "child_")
+                        if hit then return true, reason end
                     end
                 end
             end
         end
     end
-    local nLow = string.lower(tostring(inst.Name or ""))
-    if nLow:find("eldrite", 1, true) then
-        local pos = getModelPos(inst)
+    if prompt then
+        hit, reason = inspectHoneypotObject(prompt, "prompt_")
+        if hit then return true, reason end
+        local okObjTxt, objTxt = pcall(function() return prompt.ObjectText end)
+        if okObjTxt and matchHoneypotPattern(objTxt) then
+            return true, "prompt_objectText:" .. tostring(objTxt)
+        end
+        if prompt.Parent and prompt.Parent ~= inst and not HONEYPOT_CONTAINER_NAMES[prompt.Parent.Name] then
+            hit, reason = inspectHoneypotObject(prompt.Parent, "promptParent_")
+            if hit then return true, reason end
+        end
+    end
+    -- Coordinate belt-and-suspenders fallback for ALL ore types (EldriteOre, MithrilOre, etc.)
+    -- at the verified Glimmerdeep Cavern honeypot coordinates.
+    local targetObj = inst or (prompt and prompt.Parent)
+    local nLow = string.lower(tostring(targetObj and targetObj.Name or ""))
+    local parentName = (targetObj and targetObj.Parent) and tostring(targetObj.Parent.Name) or ""
+    if nLow:find("ore", 1, true) or parentName == "Ores" then
+        local pos = (inst and getModelPos(inst)) or (prompt and prompt.Parent and getModelPos(prompt.Parent)) or nil
         if pos then
-            for _, hpPos in ipairs(KNOWN_HONEYPOT_ELDRITE_POS) do
-                if (pos - hpPos).Magnitude <= 16 then
-                    return true, "coord:GlimmerdeepHoneypotEldrite"
+            for _, hp in ipairs(KNOWN_HONEYPOT_ORE_POS) do
+                if (pos - hp.pos).Magnitude <= (hp.radius or 12) then
+                    return true, "coord:" .. tostring(hp.label or "GlimmerdeepHoneypotOre")
                 end
             end
         end
