@@ -272,7 +272,7 @@ do
 end
 
 local ClientCtx = {
-    Version       = "3.9",
+    Version       = "4.0",
     Edition       = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
     AllowInstaKill = true,
     Epoch         = EPOCH,
@@ -389,7 +389,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "3.9",
+    version = "4.0",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty

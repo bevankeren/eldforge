@@ -272,7 +272,7 @@ do
 end
 
 local ClientCtx = {
-    Version       = "3.9",
+    Version       = "4.0",
     Edition       = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
     AllowInstaKill = true,
     Epoch         = EPOCH,
@@ -389,7 +389,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "3.9",
+    version = "4.0",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -23481,10 +23481,88 @@ end
             return nil
         end
 
-        -- Floating draggable, collapsible Live Boss Tracker HUD
-        local btGui, btFrame, btList, btCountLbl, btCollapseBtn, btEmptyLbl = nil, nil, nil, nil, nil, nil
+        -- Clean display name + level + zone resolver from ELD.BOSSES
+        local function parseBossDisplay(rawName, model)
+            local raw = tostring(rawName or "Boss")
+            local lvl = raw:match("%[LVL%s*(%d+)%]") or raw:match("%[Lv%.?%s*(%d+)%]")
+            if not lvl and model and type(model.GetAttribute) == "function" then
+                local al = model:GetAttribute("MobLevel") or model:GetAttribute("Level")
+                if tonumber(al) then lvl = tostring(math.floor(tonumber(al))) end
+            end
+            local clean = raw:gsub("%s*%[LVL%s*%d+%]%s*", ""):gsub("%s*%[Lv%.?%s*%d+%]%s*", ""):gsub("%s*%(WB%)%s*", "")
+            clean = clean:gsub("^%s+", ""):gsub("%s+$", "")
+            local zone = nil
+            local nk = normBossKey(clean)
+            if type(ELD) == "table" and type(ELD.BOSSES) == "table" then
+                for _, b in ipairs(ELD.BOSSES) do
+                    if normBossKey(b.name) == nk or normBossKey(b.id) == nk then
+                        clean = tostring(b.name or clean):gsub("%s*%(WB%)%s*", "")
+                        if not lvl and b.level then lvl = tostring(b.level) end
+                        zone = b.zone
+                        break
+                    end
+                end
+            end
+            if zone == "GoblinWarrens" then zone = "Goblin Warrens"
+            elseif zone == "HydraLair" then zone = "Hydra's Lair"
+            elseif zone == "XmasRift" then zone = "Snow Rift"
+            end
+            return clean, lvl, zone
+        end
+
+        local function applyLucideIcon(img, iconName)
+            local lib = ClientCtx.Library
+            if not img or not lib or type(lib.GetIcon) ~= "function" then return false end
+            local ok, ico = pcall(lib.GetIcon, lib, iconName)
+            if ok and type(ico) == "table" and type(ico.Url) == "string" and ico.Url ~= "" then
+                img.Image = ico.Url
+                if ico.ImageRectOffset then img.ImageRectOffset = ico.ImageRectOffset end
+                if ico.ImageRectSize then img.ImageRectSize = ico.ImageRectSize end
+                return true
+            end
+            return false
+        end
+
+        -- Floating Obsidian-Platinum Draggable & Collapsible Live Boss Tracker HUD
+        local btGui, btFrame, btList, btEmptyFrame = nil, nil, nil, nil
+        local btLiveBadge, btLiveBadgeTxt, btCdBadge, btCdBadgeTxt = nil, nil, nil, nil
+        local btCollapseIcon, btTabBar = nil, nil
+        local btFilterButtons = {}
+        local btActiveFilter = "All" -- "All" | "Live" | "Timers"
         local btCollapsed = false
         local btRowPool = {}
+
+        local FONT_MEDIUM   = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Medium)
+        local FONT_SEMIBOLD = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.SemiBold)
+        local FONT_BOLD     = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold)
+
+        local COL_EMERALD      = Color3.fromRGB(52, 211, 153)
+        local COL_EMERALD_BG   = Color3.fromRGB(16, 62, 48)
+        local COL_AMBER        = Color3.fromRGB(251, 191, 36)
+        local COL_AMBER_BG     = Color3.fromRGB(66, 48, 16)
+        local COL_CRIMSON      = Color3.fromRGB(248, 113, 113)
+        local COL_SLATE        = Color3.fromRGB(148, 163, 184)
+        local COL_CARD_DARK    = Color3.fromRGB(18, 20, 25)
+        local COL_CARD_HOVER   = Color3.fromRGB(24, 27, 34)
+        local COL_TRACK_BG     = Color3.fromRGB(28, 31, 38)
+        local COL_PILL_BG      = Color3.fromRGB(26, 29, 36)
+        local COL_DIM_TEXT     = Color3.fromRGB(134, 141, 156)
+
+        local btDirtyRender = true
+        local function paintFilterTabs()
+            for _, item in ipairs(btFilterButtons) do
+                local selected = (item.key == btActiveFilter)
+                if selected then
+                    item.btn.BackgroundTransparency = 0.08
+                    item.btn.TextColor3 = Color3.fromRGB(242, 244, 248)
+                    item.stroke.Transparency = 0.55
+                else
+                    item.btn.BackgroundTransparency = 1
+                    item.btn.TextColor3 = COL_DIM_TEXT
+                    item.stroke.Transparency = 1
+                end
+            end
+        end
 
         local function ensureBossTrackerHud()
             if btGui and btGui.Parent then return btGui end
@@ -23498,63 +23576,205 @@ end
             sg:SetAttribute("FluffyOwner", "Eldforge")
             sg.Parent = parent
 
+            -- Outer card (Obsidian-Platinum shell matching BeverlyLIB)
             local frame = Instance.new("Frame")
             frame.Name = "BossTrackerCard"
-            frame.Size = UDim2.fromOffset(252, 276)
-            frame.Position = UDim2.new(1, -468, 0, 90)
-            ClientCtx.bindThemeProperties(frame, { BackgroundColor3 = "MainColor" })
-            frame.BackgroundTransparency = 0.08
+            frame.Size = UDim2.fromOffset(276, 136)
+            -- Positioned cleanly beneath Eldforge's top-left HP/Mana/PC HUD so it never clips on smaller/DPI-scaled windows
+            frame.Position = UDim2.new(0, 16, 0, 208)
+            ClientCtx.bindThemeProperties(frame, { BackgroundColor3 = "BackgroundColor" })
+            frame.BackgroundTransparency = 0.05
             frame.BorderSizePixel = 0
             frame.ClipsDescendants = true
             frame.Parent = sg
-            Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-            ClientCtx.bindThemeProperties(Instance.new("UIStroke", frame), { Color = "OutlineColor" })
+            Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
 
+            local outerStroke = Instance.new("UIStroke", frame)
+            outerStroke.Thickness = 1
+            outerStroke.Transparency = 0.12
+            ClientCtx.bindThemeProperties(outerStroke, { Color = "OutlineColor" })
+
+            -- Subtle top rim highlight (Obsidian-Platinum glass sheen)
+            local sheen = Instance.new("Frame")
+            sheen.Name = "TopSheen"
+            sheen.Position = UDim2.fromOffset(12, 0)
+            sheen.Size = UDim2.new(1, -24, 0, 1)
+            sheen.BackgroundColor3 = Color3.new(1, 1, 1)
+            sheen.BackgroundTransparency = 0.88
+            sheen.BorderSizePixel = 0
+            sheen.ZIndex = 4
+            sheen.Parent = frame
+
+            -- Header bar (38px)
             local header = Instance.new("Frame")
-            header.Size = UDim2.new(1, 0, 0, 26)
-            ClientCtx.bindThemeProperties(header, { BackgroundColor3 = "SurfaceColor" })
+            header.Name = "Header"
+            header.Size = UDim2.new(1, 0, 0, 38)
+            ClientCtx.bindThemeProperties(header, { BackgroundColor3 = "MainColor" })
+            header.BackgroundTransparency = 0.1
             header.BorderSizePixel = 0
             header.Parent = frame
-            Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
+            Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+
+            -- Square off bottom corners of header
+            local headerMask = Instance.new("Frame")
+            headerMask.Position = UDim2.new(0, 0, 1, -10)
+            headerMask.Size = UDim2.new(1, 0, 0, 10)
+            ClientCtx.bindThemeProperties(headerMask, { BackgroundColor3 = "MainColor" })
+            headerMask.BackgroundTransparency = 0.1
+            headerMask.BorderSizePixel = 0
+            headerMask.Parent = header
+
+            local headerDiv = Instance.new("Frame")
+            headerDiv.Position = UDim2.new(0, 0, 1, -1)
+            headerDiv.Size = UDim2.new(1, 0, 0, 1)
+            ClientCtx.bindThemeProperties(headerDiv, { BackgroundColor3 = "OutlineColor" })
+            headerDiv.BackgroundTransparency = 0.35
+            headerDiv.BorderSizePixel = 0
+            headerDiv.ZIndex = 3
+            headerDiv.Parent = header
+
+            -- Header icon badge
+            local iconPill = Instance.new("Frame")
+            iconPill.Position = UDim2.fromOffset(10, 8)
+            iconPill.Size = UDim2.fromOffset(22, 22)
+            iconPill.BackgroundColor3 = COL_PILL_BG
+            iconPill.BorderSizePixel = 0
+            iconPill.ZIndex = 3
+            iconPill.Parent = header
+            Instance.new("UICorner", iconPill).CornerRadius = UDim.new(0, 6)
+            local iconStroke = Instance.new("UIStroke", iconPill)
+            iconStroke.Thickness = 1
+            iconStroke.Transparency = 0.55
+            ClientCtx.bindThemeProperties(iconStroke, { Color = "OutlineColor" })
+
+            local hdrIcon = Instance.new("ImageLabel")
+            hdrIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+            hdrIcon.Position = UDim2.fromScale(0.5, 0.5)
+            hdrIcon.Size = UDim2.fromOffset(13, 13)
+            hdrIcon.BackgroundTransparency = 1
+            hdrIcon.ZIndex = 4
+            ClientCtx.bindThemeProperties(hdrIcon, { ImageColor3 = "AccentColor" })
+            applyLucideIcon(hdrIcon, "crown")
+            hdrIcon.Parent = iconPill
 
             local title = Instance.new("TextLabel")
-            title.Position = UDim2.fromOffset(8, 0)
-            title.Size = UDim2.new(1, -110, 1, 0)
+            title.Position = UDim2.fromOffset(38, 0)
+            title.Size = UDim2.new(0, 96, 1, 0)
             title.BackgroundTransparency = 1
-            title.Font = Enum.Font.GothamBold
-            title.TextSize = 10
+            title.FontFace = FONT_SEMIBOLD
+            title.TextSize = 13
             ClientCtx.bindThemeProperties(title, { TextColor3 = "FontColor" })
             title.TextXAlignment = Enum.TextXAlignment.Left
-            title.Text = "LIVE BOSS TRACKER"
+            title.Text = "Boss Tracker"
+            title.ZIndex = 3
             title.Parent = header
 
-            btCountLbl = Instance.new("TextLabel")
-            btCountLbl.Position = UDim2.new(1, -104, 0, 0)
-            btCountLbl.Size = UDim2.fromOffset(74, 26)
-            btCountLbl.BackgroundTransparency = 1
-            btCountLbl.Font = Enum.Font.Code
-            btCountLbl.TextSize = 10
-            ClientCtx.bindThemeProperties(btCountLbl, { TextColor3 = "MutedFontColor" })
-            btCountLbl.TextXAlignment = Enum.TextXAlignment.Right
-            btCountLbl.Text = "0 LIVE"
-            btCountLbl.Parent = header
+            -- Right-side compact status badges + collapse button container
+            local rightTray = Instance.new("Frame")
+            rightTray.AnchorPoint = Vector2.new(1, 0.5)
+            rightTray.Position = UDim2.new(1, -8, 0.5, 0)
+            rightTray.Size = UDim2.fromOffset(132, 24)
+            rightTray.BackgroundTransparency = 1
+            rightTray.ZIndex = 3
+            rightTray.Parent = header
+            local rLayout = Instance.new("UIListLayout", rightTray)
+            rLayout.FillDirection = Enum.FillDirection.Horizontal
+            rLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+            rLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+            rLayout.SortOrder = Enum.SortOrder.LayoutOrder
+            rLayout.Padding = UDim.new(0, 5)
 
-            btCollapseBtn = Instance.new("TextButton")
-            btCollapseBtn.Position = UDim2.new(1, -24, 0, 3)
-            btCollapseBtn.Size = UDim2.fromOffset(20, 20)
-            btCollapseBtn.BackgroundTransparency = 1
-            btCollapseBtn.Font = Enum.Font.GothamBold
-            btCollapseBtn.TextSize = 13
-            ClientCtx.bindThemeProperties(btCollapseBtn, { TextColor3 = "FontColor" })
-            btCollapseBtn.Text = "-"
-            btCollapseBtn.Parent = header
-            regConn(btCollapseBtn.Activated:Connect(function()
+            local function makeCountPill(order, dotCol, bgCol, txtCol)
+                local pill = Instance.new("Frame")
+                pill.LayoutOrder = order
+                pill.Size = UDim2.fromOffset(48, 20)
+                pill.AutomaticSize = Enum.AutomaticSize.X
+                pill.BackgroundColor3 = bgCol
+                pill.BackgroundTransparency = 0.25
+                pill.BorderSizePixel = 0
+                pill.ZIndex = 4
+                pill.Parent = rightTray
+                Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+                local st = Instance.new("UIStroke", pill)
+                st.Color = dotCol
+                st.Thickness = 1
+                st.Transparency = 0.62
+                local pPad = Instance.new("UIPadding", pill)
+                pPad.PaddingLeft = UDim.new(0, 6)
+                pPad.PaddingRight = UDim.new(0, 7)
+                local pLay = Instance.new("UIListLayout", pill)
+                pLay.FillDirection = Enum.FillDirection.Horizontal
+                pLay.VerticalAlignment = Enum.VerticalAlignment.Center
+                pLay.Padding = UDim.new(0, 4)
+
+                local dot = Instance.new("Frame")
+                dot.Size = UDim2.fromOffset(5, 5)
+                dot.BackgroundColor3 = dotCol
+                dot.BorderSizePixel = 0
+                dot.ZIndex = 5
+                dot.Parent = pill
+                Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.fromOffset(0, 20)
+                lbl.AutomaticSize = Enum.AutomaticSize.X
+                lbl.BackgroundTransparency = 1
+                lbl.FontFace = FONT_SEMIBOLD
+                lbl.TextSize = 10
+                lbl.TextColor3 = txtCol
+                lbl.Text = "0"
+                lbl.ZIndex = 5
+                lbl.Parent = pill
+                return pill, lbl
+            end
+
+            btLiveBadge, btLiveBadgeTxt = makeCountPill(1, COL_EMERALD, COL_EMERALD_BG, Color3.fromRGB(167, 243, 208))
+            btCdBadge, btCdBadgeTxt = makeCountPill(2, COL_AMBER, COL_AMBER_BG, Color3.fromRGB(253, 230, 138))
+            btCdBadge.Visible = false
+
+            local collapseBtn = Instance.new("TextButton")
+            collapseBtn.LayoutOrder = 3
+            collapseBtn.Size = UDim2.fromOffset(22, 22)
+            collapseBtn.BackgroundColor3 = COL_PILL_BG
+            collapseBtn.BackgroundTransparency = 0.35
+            collapseBtn.BorderSizePixel = 0
+            collapseBtn.Text = ""
+            collapseBtn.AutoButtonColor = false
+            collapseBtn.ZIndex = 4
+            collapseBtn.Parent = rightTray
+            Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 6)
+
+            btCollapseIcon = Instance.new("ImageLabel")
+            btCollapseIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+            btCollapseIcon.Position = UDim2.fromScale(0.5, 0.5)
+            btCollapseIcon.Size = UDim2.fromOffset(12, 12)
+            btCollapseIcon.BackgroundTransparency = 1
+            btCollapseIcon.ImageColor3 = COL_DIM_TEXT
+            btCollapseIcon.ZIndex = 5
+            applyLucideIcon(btCollapseIcon, "chevron-up")
+            btCollapseIcon.Parent = collapseBtn
+
+            regConn(collapseBtn.MouseEnter:Connect(function()
+                collapseBtn.BackgroundTransparency = 0.05
+                btCollapseIcon.ImageColor3 = Color3.new(1, 1, 1)
+            end))
+            regConn(collapseBtn.MouseLeave:Connect(function()
+                collapseBtn.BackgroundTransparency = 0.35
+                btCollapseIcon.ImageColor3 = COL_DIM_TEXT
+            end))
+            regConn(collapseBtn.Activated:Connect(function()
                 btCollapsed = not btCollapsed
-                btCollapseBtn.Text = btCollapsed and "+" or "-"
-                frame.Size = btCollapsed and UDim2.fromOffset(252, 26) or UDim2.fromOffset(252, 276)
+                applyLucideIcon(btCollapseIcon, btCollapsed and "chevron-down" or "chevron-up")
+                if btTabBar then btTabBar.Visible = not btCollapsed end
                 if btList then btList.Visible = not btCollapsed end
+                if btCollapsed then
+                    frame.Size = UDim2.fromOffset(276, 38)
+                else
+                    btDirtyRender = true
+                end
             end))
 
+            -- Viewport-clamped drag handle on header
             do
                 local drag, ds, sp = false, nil, nil
                 regConn(header.InputBegan:Connect(function(inp)
@@ -23565,7 +23785,11 @@ end
                 regConn(UserInputService.InputChanged:Connect(function(inp)
                     if drag and inp.UserInputType == Enum.UserInputType.MouseMovement then
                         local d = inp.Position - ds
-                        frame.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+                        local cam = Workspace.CurrentCamera
+                        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+                        local nx = math.clamp(sp.X.Offset + d.X, 4, math.max(4, vp.X - frame.AbsoluteSize.X - 4))
+                        local ny = math.clamp(sp.Y.Offset + d.Y, 4, math.max(4, vp.Y - 42))
+                        frame.Position = UDim2.new(0, nx, 0, ny)
                     end
                 end))
                 regConn(UserInputService.InputEnded:Connect(function(inp)
@@ -23573,39 +23797,123 @@ end
                 end))
             end
 
+            -- Segmented Filter Bar (All / Active / Timers)
+            btTabBar = Instance.new("Frame")
+            btTabBar.Name = "FilterBar"
+            btTabBar.Position = UDim2.fromOffset(10, 44)
+            btTabBar.Size = UDim2.new(1, -20, 0, 24)
+            btTabBar.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+            btTabBar.BorderSizePixel = 0
+            btTabBar.Parent = frame
+            Instance.new("UICorner", btTabBar).CornerRadius = UDim.new(0, 7)
+            local tabStroke = Instance.new("UIStroke", btTabBar)
+            tabStroke.Thickness = 1
+            tabStroke.Transparency = 0.55
+            ClientCtx.bindThemeProperties(tabStroke, { Color = "OutlineColor" })
+            local tabPad = Instance.new("UIPadding", btTabBar)
+            tabPad.PaddingTop = UDim.new(0, 2)
+            tabPad.PaddingBottom = UDim.new(0, 2)
+            tabPad.PaddingLeft = UDim.new(0, 2)
+            tabPad.PaddingRight = UDim.new(0, 2)
+            local tabLayout = Instance.new("UIListLayout", btTabBar)
+            tabLayout.FillDirection = Enum.FillDirection.Horizontal
+            tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+            tabLayout.Padding = UDim.new(0, 2)
+
+            table.clear(btFilterButtons)
+            for idxTab, def in ipairs({
+                { key = "All",    label = "All" },
+                { key = "Live",   label = "Active" },
+                { key = "Timers", label = "Timers" },
+            }) do
+                local btn = Instance.new("TextButton")
+                btn.LayoutOrder = idxTab
+                btn.Size = UDim2.new(1 / 3, -1, 1, 0)
+                btn.BackgroundColor3 = COL_PILL_BG
+                btn.BackgroundTransparency = 1
+                btn.BorderSizePixel = 0
+                btn.AutoButtonColor = false
+                btn.FontFace = FONT_SEMIBOLD
+                btn.TextSize = 11
+                btn.TextColor3 = COL_DIM_TEXT
+                btn.Text = def.label
+                btn.Parent = btTabBar
+                Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+                local bSt = Instance.new("UIStroke", btn)
+                bSt.Thickness = 1
+                bSt.Transparency = 1
+                ClientCtx.bindThemeProperties(bSt, { Color = "OutlineColor" })
+                table.insert(btFilterButtons, { key = def.key, btn = btn, stroke = bSt })
+                regConn(btn.Activated:Connect(function()
+                    if btActiveFilter ~= def.key then
+                        btActiveFilter = def.key
+                        btDirtyRender = true
+                        paintFilterTabs()
+                    end
+                end))
+            end
+            paintFilterTabs()
+
+            -- Scrollable content list (auto-sized container height fitted dynamically)
             btList = Instance.new("ScrollingFrame")
-            btList.Position = UDim2.fromOffset(6, 30)
-            btList.Size = UDim2.new(1, -12, 1, -36)
-            ClientCtx.bindThemeProperties(btList, { BackgroundColor3 = "BackgroundColor" })
-            btList.BackgroundTransparency = 0.25
+            btList.Name = "BossList"
+            btList.Position = UDim2.fromOffset(10, 74)
+            btList.Size = UDim2.new(1, -20, 1, -82)
+            btList.BackgroundTransparency = 1
             btList.BorderSizePixel = 0
-            btList.ScrollBarThickness = 4
+            btList.ScrollBarThickness = 3
+            btList.ScrollBarImageColor3 = Color3.fromRGB(90, 96, 112)
+            btList.ScrollBarImageTransparency = 0.35
             btList.CanvasSize = UDim2.new()
             btList.AutomaticCanvasSize = Enum.AutomaticSize.Y
             btList.ScrollingDirection = Enum.ScrollingDirection.Y
             btList.Parent = frame
-            Instance.new("UICorner", btList).CornerRadius = UDim.new(0, 6)
-
-            local pad = Instance.new("UIPadding", btList)
-            pad.PaddingTop = UDim.new(0, 5)
-            pad.PaddingBottom = UDim.new(0, 5)
-            pad.PaddingLeft = UDim.new(0, 6)
-            pad.PaddingRight = UDim.new(0, 6)
 
             local layout = Instance.new("UIListLayout", btList)
             layout.SortOrder = Enum.SortOrder.LayoutOrder
-            layout.Padding = UDim.new(0, 4)
+            layout.Padding = UDim.new(0, 6)
 
-            btEmptyLbl = Instance.new("TextLabel")
-            btEmptyLbl.Size = UDim2.new(1, 0, 0, 46)
-            btEmptyLbl.BackgroundTransparency = 1
-            btEmptyLbl.Font = Enum.Font.Gotham
-            btEmptyLbl.TextSize = 11
-            btEmptyLbl.TextWrapped = true
-            ClientCtx.bindThemeProperties(btEmptyLbl, { TextColor3 = "MutedFontColor" })
-            btEmptyLbl.Text = "No active bosses or timers yet.\nWorld boss spawns & countdowns appear live here."
-            btEmptyLbl.LayoutOrder = 999
-            btEmptyLbl.Parent = btList
+            local listPad = Instance.new("UIPadding", btList)
+            listPad.PaddingTop = UDim.new(0, 1)
+            listPad.PaddingBottom = UDim.new(0, 2)
+            listPad.PaddingLeft = UDim.new(0, 1)
+            listPad.PaddingRight = UDim.new(0, 2)
+
+            -- Clean minimal empty state card
+            btEmptyFrame = Instance.new("Frame")
+            btEmptyFrame.Name = "EmptyState"
+            btEmptyFrame.Size = UDim2.new(1, 0, 0, 48)
+            btEmptyFrame.BackgroundColor3 = COL_CARD_DARK
+            btEmptyFrame.BackgroundTransparency = 0.25
+            btEmptyFrame.BorderSizePixel = 0
+            btEmptyFrame.LayoutOrder = 999
+            btEmptyFrame.Parent = btList
+            Instance.new("UICorner", btEmptyFrame).CornerRadius = UDim.new(0, 8)
+            local eStroke = Instance.new("UIStroke", btEmptyFrame)
+            eStroke.Thickness = 1
+            eStroke.Transparency = 0.55
+            ClientCtx.bindThemeProperties(eStroke, { Color = "OutlineColor" })
+
+            local emptyIcon = Instance.new("ImageLabel")
+            emptyIcon.Position = UDim2.fromOffset(12, 16)
+            emptyIcon.Size = UDim2.fromOffset(15, 15)
+            emptyIcon.BackgroundTransparency = 1
+            emptyIcon.ImageColor3 = COL_DIM_TEXT
+            applyLucideIcon(emptyIcon, "compass")
+            emptyIcon.Parent = btEmptyFrame
+
+            local emptyLbl = Instance.new("TextLabel")
+            emptyLbl.Name = "EmptyText"
+            emptyLbl.Position = UDim2.fromOffset(34, 6)
+            emptyLbl.Size = UDim2.new(1, -44, 1, -12)
+            emptyLbl.BackgroundTransparency = 1
+            emptyLbl.FontFace = FONT_MEDIUM
+            emptyLbl.TextSize = 11
+            emptyLbl.TextWrapped = true
+            emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
+            emptyLbl.TextColor3 = COL_DIM_TEXT
+            emptyLbl.Text = "Scanning world bosses & server timers..."
+            emptyLbl.Parent = btEmptyFrame
 
             btFrame = frame
             btGui = sg
@@ -23615,45 +23923,174 @@ end
         local function getTrackerRow(idx)
             local row = btRowPool[idx]
             if row and row.frame and row.frame.Parent then return row end
-            local f = Instance.new("Frame")
-            f.Size = UDim2.new(1, 0, 0, 34)
-            ClientCtx.bindThemeProperties(f, { BackgroundColor3 = "SurfaceColor" })
-            f.BackgroundTransparency = 0.2
-            f.BorderSizePixel = 0
-            f.LayoutOrder = idx
-            f.Parent = btList
-            Instance.new("UICorner", f).CornerRadius = UDim.new(0, 5)
 
-            local dot = Instance.new("Frame")
-            dot.Position = UDim2.fromOffset(7, 13)
-            dot.Size = UDim2.fromOffset(8, 8)
-            dot.BorderSizePixel = 0
-            dot.Parent = f
-            Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+            local card = Instance.new("Frame")
+            card.Name = "Row_" .. tostring(idx)
+            card.Size = UDim2.new(1, 0, 0, 52)
+            card.BackgroundColor3 = COL_CARD_DARK
+            card.BackgroundTransparency = 0.08
+            card.BorderSizePixel = 0
+            card.LayoutOrder = idx
+            card.ClipsDescendants = true
+            card.Parent = btList
+            Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
 
+            local cStroke = Instance.new("UIStroke", card)
+            cStroke.Thickness = 1
+            cStroke.Transparency = 0.45
+            ClientCtx.bindThemeProperties(cStroke, { Color = "OutlineColor" })
+
+            -- Left 3px vertical status accent bar
+            local accentBar = Instance.new("Frame")
+            accentBar.Position = UDim2.fromOffset(0, 7)
+            accentBar.Size = UDim2.new(0, 3, 1, -14)
+            accentBar.BackgroundColor3 = COL_EMERALD
+            accentBar.BorderSizePixel = 0
+            accentBar.Parent = card
+            Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
+
+            -- Top line: Boss Name + Level micro-tag (left) and Distance/Timer pill + Go button (right)
             local nameLbl = Instance.new("TextLabel")
-            nameLbl.Position = UDim2.fromOffset(20, 2)
-            nameLbl.Size = UDim2.new(1, -26, 0, 16)
+            nameLbl.Position = UDim2.fromOffset(11, 7)
+            nameLbl.Size = UDim2.new(1, -104, 0, 16)
             nameLbl.BackgroundTransparency = 1
-            nameLbl.Font = Enum.Font.GothamSemibold
-            nameLbl.TextSize = 11
+            nameLbl.FontFace = FONT_SEMIBOLD
+            nameLbl.TextSize = 12
             nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
             ClientCtx.bindThemeProperties(nameLbl, { TextColor3 = "FontColor" })
             nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-            nameLbl.Parent = f
+            nameLbl.Parent = card
 
-            local subLbl = Instance.new("TextLabel")
-            subLbl.Position = UDim2.fromOffset(20, 17)
-            subLbl.Size = UDim2.new(1, -26, 0, 14)
-            subLbl.BackgroundTransparency = 1
-            subLbl.Font = Enum.Font.Code
-            subLbl.TextSize = 10
-            subLbl.TextTruncate = Enum.TextTruncate.AtEnd
-            ClientCtx.bindThemeProperties(subLbl, { TextColor3 = "MutedFontColor" })
-            subLbl.TextXAlignment = Enum.TextXAlignment.Left
-            subLbl.Parent = f
+            local rightPill = Instance.new("Frame")
+            rightPill.AnchorPoint = Vector2.new(1, 0)
+            rightPill.Position = UDim2.new(1, -8, 0, 6)
+            rightPill.Size = UDim2.fromOffset(0, 18)
+            rightPill.AutomaticSize = Enum.AutomaticSize.X
+            rightPill.BackgroundColor3 = COL_PILL_BG
+            rightPill.BackgroundTransparency = 0.12
+            rightPill.BorderSizePixel = 0
+            rightPill.Parent = card
+            Instance.new("UICorner", rightPill).CornerRadius = UDim.new(1, 0)
+            local rpStroke = Instance.new("UIStroke", rightPill)
+            rpStroke.Thickness = 1
+            rpStroke.Transparency = 0.55
+            rpStroke.Color = COL_SLATE
+            local rpPad = Instance.new("UIPadding", rightPill)
+            rpPad.PaddingLeft = UDim.new(0, 6)
+            rpPad.PaddingRight = UDim.new(0, 7)
+            local rpLay = Instance.new("UIListLayout", rightPill)
+            rpLay.FillDirection = Enum.FillDirection.Horizontal
+            rpLay.VerticalAlignment = Enum.VerticalAlignment.Center
+            rpLay.Padding = UDim.new(0, 3)
 
-            row = { frame = f, dot = dot, name = nameLbl, sub = subLbl }
+            local rpIcon = Instance.new("ImageLabel")
+            rpIcon.Size = UDim2.fromOffset(10, 10)
+            rpIcon.BackgroundTransparency = 1
+            rpIcon.ImageColor3 = COL_EMERALD
+            applyLucideIcon(rpIcon, "navigation")
+            rpIcon.Parent = rightPill
+
+            local rpTxt = Instance.new("TextLabel")
+            rpTxt.Size = UDim2.fromOffset(0, 18)
+            rpTxt.AutomaticSize = Enum.AutomaticSize.X
+            rpTxt.BackgroundTransparency = 1
+            rpTxt.FontFace = FONT_SEMIBOLD
+            rpTxt.TextSize = 10
+            rpTxt.TextColor3 = Color3.fromRGB(226, 232, 240)
+            rpTxt.Text = ""
+            rpTxt.Parent = rightPill
+
+            -- Subtle Go glide button (only visible on active bosses with a known world position)
+            local goBtn = Instance.new("TextButton")
+            goBtn.AnchorPoint = Vector2.new(1, 1)
+            goBtn.Position = UDim2.new(1, -8, 1, -6)
+            goBtn.Size = UDim2.fromOffset(34, 17)
+            goBtn.BackgroundColor3 = COL_EMERALD_BG
+            goBtn.BackgroundTransparency = 0.2
+            goBtn.BorderSizePixel = 0
+            goBtn.AutoButtonColor = false
+            goBtn.FontFace = FONT_BOLD
+            goBtn.TextSize = 9
+            goBtn.TextColor3 = Color3.fromRGB(167, 243, 208)
+            goBtn.Text = "GO"
+            goBtn.Visible = false
+            goBtn.Parent = card
+            Instance.new("UICorner", goBtn).CornerRadius = UDim.new(0, 5)
+            local goStroke = Instance.new("UIStroke", goBtn)
+            goStroke.Color = COL_EMERALD
+            goStroke.Thickness = 1
+            goStroke.Transparency = 0.55
+
+            -- Meta line (Zone · Level · Timer / Status)
+            local metaLbl = Instance.new("TextLabel")
+            metaLbl.Position = UDim2.fromOffset(11, 24)
+            metaLbl.Size = UDim2.new(1, -56, 0, 14)
+            metaLbl.BackgroundTransparency = 1
+            metaLbl.FontFace = FONT_MEDIUM
+            metaLbl.TextSize = 10
+            metaLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            metaLbl.TextColor3 = COL_DIM_TEXT
+            metaLbl.TextXAlignment = Enum.TextXAlignment.Left
+            metaLbl.Parent = card
+
+            -- Sleek 4px HP bar track (shown for Active bosses)
+            local hpTrack = Instance.new("Frame")
+            hpTrack.Position = UDim2.fromOffset(11, 42)
+            hpTrack.Size = UDim2.new(1, -56, 0, 4)
+            hpTrack.BackgroundColor3 = COL_TRACK_BG
+            hpTrack.BorderSizePixel = 0
+            hpTrack.Visible = false
+            hpTrack.Parent = card
+            Instance.new("UICorner", hpTrack).CornerRadius = UDim.new(1, 0)
+
+            local hpFill = Instance.new("Frame")
+            hpFill.Size = UDim2.fromScale(1, 1)
+            hpFill.BackgroundColor3 = COL_EMERALD
+            hpFill.BorderSizePixel = 0
+            hpFill.Parent = hpTrack
+            Instance.new("UICorner", hpFill).CornerRadius = UDim.new(1, 0)
+
+            row = {
+                frame     = card,
+                stroke    = cStroke,
+                accentBar = accentBar,
+                name      = nameLbl,
+                meta      = metaLbl,
+                pill      = rightPill,
+                pillStroke= rpStroke,
+                pillIcon  = rpIcon,
+                pillTxt   = rpTxt,
+                hpTrack   = hpTrack,
+                hpFill    = hpFill,
+                goBtn     = goBtn,
+                targetPos = nil,
+                targetNm  = nil,
+            }
+
+            regConn(card.MouseEnter:Connect(function()
+                card.BackgroundColor3 = COL_CARD_HOVER
+                cStroke.Transparency = 0.18
+            end))
+            regConn(card.MouseLeave:Connect(function()
+                card.BackgroundColor3 = COL_CARD_DARK
+                cStroke.Transparency = 0.45
+            end))
+            regConn(goBtn.MouseEnter:Connect(function()
+                goBtn.BackgroundTransparency = 0.0
+            end))
+            regConn(goBtn.MouseLeave:Connect(function()
+                goBtn.BackgroundTransparency = 0.2
+            end))
+            regConn(goBtn.Activated:Connect(function()
+                local tp = row.targetPos
+                if typeof(tp) == "Vector3" and type(ClientCtx.moveToCFrame) == "function" then
+                    notify("Boss Tracker", "Gliding to " .. tostring(row.targetNm or "Boss") .. "...", 2.5)
+                    task.spawn(function()
+                        pcall(ClientCtx.moveToCFrame, CFrame.new(tp.X, tp.Y + 4, tp.Z), false)
+                    end)
+                end
+            end))
+
             btRowPool[idx] = row
             return row
         end
@@ -23662,10 +24099,6 @@ end
             if btGui then pcall(function() btGui:Destroy() end) end
             btGui = nil
         end)
-
-        local COL_ACTIVE = Color3.fromRGB(74, 222, 128)
-        local COL_CD     = Color3.fromRGB(251, 191, 36)
-        local COL_SLAIN  = Color3.fromRGB(148, 163, 184)
 
         spawnLoop("BossTrackerLoop", function()
             if not isAliveEpoch() then return end
@@ -23681,8 +24114,9 @@ end
                 if m:GetAttribute("AddonBossDead") == true or m:GetAttribute("Disguised") == true then return end
                 if not isMobAlive(m) then return end
                 seenModels[m] = true
-                local dispName = tostring(m:GetAttribute("AddonBossName") or getMobDisplayName(m) or m.Name)
-                local nk = normBossKey(dispName)
+                local rawName = tostring(m:GetAttribute("AddonBossName") or getMobDisplayName(m) or m.Name)
+                local cleanName, lvl, zone = parseBossDisplay(rawName, m)
+                local nk = normBossKey(cleanName)
                 local hp, maxHp = 0, 0
                 if type(ClientCtx.getMobHP) == "function" then
                     hp, maxHp = ClientCtx.getMobHP(m)
@@ -23690,7 +24124,15 @@ end
                 local hpPct = (maxHp and maxHp > 0) and math.clamp(math.floor((hp / maxHp) * 100 + 0.5), 0, 100) or 100
                 local p = getModelPos(m)
                 local dist = (p and myPos) and math.floor((p - myPos).Magnitude + 0.5) or nil
-                BT.liveModels[m] = { name = dispName, norm = nk, hpPct = hpPct, pos = p, dist = dist }
+                BT.liveModels[m] = {
+                    name  = cleanName,
+                    level = lvl,
+                    zone  = zone,
+                    norm  = nk,
+                    hpPct = hpPct,
+                    pos   = p,
+                    dist  = dist,
+                }
                 BT.observedSlain[nk] = nil
                 activeByNorm[nk] = BT.liveModels[m]
             end
@@ -23709,7 +24151,12 @@ end
                 if not seenModels[m] then
                     BT.liveModels[m] = nil
                     if info and info.norm and not activeByNorm[info.norm] then
-                        BT.observedSlain[info.norm] = { name = info.name, slainAt = srvNow }
+                        BT.observedSlain[info.norm] = {
+                            name    = info.name,
+                            level   = info.level,
+                            zone    = info.zone,
+                            slainAt = srvNow,
+                        }
                     end
                 end
             end
@@ -23723,10 +24170,6 @@ end
             pcall(syncFromNativeBossEventsGui)
             local sg = ensureBossTrackerHud()
             sg.Enabled = true
-            if btCollapsed then
-                task.wait(1.0)
-                return
-            end
 
             -- Build merged sorted list: Active first, then Server Cooldown/Upcoming, then Observed Slain
             local entries = {}
@@ -23734,7 +24177,8 @@ end
             local activeCnt, cdCnt = 0, 0
 
             for _, rec in pairs(BT.events) do
-                local nk = normBossKey(rec.boss)
+                local cleanEvName, evLvl, evZone = parseBossDisplay(rec.boss, rec.model)
+                local nk = normBossKey(cleanEvName)
                 local liveInfo = activeByNorm[nk]
                 if not liveInfo and rec.model and rec.model.Parent and isMobAlive(rec.model) then
                     local p = getModelPos(rec.model)
@@ -23743,33 +24187,53 @@ end
                         hp, maxHp = ClientCtx.getMobHP(rec.model)
                     end
                     local pct = (maxHp and maxHp > 0) and math.clamp(math.floor((hp / maxHp) * 100 + 0.5), 0, 100) or 100
-                    liveInfo = { name = rec.boss, norm = nk, hpPct = pct, pos = p, dist = (p and myPos) and math.floor((p - myPos).Magnitude + 0.5) or nil }
+                    liveInfo = {
+                        name = cleanEvName, level = evLvl, zone = evZone, norm = nk,
+                        hpPct = pct, pos = p,
+                        dist = (p and myPos) and math.floor((p - myPos).Magnitude + 0.5) or nil,
+                    }
                 end
                 local subTxt, isAliveByTimer = formatBossEventSubtext(rec.st, srvNow, rec.fallbackTimerText)
                 local isAlive = (liveInfo ~= nil) or ((rec.kind == "spawn" or rec.kind == "alive") and (rec.st == nil or isAliveByTimer))
                 if isAlive then
                     activeCnt = activeCnt + 1
-                    local detailParts = {}
-                    if liveInfo then
-                        table.insert(detailParts, ("%d%% HP"):format(liveInfo.hpPct))
-                        if liveInfo.dist then table.insert(detailParts, ("%dm"):format(liveInfo.dist)) end
-                    elseif typeof(rec.pos) == "Vector3" and myPos then
-                        table.insert(detailParts, ("%dm"):format(math.floor((rec.pos - myPos).Magnitude + 0.5)))
-                    end
-                    if subTxt and subTxt ~= "Active" then table.insert(detailParts, subTxt) end
+                    local bossPos = (liveInfo and liveInfo.pos) or (typeof(rec.pos) == "Vector3" and rec.pos) or nil
+                    local distVal = (liveInfo and liveInfo.dist) or (bossPos and myPos and math.floor((bossPos - myPos).Magnitude + 0.5)) or nil
+                    local hpPct = (liveInfo and liveInfo.hpPct) or 100
+                    local zTxt = (liveInfo and liveInfo.zone) or evZone
+                    local lvTxt = (liveInfo and liveInfo.level) or evLvl
+                    local metaParts = {}
+                    if lvTxt then table.insert(metaParts, "Lv." .. lvTxt) end
+                    if zTxt then table.insert(metaParts, zTxt) end
+                    table.insert(metaParts, tostring(hpPct) .. "% HP")
+                    if subTxt and subTxt ~= "Active" then table.insert(metaParts, subTxt) end
                     table.insert(entries, {
-                        order = 1,
-                        title = (liveInfo and liveInfo.name) or rec.boss,
-                        sub   = (#detailParts > 0) and table.concat(detailParts, " · ") or "ACTIVE",
-                        color = COL_ACTIVE,
+                        kind     = "live",
+                        order    = 1,
+                        title    = (liveInfo and liveInfo.name) or cleanEvName,
+                        meta     = table.concat(metaParts, " · "),
+                        pillText = distVal and (tostring(distVal) .. "m") or "LIVE",
+                        pillIcon = distVal and "navigation" or "flame",
+                        hpPct    = hpPct,
+                        pos      = bossPos,
                     })
                 else
                     cdCnt = cdCnt + 1
+                    local rem = (type(rec.st) == "table" and type(rec.st.backAt) == "number") and (rec.st.backAt - srvNow) or nil
+                    local pillTxt = (rem and rem > 0) and fmtClock(rem) or ((type(rec.st) == "table" and rec.st.rule == "idle") and "READY" or "CD")
+                    local metaParts = {}
+                    if evLvl then table.insert(metaParts, "Lv." .. evLvl) end
+                    if evZone then table.insert(metaParts, evZone) end
+                    table.insert(metaParts, subTxt or "On cooldown")
                     table.insert(entries, {
-                        order = 2,
-                        title = rec.boss,
-                        sub   = subTxt or "Cooldown",
-                        color = COL_CD,
+                        kind     = "timer",
+                        order    = 2,
+                        title    = cleanEvName,
+                        meta     = table.concat(metaParts, " · "),
+                        pillText = pillTxt,
+                        pillIcon = "clock",
+                        hpPct    = nil,
+                        pos      = nil,
                     })
                 end
                 if nk ~= "" then coveredNorm[nk] = true end
@@ -23779,13 +24243,19 @@ end
                 if not coveredNorm[nk] then
                     coveredNorm[nk] = true
                     activeCnt = activeCnt + 1
-                    local sub = info.dist and ("ACTIVE · %d%% HP · %dm"):format(info.hpPct, info.dist)
-                        or ("ACTIVE · %d%% HP"):format(info.hpPct)
+                    local metaParts = {}
+                    if info.level then table.insert(metaParts, "Lv." .. info.level) end
+                    if info.zone then table.insert(metaParts, info.zone) end
+                    table.insert(metaParts, tostring(info.hpPct) .. "% HP")
                     table.insert(entries, {
-                        order = 1,
-                        title = info.name,
-                        sub   = sub,
-                        color = COL_ACTIVE,
+                        kind     = "live",
+                        order    = 1,
+                        title    = info.name,
+                        meta     = table.concat(metaParts, " · "),
+                        pillText = info.dist and (tostring(info.dist) .. "m") or "LIVE",
+                        pillIcon = info.dist and "navigation" or "flame",
+                        hpPct    = info.hpPct,
+                        pos      = info.pos,
                     })
                 end
             end
@@ -23793,11 +24263,19 @@ end
             for nk, sl in pairs(BT.observedSlain) do
                 if not coveredNorm[nk] and sl.slainAt and (srvNow - sl.slainAt) <= 7200 then
                     cdCnt = cdCnt + 1
+                    local metaParts = {}
+                    if sl.level then table.insert(metaParts, "Lv." .. sl.level) end
+                    if sl.zone then table.insert(metaParts, sl.zone) end
+                    table.insert(metaParts, "Defeated " .. fmtAgo(srvNow - sl.slainAt))
                     table.insert(entries, {
-                        order = 3,
-                        title = sl.name,
-                        sub   = "Slain · " .. fmtAgo(srvNow - sl.slainAt) .. " (no server timer)",
-                        color = COL_SLAIN,
+                        kind     = "slain",
+                        order    = 3,
+                        title    = sl.name,
+                        meta     = table.concat(metaParts, " · "),
+                        pillText = fmtAgo(srvNow - sl.slainAt),
+                        pillIcon = "skull",
+                        hpPct    = nil,
+                        pos      = nil,
                     })
                 end
             end
@@ -23809,22 +24287,99 @@ end
 
             BT.activeCount = activeCnt
             BT.cooldownCount = cdCnt
-            if btCountLbl then
-                btCountLbl.Text = ("%d LIVE · %d CD"):format(activeCnt, cdCnt)
+            if btLiveBadgeTxt then
+                btLiveBadgeTxt.Text = tostring(activeCnt) .. " Live"
             end
-            if btEmptyLbl then
-                btEmptyLbl.Visible = (#entries == 0)
+            if btCdBadge and btCdBadgeTxt then
+                btCdBadge.Visible = (cdCnt > 0)
+                btCdBadgeTxt.Text = tostring(cdCnt) .. " CD"
             end
 
-            local maxRows = math.min(#entries, 24)
+            if btCollapsed then
+                task.wait(0.8)
+                return
+            end
+
+            -- Filter by selected tab
+            local visibleEntries = {}
+            for _, e in ipairs(entries) do
+                if btActiveFilter == "All"
+                    or (btActiveFilter == "Live" and e.kind == "live")
+                    or (btActiveFilter == "Timers" and e.kind ~= "live") then
+                    table.insert(visibleEntries, e)
+                end
+            end
+
+            if btEmptyFrame then
+                btEmptyFrame.Visible = (#visibleEntries == 0)
+                local emptyTxt = btEmptyFrame:FindFirstChild("EmptyText")
+                if emptyTxt and emptyTxt:IsA("TextLabel") then
+                    if btActiveFilter == "Live" then
+                        emptyTxt.Text = "No active bosses detected right now."
+                    elseif btActiveFilter == "Timers" then
+                        emptyTxt.Text = "No boss respawn timers recorded yet."
+                    else
+                        emptyTxt.Text = "No active bosses or timers yet. Spawns appear live."
+                    end
+                end
+            end
+
+            local maxRows = math.min(#visibleEntries, 24)
+            local contentHeight = 0
             for i = 1, maxRows do
-                local e = entries[i]
+                local e = visibleEntries[i]
                 local row = getTrackerRow(i)
+                local isLive = (e.kind == "live")
+                local isTimer = (e.kind == "timer")
+                local rowH = isLive and 52 or 44
+
                 row.frame.LayoutOrder = i
-                row.dot.BackgroundColor3 = e.color
+                row.frame.Size = UDim2.new(1, 0, 0, rowH)
                 row.name.Text = tostring(e.title or "Boss")
-                row.sub.Text = tostring(e.sub or "")
+                row.meta.Text = tostring(e.meta or "")
+                row.pillTxt.Text = tostring(e.pillText or "")
+                applyLucideIcon(row.pillIcon, e.pillIcon or "clock")
+
+                if isLive then
+                    local pct = tonumber(e.hpPct) or 100
+                    local hpCol = (pct > 60) and COL_EMERALD or ((pct > 25) and COL_AMBER or COL_CRIMSON)
+                    row.accentBar.BackgroundColor3 = COL_EMERALD
+                    row.pill.BackgroundColor3 = COL_EMERALD_BG
+                    row.pillStroke.Color = COL_EMERALD
+                    row.pillIcon.ImageColor3 = COL_EMERALD
+                    row.pillTxt.TextColor3 = Color3.fromRGB(167, 243, 208)
+                    row.hpTrack.Visible = true
+                    row.hpFill.Size = UDim2.fromScale(math.clamp(pct / 100, 0.02, 1), 1)
+                    row.hpFill.BackgroundColor3 = hpCol
+                    row.targetPos = e.pos
+                    row.targetNm = e.title
+                    row.goBtn.Visible = (typeof(e.pos) == "Vector3")
+                    row.meta.Size = UDim2.new(1, row.goBtn.Visible and -56 or -20, 0, 14)
+                    row.hpTrack.Size = UDim2.new(1, row.goBtn.Visible and -56 or -20, 0, 4)
+                elseif isTimer then
+                    row.accentBar.BackgroundColor3 = COL_AMBER
+                    row.pill.BackgroundColor3 = COL_AMBER_BG
+                    row.pillStroke.Color = COL_AMBER
+                    row.pillIcon.ImageColor3 = COL_AMBER
+                    row.pillTxt.TextColor3 = Color3.fromRGB(253, 230, 138)
+                    row.hpTrack.Visible = false
+                    row.goBtn.Visible = false
+                    row.targetPos = nil
+                    row.meta.Size = UDim2.new(1, -20, 0, 14)
+                else
+                    row.accentBar.BackgroundColor3 = COL_SLATE
+                    row.pill.BackgroundColor3 = COL_PILL_BG
+                    row.pillStroke.Color = COL_SLATE
+                    row.pillIcon.ImageColor3 = COL_SLATE
+                    row.pillTxt.TextColor3 = Color3.fromRGB(203, 213, 225)
+                    row.hpTrack.Visible = false
+                    row.goBtn.Visible = false
+                    row.targetPos = nil
+                    row.meta.Size = UDim2.new(1, -20, 0, 14)
+                end
+
                 row.frame.Visible = true
+                contentHeight = contentHeight + rowH + (i > 1 and 6 or 0)
             end
             for i = maxRows + 1, #btRowPool do
                 if btRowPool[i] and btRowPool[i].frame then
@@ -23832,7 +24387,22 @@ end
                 end
             end
 
-            task.wait(1.0)
+            -- Smooth dynamic card height clamped cleanly inside current viewport height
+            if btFrame then
+                local cam = Workspace.CurrentCamera
+                local vpY = (cam and cam.ViewportSize and cam.ViewportSize.Y > 200) and cam.ViewportSize.Y or 720
+                local maxCardH = math.clamp(vpY - btFrame.AbsolutePosition.Y - 16, 136, 272)
+                local maxBodyH = math.max(52, maxCardH - 84)
+                local bodyH = (maxRows == 0) and 52 or math.clamp(contentHeight + 4, 52, maxBodyH)
+                local targetH = 84 + bodyH
+                btFrame.Size = UDim2.fromOffset(276, targetH)
+            end
+
+            btDirtyRender = false
+            local waitUntil = os.clock() + 0.9
+            while os.clock() < waitUntil and not btDirtyRender and isAliveEpoch() do
+                task.wait(0.15)
+            end
         end)
     end
 
