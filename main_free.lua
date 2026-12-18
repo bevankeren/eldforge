@@ -272,7 +272,7 @@ do
 end
 
 local ClientCtx = {
-    Version       = "4.0",
+    Version       = "4.1",
     Edition       = "Free", -- "Premium" (main.lua) | "Free" (main_free.lua)
     AllowInstaKill = false,
     Epoch         = EPOCH,
@@ -389,7 +389,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "4.0",
+    version = "4.1",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -417,6 +417,11 @@ local S = {
         skillPrio4     = "Auto",
         autoWeaponArt  = true,
         autoRaceSkill  = true,
+        autoRaceForm   = false,
+        raceFormMode   = "Half Form (V2)", -- Half Form (V2) | Smart (V3 + V2) | Full Form (V3)
+        raceFormCombatOnly = true,
+        raceFormStopAtM5 = false,
+        autoFullFormUlt = true,
         autoSpirit     = true,
         autoEquip      = true,
         instaKill      = false,
@@ -688,6 +693,7 @@ function ClientCtx.enforceFreeEditionLimits()
     -- Combat / Farm: allow core Auto Farm Mob & Auto Parry; lock InstaKill, Bosses Only, Festive Xmas, Boss Route & Boss Auto Hop
     S.farm.instaKill = false
     S.farm.instaKillVis = false
+    S.farm.autoRaceForm = false
     S.farm.bossRoute = false
     S.farm.bossAutoHop = false
     S.farm.bossAutoHopEmpty = false
@@ -5400,6 +5406,11 @@ do (function()
             end
         end
 
+        -- 5B. Auto Race Form (Awakening V2 Half Form mastery leveling & optional V3 Full Form/Ult)
+        if S.farm.autoRaceForm and type(ClientCtx.stepAutoRaceForm) == "function" then
+            ClientCtx.stepAutoRaceForm(target, aimCF.Position)
+        end
+
         -- 6. Forge Spirit Companion Rotation (exact wire format: m1 + tier-unlocked ready Move1/2/3/EX)
         if S.farm.autoSpirit and LocalPlayer and type(LocalPlayer.GetAttribute) == "function"
             and LocalPlayer:GetAttribute("FS_Summoned") == true then
@@ -6814,6 +6825,291 @@ do (function()
             end
         end
         return true
+    end
+
+    -- ========================================================================
+    -- AUTO RACE FORM CONTROLLER (HALF FORM V2 MASTERY + OPTIONAL FULL FORM V3)
+    -- Verified against PlaceVersion 9046 HalfFormK1512hf / FullFormV3K1612v3
+    -- ========================================================================
+    do
+        local hfDataCached = nil
+        local v3DataCached = nil
+        local lastToggleAt = -10
+        local lastEvolveAt = -10
+        local lastUltAt = -10
+        local lastUnawakenedWarn = false
+
+        local DEFAULT_MASTERY_XP = { 0, 5, 15, 30, 50 }
+
+        local function loadRaceFormModules()
+            if hfDataCached == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+                local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+                local hfMod = rs and rs:FindFirstChild("HalfFormDataK1512hf")
+                if hfMod then
+                    local ok, mod = pcall(require, hfMod)
+                    hfDataCached = (ok and type(mod) == "table") and mod or false
+                else
+                    hfDataCached = false
+                end
+            end
+            if v3DataCached == nil and ReplicatedStorage and type(ReplicatedStorage.FindFirstChild) == "function" then
+                local rs = ReplicatedStorage:FindFirstChild("RojoShared")
+                local v3Mod = rs and rs:FindFirstChild("FullFormV3DataK1612v3")
+                if v3Mod then
+                    local ok, mod = pcall(require, v3Mod)
+                    v3DataCached = (ok and type(mod) == "table") and mod or false
+                else
+                    v3DataCached = false
+                end
+            end
+            return (hfDataCached or nil), (v3DataCached or nil)
+        end
+
+        local function fmtSecs(sec)
+            sec = math.max(0, math.ceil(tonumber(sec) or 0))
+            if sec >= 60 then
+                return ("%d:%02d"):format(math.floor(sec / 60), sec % 60)
+            end
+            return tostring(sec) .. "s"
+        end
+
+        local function getRaceFormStatus()
+            local hfData, v3Data = loadRaceFormModules()
+            local hfAttr = (hfData and type(hfData.Attr) == "table") and hfData.Attr or {}
+            local v3Attr = (v3Data and type(v3Data.Attr) == "table") and v3Data.Attr or {}
+
+            local attrAwakened = hfAttr.Awakened or "HalfFormAwakenedK1512hf"
+            local attrBlood    = hfAttr.Blood    or "HFBloodK1512hf"
+            local attrReadyAt  = hfAttr.ReadyAt  or "HFReadyAtK1512hf"
+            local attrMastery  = hfAttr.Mastery  or "HFMasteryK1512hf"
+            local attrXP       = hfAttr.MasteryXP or "HFMasteryXPK1512hf"
+            local attrHalfForm = hfAttr.Form     or "HalfFormK1512hf"
+            local attrUntil    = hfAttr.Until    or "HFUntilK1512hf"
+            local attrV3Charge = v3Attr.Charge   or "FFV3ChargeK1612v3"
+            local attrUltUsed  = v3Attr.UltUsed  or "FFV3UltUsedK1612v3"
+            local attrFullForm = "FullFormK1512ff"
+            local attrV3Unlock = "FullFormUnlockedK1512ff"
+
+            local barMax = 100
+            if hfData and type(hfData.Bar) == "function" then
+                local okB, bar = pcall(hfData.Bar)
+                if okB and type(bar) == "table" and tonumber(bar.Max) then
+                    barMax = tonumber(bar.Max)
+                end
+            end
+            local v3ChargeMax = (v3Data and type(v3Data.Charge) == "table" and tonumber(v3Data.Charge.Max)) or 100
+            local noFury = true
+            if hfData and hfData.NoFuryK1712hv ~= nil then
+                noFury = (hfData.NoFuryK1712hv == true)
+            end
+            local xpTable = (hfData and type(hfData.MasteryXP) == "table") and hfData.MasteryXP or DEFAULT_MASTERY_XP
+
+            local char = getChar()
+            local srvNow = (Workspace and type(Workspace.GetServerTimeNow) == "function") and Workspace:GetServerTimeNow() or os.clock()
+            local race = tostring(LocalPlayer:GetAttribute("Race") or "Unknown")
+            local formName = race
+            if hfData and type(hfData.Of) == "function" then
+                local okF, fDef = pcall(hfData.Of, race)
+                if okF and type(fDef) == "table" and type(fDef.Name) == "string" and fDef.Name ~= "" then
+                    formName = fDef.Name
+                end
+            end
+
+            local awakened   = (LocalPlayer:GetAttribute(attrAwakened) == true)
+            local v3Unlocked = (LocalPlayer:GetAttribute(attrV3Unlock) == true)
+            local mastery    = math.max(1, math.floor(tonumber(LocalPlayer:GetAttribute(attrMastery)) or 1))
+            local xp         = math.max(0, math.floor(tonumber(LocalPlayer:GetAttribute(attrXP)) or 0))
+            local nextXp     = (mastery < 5) and tonumber(xpTable[mastery + 1]) or nil
+            local blood      = tonumber(LocalPlayer:GetAttribute(attrBlood)) or 0
+            local readyAt    = tonumber(LocalPlayer:GetAttribute(attrReadyAt)) or 0
+            local readyIn    = math.max(0, readyAt - srvNow)
+            local charge     = tonumber(LocalPlayer:GetAttribute(attrV3Charge)) or 0
+
+            local inHalf   = char ~= nil and type(char:GetAttribute(attrHalfForm)) == "string"
+            local inFull   = char ~= nil and type(char:GetAttribute(attrFullForm)) == "string"
+            local ultUsed  = char ~= nil and char:GetAttribute(attrUltUsed) == true
+            local formUntil = (char and tonumber(char:GetAttribute(attrUntil))) or 0
+            local timeLeft = (inHalf or inFull) and math.max(0, formUntil - srvNow) or 0
+
+            local xpPart = nextXp and ("%d/%d XP"):format(xp, nextXp) or "MAX"
+            local mode = tostring(S.farm.raceFormMode or "Half Form (V2)")
+            local stateText
+            if not awakened then
+                stateText = ("%s · Not Awakened (Vessa)"):format(race)
+            elseif inFull then
+                stateText = ("%s V3 · %s left%s"):format(race, fmtSecs(timeLeft), ultUsed and "" or " · Ult Ready")
+            elseif inHalf then
+                stateText = ("%s (M%d · %s) · Active %s"):format(formName, mastery, xpPart, fmtSecs(timeLeft))
+            elseif S.farm.raceFormStopAtM5 and mastery >= 5 then
+                stateText = ("%s (M%d · %s) · Done"):format(formName, mastery, xpPart)
+            elseif mode == "Full Form (V3)" then
+                if not v3Unlocked then
+                    stateText = ("%s V3 · Locked (M%d · %s)"):format(race, mastery, xpPart)
+                elseif noFury and blood < (barMax - 0.05) then
+                    stateText = ("%s V3 · Blood %d%%"):format(race, math.floor(math.clamp(blood / barMax, 0, 1) * 100))
+                elseif (not noFury) and charge < (v3ChargeMax - 0.05) then
+                    stateText = ("%s V3 · Need Half Form + Charge %d%%"):format(race, math.floor(math.clamp(charge / v3ChargeMax, 0, 1) * 100))
+                else
+                    stateText = ("%s V3 · Ready"):format(race)
+                end
+            elseif readyIn > 0 then
+                stateText = ("%s (M%d · %s) · CD %s"):format(formName, mastery, xpPart, fmtSecs(readyIn))
+            elseif (not noFury) and blood < (barMax - 0.05) then
+                stateText = ("%s (M%d · %s) · Fury %d%%"):format(formName, mastery, xpPart, math.floor(math.clamp(blood / barMax, 0, 1) * 100))
+            else
+                stateText = ("%s (M%d · %s) · Ready"):format(formName, mastery, xpPart)
+            end
+
+            return {
+                awakened = awakened,
+                v3Unlocked = v3Unlocked,
+                race = race,
+                formName = formName,
+                mastery = mastery,
+                xp = xp,
+                nextXp = nextXp,
+                inHalf = inHalf,
+                inFull = inFull,
+                ultUsed = ultUsed,
+                timeLeft = timeLeft,
+                readyIn = readyIn,
+                blood = blood,
+                bloodMax = barMax,
+                charge = charge,
+                chargeMax = v3ChargeMax,
+                noFury = noFury,
+                remoteV3Name = (v3Data and type(v3Data.Remote) == "string") and v3Data.Remote or "FullFormV3K1612v3",
+                stateText = stateText,
+            }
+        end
+
+        local function hasCombatTargetForRaceForm(hintTarget, char, hrp, srvNow)
+            if hintTarget and isMobAlive(hintTarget) then
+                local mp = getModelPos(hintTarget)
+                if mp and hrp and (mp - hrp.Position).Magnitude <= 65 then
+                    return hintTarget, mp
+                end
+            end
+            for _, cand in ipairs({ CombatState.currentTarget, CombatState.holdTarget }) do
+                if cand and isMobAlive(cand) then
+                    local mp = getModelPos(cand)
+                    if mp and hrp and (mp - hrp.Position).Magnitude <= 65 then
+                        return cand, mp
+                    end
+                end
+            end
+            if hrp then
+                local mobs = getAllMobs(48)
+                local best, bestPos, bestD = nil, nil, math.huge
+                for _, m in ipairs(mobs) do
+                    local mp = getModelPos(m)
+                    if mp then
+                        local d = (mp - hrp.Position).Magnitude
+                        if d < bestD then best, bestPos, bestD = m, mp, d end
+                    end
+                end
+                local combatUntil = char and tonumber(char:GetAttribute("CombatUntil")) or 0
+                if best and (srvNow < combatUntil or bestD <= 32) then
+                    return best, bestPos
+                end
+            end
+            return nil, nil
+        end
+
+        local function stepAutoRaceForm(hintTarget, hintAimPos)
+            if not S.farm.autoRaceForm or ClientCtx.IsFreeEdition then
+                lastUnawakenedWarn = false
+                return false
+            end
+            if not isAliveEpoch() or not isLocalAlive() then return false end
+            local xmasBusy = ClientCtx.XmasState and ClientCtx.XmasState.busy == true
+            if CombatState.playerGuardPaused or CombatState.acAlertPaused or (CombatState.movement and CombatState.movement.blocked) or xmasBusy then
+                return false
+            end
+            local char = getChar()
+            local hrp = getHRP(char)
+            if not char or not hrp or char:GetAttribute("Deployed") == false then return false end
+
+            local st = getRaceFormStatus()
+            if not st.awakened then
+                if not lastUnawakenedWarn then
+                    lastUnawakenedWarn = true
+                    notify("Race Form", "Race Form (V2) is not awakened yet — complete Vessa the Blood Seer / Sleeping Blood first.", 5)
+                end
+                return false
+            end
+            lastUnawakenedWarn = false
+
+            local now = os.clock()
+            local srvNow = (Workspace and type(Workspace.GetServerTimeNow) == "function") and Workspace:GetServerTimeNow() or now
+            local mode = tostring(S.farm.raceFormMode or "Half Form (V2)")
+            local liveMob, liveMobPos = hasCombatTargetForRaceForm(hintTarget, char, hrp, srvNow)
+            local aimPos = (typeof(hintAimPos) == "Vector3" and hintAimPos) or liveMobPos or (hrp.Position + hrp.CFrame.LookVector * 20)
+
+            -- Never toggle OFF while transformed; in Full Form, optionally cast the V3 Ult once.
+            if st.inFull then
+                if S.farm.autoFullFormUlt ~= false and not st.ultUsed and liveMob ~= nil and (now - lastUltAt) >= 1.5 then
+                    local v3Rem = getAddonRemote(st.remoteV3Name)
+                    if v3Rem and v3Rem:IsA("RemoteEvent") then
+                        lastUltAt = now
+                        pcall(function() v3Rem:FireServer("ult", aimPos) end)
+                        return true
+                    end
+                end
+                return false
+            end
+
+            if S.farm.raceFormStopAtM5 == true and st.mastery >= 5 then
+                return false
+            end
+
+            local combatOk = (S.farm.raceFormCombatOnly == false) or (liveMob ~= nil)
+            if not combatOk then return false end
+
+            local wantV3 = (mode == "Full Form (V3)" or mode == "Smart (V3 + V2)")
+            local v3Ready = st.v3Unlocked and (
+                (st.noFury and st.blood >= (st.bloodMax - 0.05))
+                or ((not st.noFury) and st.inHalf and st.charge >= (st.chargeMax - 0.05))
+            )
+
+            -- Upgrade straight to Full Form (V3) when unlocked and full blood/charge
+            if wantV3 and v3Ready and (now - lastEvolveAt) >= 2.0 then
+                local v3Rem = getAddonRemote(st.remoteV3Name)
+                if v3Rem and v3Rem:IsA("RemoteEvent") then
+                    lastEvolveAt = now
+                    pcall(function() v3Rem:FireServer("evolve") end)
+                    return true
+                end
+            end
+
+            if st.inHalf then return false end
+
+            -- Activate Half Form (V2) when off cooldown (and blood full only if NoFuryK1712hv is ever turned off)
+            local wantV2 = (mode == "Half Form (V2)" or mode == "Smart (V3 + V2)")
+            local v2Ready = (st.readyIn <= 0) and (st.noFury or st.blood >= (st.bloodMax - 0.05))
+            if wantV2 and v2Ready and (now - lastToggleAt) >= 2.0 then
+                local hfRem = getAddonRemote("HalfFormK1512hf")
+                if hfRem and hfRem:IsA("RemoteEvent") then
+                    lastToggleAt = now
+                    pcall(function() hfRem:FireServer("toggle") end)
+                    return true
+                end
+            end
+            return false
+        end
+
+        ClientCtx.getRaceFormStatus = getRaceFormStatus
+        ClientCtx.stepAutoRaceForm  = stepAutoRaceForm
+
+        spawnLoop("AutoRaceForm", function()
+            if not S.farm.autoRaceForm or ClientCtx.IsFreeEdition then
+                lastUnawakenedWarn = false
+                task.wait(0.8)
+                return
+            end
+            pcall(stepAutoRaceForm, CombatState.currentTarget, CombatState.combatAimPos)
+            task.wait(0.45)
+        end)
     end
 
     ClientCtx.canAutoCastSkill = canAutoCastSkill
@@ -24422,6 +24718,7 @@ end
         if S.farm then
             S.farm.enabled = false
             S.farm.fastM1 = false
+            S.farm.autoRaceForm = false
             S.farm.instaKill = false
             S.farm.instaKillVis = false
         end
@@ -25249,6 +25546,46 @@ do
             Tooltip = "1.40s recommended for full charge damage",
             Callback = function(v) S.farm.bowChargeSec = v end,
         })
+
+        gbRight:AddDivider()
+        if not isFreeEdition then
+            do
+                local tgRaceForm = gbRight:AddToggle("AutoRaceForm", {
+                    Text = "Auto Race Form (V2 / V3)", Default = S.farm.autoRaceForm,
+                    Tooltip = "Auto-pops Half Form (V2) on cooldown while fighting mobs to level Mastery 1->5; optionally evolves into Full Form (V3) and fires its Ult",
+                    Callback = function(v) S.farm.autoRaceForm = v end,
+                })
+                ClientCtx.Toggles.AutoRaceForm = tgRaceForm
+                tgRaceForm:AddKeyPicker("RaceFormKey", { Default = "None", Mode = "Toggle", Text = "Auto Race Form", SyncToggleState = true })
+                local depRaceForm = gbRight:AddDependencyBox()
+                depRaceForm:SetupDependencies({ { tgRaceForm, true } })
+                depRaceForm:AddDropdown("RaceFormMode", {
+                    Text = "Form Mode", Default = S.farm.raceFormMode or "Half Form (V2)",
+                    Values = { "Half Form (V2)", "Smart (V3 + V2)", "Full Form (V3)" },
+                    Tooltip = "Half Form (V2): level V2 Mastery (90s cycle) | Smart: pop V3 when blood is full, V2 on cooldown | Full Form (V3): V3 only",
+                    Callback = function(v) S.farm.raceFormMode = v or "Half Form (V2)" end,
+                })
+                depRaceForm:AddToggle("RaceFormCombatOnly", {
+                    Text = "Only in Combat", Default = S.farm.raceFormCombatOnly ~= false,
+                    Tooltip = "Only activates Race Form when a live mob is in combat range so the transform timer isn't wasted while traveling",
+                    Callback = function(v) S.farm.raceFormCombatOnly = v end,
+                })
+                depRaceForm:AddToggle("RaceFormStopAtM5", {
+                    Text = "Stop at Mastery 5", Default = S.farm.raceFormStopAtM5 == true,
+                    Tooltip = "Stops auto-transforming once Half Form Mastery hits level 5 (MAX)",
+                    Callback = function(v) S.farm.raceFormStopAtM5 = v end,
+                })
+                depRaceForm:AddToggle("AutoFullFormUlt", {
+                    Text = "Auto V3 Ult", Default = S.farm.autoFullFormUlt ~= false,
+                    Tooltip = "Automatically casts Full Form (V3) Ultimate when transformed in combat",
+                    Callback = function(v) S.farm.autoFullFormUlt = v end,
+                })
+            end
+            ui.lblRaceFormStatus = gbRight:AddLabel("Race Form: Checking...", true)
+        else
+            S.farm.autoRaceForm = false
+            gbRight:AddLabel("Auto Race Form (V2 / V3) — Premium Only", true)
+        end
 
         gbRight:AddDivider()
         if ClientCtx.AllowInstaKill ~= false then
@@ -26638,7 +26975,7 @@ do
 
         pcall(function()
             local active = false
-            for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoInstaKill", "ParryEnabled", "ParryVisualizer", "ParryRecording", "SilentAimEnabled", "LockEnabled", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "KaitunMiningEnabled", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "XmasAutoCycle", "XmasAutoFarmKeys", "XmasRiftMobs", "XmasAutoCoalgrin", "XmasAutoKrampus", "XmasAutoCape", "XmasAutoRewards", "FlyEnabled", "WsEnabled", "JhEnabled", "Noclip", "AutoHealItem", "AutoStats", "AutoRespawn", "TpDeath", "AutoHideUnderground", "EspEnabled", "RadarHud", "BossTrackerHud", "BossNotifier", "FovEnabled" }) do
+            for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoRaceForm", "AutoInstaKill", "ParryEnabled", "ParryVisualizer", "ParryRecording", "SilentAimEnabled", "LockEnabled", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "KaitunMiningEnabled", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "XmasAutoCycle", "XmasAutoFarmKeys", "XmasRiftMobs", "XmasAutoCoalgrin", "XmasAutoKrampus", "XmasAutoCape", "XmasAutoRewards", "FlyEnabled", "WsEnabled", "JhEnabled", "Noclip", "AutoHealItem", "AutoStats", "AutoRespawn", "TpDeath", "AutoHideUnderground", "EspEnabled", "RadarHud", "BossTrackerHud", "BossNotifier", "FovEnabled" }) do
                 local toggle = Library.Toggles[id]
                 if toggle and toggle.Value then active = true; break end
             end
@@ -26683,6 +27020,12 @@ do
                 ui.lblFarmStatus:SetText(("Target: %s%s%s%s"):format(targetTxt, wCatTxt, guardTxt, movementTxt))
             end
             if ui.lblInstaKillStatus and ClientCtx.InstaKill then ui.lblInstaKillStatus:SetText("IK: " .. ClientCtx.InstaKill.status) end
+            if ui.lblRaceFormStatus and type(ClientCtx.getRaceFormStatus) == "function" then
+                local rf = ClientCtx.getRaceFormStatus()
+                if type(rf) == "table" and rf.stateText then
+                    ui.lblRaceFormStatus:SetText("Race Form: " .. tostring(rf.stateText))
+                end
+            end
 
             if ui.lblRecorder then
                 ui.lblRecorder:SetText(("%s | Events: %d | Sets: %d"):format(S.parry.recording and "Recording" or "Idle", #PE.records, PE.learnedCount))

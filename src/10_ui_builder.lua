@@ -519,6 +519,46 @@ do
         })
 
         gbRight:AddDivider()
+        if not isFreeEdition then
+            do
+                local tgRaceForm = gbRight:AddToggle("AutoRaceForm", {
+                    Text = "Auto Race Form (V2 / V3)", Default = S.farm.autoRaceForm,
+                    Tooltip = "Auto-pops Half Form (V2) on cooldown while fighting mobs to level Mastery 1->5; optionally evolves into Full Form (V3) and fires its Ult",
+                    Callback = function(v) S.farm.autoRaceForm = v end,
+                })
+                ClientCtx.Toggles.AutoRaceForm = tgRaceForm
+                tgRaceForm:AddKeyPicker("RaceFormKey", { Default = "None", Mode = "Toggle", Text = "Auto Race Form", SyncToggleState = true })
+                local depRaceForm = gbRight:AddDependencyBox()
+                depRaceForm:SetupDependencies({ { tgRaceForm, true } })
+                depRaceForm:AddDropdown("RaceFormMode", {
+                    Text = "Form Mode", Default = S.farm.raceFormMode or "Half Form (V2)",
+                    Values = { "Half Form (V2)", "Smart (V3 + V2)", "Full Form (V3)" },
+                    Tooltip = "Half Form (V2): level V2 Mastery (90s cycle) | Smart: pop V3 when blood is full, V2 on cooldown | Full Form (V3): V3 only",
+                    Callback = function(v) S.farm.raceFormMode = v or "Half Form (V2)" end,
+                })
+                depRaceForm:AddToggle("RaceFormCombatOnly", {
+                    Text = "Only in Combat", Default = S.farm.raceFormCombatOnly ~= false,
+                    Tooltip = "Only activates Race Form when a live mob is in combat range so the transform timer isn't wasted while traveling",
+                    Callback = function(v) S.farm.raceFormCombatOnly = v end,
+                })
+                depRaceForm:AddToggle("RaceFormStopAtM5", {
+                    Text = "Stop at Mastery 5", Default = S.farm.raceFormStopAtM5 == true,
+                    Tooltip = "Stops auto-transforming once Half Form Mastery hits level 5 (MAX)",
+                    Callback = function(v) S.farm.raceFormStopAtM5 = v end,
+                })
+                depRaceForm:AddToggle("AutoFullFormUlt", {
+                    Text = "Auto V3 Ult", Default = S.farm.autoFullFormUlt ~= false,
+                    Tooltip = "Automatically casts Full Form (V3) Ultimate when transformed in combat",
+                    Callback = function(v) S.farm.autoFullFormUlt = v end,
+                })
+            end
+            ui.lblRaceFormStatus = gbRight:AddLabel("Race Form: Checking...", true)
+        else
+            S.farm.autoRaceForm = false
+            gbRight:AddLabel("Auto Race Form (V2 / V3) — Premium Only", true)
+        end
+
+        gbRight:AddDivider()
         if ClientCtx.AllowInstaKill ~= false then
             local tgInstaKill = gbRight:AddToggle("AutoInstaKill", {
                 Text = "Auto Insta Kill", Default = S.farm.instaKill,
@@ -1906,7 +1946,7 @@ do
 
         pcall(function()
             local active = false
-            for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoInstaKill", "ParryEnabled", "ParryVisualizer", "ParryRecording", "SilentAimEnabled", "LockEnabled", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "KaitunMiningEnabled", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "XmasAutoCycle", "XmasAutoFarmKeys", "XmasRiftMobs", "XmasAutoCoalgrin", "XmasAutoKrampus", "XmasAutoCape", "XmasAutoRewards", "FlyEnabled", "WsEnabled", "JhEnabled", "Noclip", "AutoHealItem", "AutoStats", "AutoRespawn", "TpDeath", "AutoHideUnderground", "EspEnabled", "RadarHud", "BossTrackerHud", "BossNotifier", "FovEnabled" }) do
+            for _, id in ipairs({ "FarmEnabled", "FastM1", "AutoRaceForm", "AutoInstaKill", "ParryEnabled", "ParryVisualizer", "ParryRecording", "SilentAimEnabled", "LockEnabled", "AutoStoryQuest", "AutoGuildBoard", "AutoBossBounty", "KaitunMiningEnabled", "MineEnabled", "ChopEnabled", "HarvestEnabled", "AutoFish", "XmasAutoCycle", "XmasAutoFarmKeys", "XmasRiftMobs", "XmasAutoCoalgrin", "XmasAutoKrampus", "XmasAutoCape", "XmasAutoRewards", "FlyEnabled", "WsEnabled", "JhEnabled", "Noclip", "AutoHealItem", "AutoStats", "AutoRespawn", "TpDeath", "AutoHideUnderground", "EspEnabled", "RadarHud", "BossTrackerHud", "BossNotifier", "FovEnabled" }) do
                 local toggle = Library.Toggles[id]
                 if toggle and toggle.Value then active = true; break end
             end
@@ -1951,6 +1991,12 @@ do
                 ui.lblFarmStatus:SetText(("Target: %s%s%s%s"):format(targetTxt, wCatTxt, guardTxt, movementTxt))
             end
             if ui.lblInstaKillStatus and ClientCtx.InstaKill then ui.lblInstaKillStatus:SetText("IK: " .. ClientCtx.InstaKill.status) end
+            if ui.lblRaceFormStatus and type(ClientCtx.getRaceFormStatus) == "function" then
+                local rf = ClientCtx.getRaceFormStatus()
+                if type(rf) == "table" and rf.stateText then
+                    ui.lblRaceFormStatus:SetText("Race Form: " .. tostring(rf.stateText))
+                end
+            end
 
             if ui.lblRecorder then
                 ui.lblRecorder:SetText(("%s | Events: %d | Sets: %d"):format(S.parry.recording and "Recording" or "Idle", #PE.records, PE.learnedCount))

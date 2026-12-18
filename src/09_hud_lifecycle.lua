@@ -2427,6 +2427,7 @@ end
         if S.farm then
             S.farm.enabled = false
             S.farm.fastM1 = false
+            S.farm.autoRaceForm = false
             S.farm.instaKill = false
             S.farm.instaKillVis = false
         end

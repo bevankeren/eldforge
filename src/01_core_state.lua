@@ -272,7 +272,7 @@ do
 end
 
 local ClientCtx = {
-    Version       = "4.0",
+    Version       = "4.1",
     Edition       = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
     AllowInstaKill = true,
     Epoch         = EPOCH,
@@ -389,7 +389,7 @@ end
 -- STATE TABLE (S)
 -- ============================================================================
 local S = {
-    version = "4.0",
+    version = "4.1",
     farm = {
         enabled        = false,
         mode           = "Nearest Mob", -- Nearest Mob | Specific Mob | Selected Zone | Bosses Only | Guild Hunt / Bounty
@@ -417,6 +417,11 @@ local S = {
         skillPrio4     = "Auto",
         autoWeaponArt  = true,
         autoRaceSkill  = true,
+        autoRaceForm   = false,
+        raceFormMode   = "Half Form (V2)", -- Half Form (V2) | Smart (V3 + V2) | Full Form (V3)
+        raceFormCombatOnly = true,
+        raceFormStopAtM5 = false,
+        autoFullFormUlt = true,
         autoSpirit     = true,
         autoEquip      = true,
         instaKill      = false,
@@ -688,6 +693,7 @@ function ClientCtx.enforceFreeEditionLimits()
     -- Combat / Farm: allow core Auto Farm Mob & Auto Parry; lock InstaKill, Bosses Only, Festive Xmas, Boss Route & Boss Auto Hop
     S.farm.instaKill = false
     S.farm.instaKillVis = false
+    S.farm.autoRaceForm = false
     S.farm.bossRoute = false
     S.farm.bossAutoHop = false
     S.farm.bossAutoHopEmpty = false
